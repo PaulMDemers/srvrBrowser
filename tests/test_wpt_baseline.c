@@ -11,6 +11,8 @@ typedef enum { PASS, FAIL, SKIP } result;
 typedef struct pair pair;
 static void solid_blocks(const pair *p, const uint32_t *reference, int height);
 static void wrapped_rows(const pair *p, const uint32_t *reference, int height);
+static void gradient_ramp(const pair *p, const uint32_t *reference, int height);
+static void grid_alignment(const pair *p, const uint32_t *reference, int height);
 static void aligned_rows(const pair *p, const uint32_t *reference, int height);
 static void decorated_rows(const pair *p, const uint32_t *reference, int height);
 struct pair {
@@ -28,6 +30,10 @@ struct pair {
     {"css/css-text-decor/text-decoration-" test ".html", \
      "css/css-text-decor/reference/text-decoration-" test "-ref.html", \
      PASS, NULL, decorated_rows, color, 0, min_width, lines}
+#define FLEX_JUSTIFY(number) \
+    {"css/css-flexbox/justify-content-" number ".htm", \
+     "css/css-flexbox/reference/justify-content-001-ref.html", \
+     PASS, NULL, solid_blocks, 0x0000ff, 0xffa500, 300, 100}
 static const pair cases[] = {
     /* CSS Color 4 uses two 12em by 6em blocks against a 12em square.
      * Check the actual colored area as well as equality: ignoring em
@@ -65,6 +71,21 @@ static const pair cases[] = {
      PASS, NULL, solid_blocks, 0x008000, 0x008000, 300, 100},
     {"css/css-flexbox/flex-001.htm", "css/css-flexbox/reference/justify-content-001-ref.html",
      PASS, NULL, solid_blocks, 0x0000ff, 0xffa500, 300, 100},
+    {"css/css-images/linear-gradient-1.html", "css/css-images/linear-gradient-ref.html",
+     PASS, NULL, gradient_ramp, 0, 0, 400, 300},
+    {"css/css-images/linear-gradient-2.html", "css/css-images/linear-gradient-ref.html",
+     PASS, NULL, gradient_ramp, 0, 0, 400, 300},
+    FLEX_JUSTIFY("001"),
+    FLEX_JUSTIFY("002"),
+    FLEX_JUSTIFY("003"),
+    FLEX_JUSTIFY("004"),
+    FLEX_JUSTIFY("005"),
+    {"css/css-grid/alignment/grid-justify-content-end-001.html",
+     "css/css-grid/alignment/grid-justify-content-end-001-ref.html",
+     PASS, NULL, grid_alignment, 0x008000, 0xffffff, 50, 50},
+    {"css/css-grid/alignment/grid-justify-content-space-between-001.html",
+     "css/css-grid/alignment/grid-justify-content-space-between-001-ref.html",
+     PASS, NULL, grid_alignment, 0x008000, 0xffffff, 25, 50},
     {"css/css-grid/grid-definition/grid-repeat-integer-001.html",
      "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, solid_blocks, 0x008000, 0x008000, 100, 100},
     {"css/css-grid/grid-definition/grid-repeat-integer-002.html",
@@ -84,6 +105,7 @@ static const pair cases[] = {
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
      SKIP, "XHTML reference requires XML and CDATA", NULL, 0, 0, 0, 0}
 };
+#undef FLEX_JUSTIFY
 #undef GREEN_SQUARE
 #undef DECORATION
 
@@ -122,6 +144,40 @@ static void solid_blocks(const pair *p, const uint32_t *reference, int height) {
         }
     }
     assert(colored == p->width * p->height);
+}
+
+/* Independently check the black-to-red and red-to-gold ramps at pixel
+ * centers. All three pages use gradients, including the reference. */
+static void gradient_ramp(const pair *p, const uint32_t *reference, int height) {
+    assert(height >= p->height);
+    for (int y = 0; y < p->height; ++y) {
+        for (int x = 0; x < p->width; ++x) {
+            int t = 2 * (x % 200) + 1;
+            uint32_t expected = x < 200 ? (uint32_t)((255 * t + 200) / 400) << 16
+                : 0xff0000 | (uint32_t)((215 * t + 200) / 400) << 8;
+            assert(reference[y * WIDTH + x] == expected);
+        }
+    }
+}
+
+/* The space-between reference uses flex to check a grid. Verify its
+ * exact gap independently so a shared distribution bug cannot pass. */
+static void grid_alignment(const pair *p, const uint32_t *reference, int height) {
+    int first_y = -1, count = 0;
+    int inset = p->width == 50 ? 10 : 0;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        if (reference[i] != p->left) continue;
+        if (first_y < 0) first_y = i / WIDTH;
+        assert(i / WIDTH - first_y < p->height);
+        ++count;
+    }
+    assert(first_y >= 0 && first_y <= height - p->height && count == 50 * p->height);
+    for (int y = first_y; y < first_y + p->height; ++y) {
+        for (int x = 0; x < 100; ++x) {
+            int green = x >= 100 - p->width || (!inset && x < p->width);
+            assert(reference[y * WIDTH + x + inset] == (green ? p->left : p->right));
+        }
+    }
 }
 
 /* Six 10ch digit boxes and two 1em ideograph boxes. Verify the two-pixel
