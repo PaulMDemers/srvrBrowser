@@ -1675,12 +1675,17 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
         if (*p++ != ',') return 0;
         while (ws(*p)) ++p;
         int factor;
-        if (!flex_factor_end(p, &end, &factor) || !css_word(&end, "fr")) return 0;
-        p = end;
+        if (flex_factor_end(p, &end, &factor) && css_word(&end, "fr")) {
+            *out = factor;
+            p = end;
+        } else {
+            /* Percentage tracks cannot yet be combined with fixed maxima. */
+            if (*minimum >= SB_GRID_PERCENT || !grid_fixed_track(&p, out) ||
+                *out >= SB_GRID_PERCENT) return 0;
+        }
         while (ws(*p)) ++p;
         if (*p++ != ')' || (*p && !ws(*p) && *p != ')')) return 0;
         *cursor = p;
-        *out = factor;
         return 1;
     }
     p = start;
