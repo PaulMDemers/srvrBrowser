@@ -14,11 +14,12 @@ static bool emit(program *p, instruction code) {
     size_t inputs = 0, outputs = 0;
     switch (code.op) {
         case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
-        case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: case READ_COMPUTED: inputs = 2; outputs = 1; break;
+        case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: case READ_COMPUTED: case UPDATE_COMPUTED: inputs = 2; outputs = 1; break;
         case STORE_COMPUTED: inputs = 3; outputs = 1; break;
         case UNARY: case VALUE_ONLY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
-        case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: inputs = 1; break;
+        case READ_COMPUTED_KEEP: inputs = 2; outputs = 3; break;
+        case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: case SHORT_COMPUTED_ASSIGN: inputs = 1; break;
         case CALL: inputs = code.argc + 1; outputs = 1; break;
         case RETURN_VALUE: case THROW_VALUE: inputs = 1; break;
         case ENTER_BLOCK: case LEAVE_SCOPES: case CLEAR_VALUE: case JUMP: case RETURN_VOID: break;
@@ -132,6 +133,7 @@ static bool update_target(program *p, size_t start, js_token op, bool prefix) {
         if (restricted_name(p, name)) return syntax(p, "invalid update target");
         read->op = UPDATE_NAME;
     } else if (read->op == READ_PROPERTY) read->op = UPDATE_PROPERTY;
+    else if (read->op == READ_COMPUTED) read->op = UPDATE_COMPUTED;
     else return syntax(p, "invalid update target");
     read->token = prefix ? (op.kind == JS_INCREMENT ? JS_PRE_INCREMENT : JS_PRE_DECREMENT) : op.kind;
     return true;
@@ -229,13 +231,24 @@ static bool expression(program *p, int minimum, size_t depth) {
             if (!next(p) || !sequence(p, depth + 1, false)) return false;
             if (p->current.kind != JS_RBRACKET) return syntax(p, "expected closing bracket");
             if (!next(p)) return false;
-            if (minimum == PREC_ASSIGN && p->current.kind == JS_ASSIGN) {
+            if (minimum == PREC_ASSIGN &&
+                (p->current.kind == JS_ASSIGN || js_compound_operator(p->current.kind) ||
+                 js_logical_assignment(p->current.kind))) {
+                js_token op = p->current;
+                js_token_kind binary = js_compound_operator(op.kind);
+                js_token_kind logical = js_logical_assignment(op.kind);
+                if ((binary || logical) &&
+                    !emit(p, (instruction){.op = READ_COMPUTED_KEEP, .offset = offset})) return false;
+                size_t skip = p->count;
+                if (logical && !emit(p, (instruction){.op = SHORT_COMPUTED_ASSIGN,
+                                                       .token = logical, .offset = op.offset})) return false;
                 if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
+                    (binary && !emit(p, (instruction){.op = BINARY, .token = binary,
+                                                     .offset = op.offset})) ||
                     !emit(p, (instruction){.op = STORE_COMPUTED, .offset = offset})) return false;
+                if (logical) p->code[skip].target = p->count;
                 return true;
             }
-            if (js_compound_operator(p->current.kind) || js_logical_assignment(p->current.kind))
-                return syntax(p, "unsupported computed assignment operator");
             if (!emit(p, (instruction){.op = READ_COMPUTED, .offset = offset})) return false;
         } else {
             if (!next(p)) return false;

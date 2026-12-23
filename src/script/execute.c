@@ -196,13 +196,17 @@ static bool execute(program *p) {
             case STORE_NAME:
                 if (!access_name(p, code, &stack[f->top - 1])) return false;
                 break;
-            case UPDATE_NAME: case UPDATE_PROPERTY: {
+            case UPDATE_NAME: case UPDATE_PROPERTY: case UPDATE_COMPUTED: {
                 js_value old, numeric;
                 bool property = code->op == UPDATE_PROPERTY;
+                bool computed = code->op == UPDATE_COMPUTED;
                 instruction access = *code;
                 access.op = READ_NAME;
                 if (property) {
                     if (!js_read_property(p, code, stack[f->top - 1], &old)) return false;
+                } else if (computed) {
+                    if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], &old))
+                        return false;
                 } else if (!access_name(p, &access, &old)) return false;
                 instruction conversion = {.token = JS_PLUS, .offset = code->offset};
                 if (!js_unary(p, &conversion, old, &numeric)) {
@@ -212,7 +216,14 @@ static bool execute(program *p) {
                 js_release(p, old);
                 js_value updated = numeric;
                 updated.number += (code->token == JS_INCREMENT || code->token == JS_PRE_INCREMENT) ? 1.0 : -1.0;
-                if (property) {
+                if (computed) {
+                    if (!js_write_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], updated))
+                        return false;
+                    js_release(p, stack[f->top - 2]);
+                    js_release(p, stack[f->top - 1]);
+                    stack[f->top - 2] = (code->token == JS_PRE_INCREMENT || code->token == JS_PRE_DECREMENT) ? updated : numeric;
+                    --f->top;
+                } else if (property) {
                     if (!js_write_property(p, code, stack[f->top - 1], updated)) return false;
                     js_release(p, stack[f->top - 1]);
                     stack[f->top - 1] = (code->token == JS_PRE_INCREMENT || code->token == JS_PRE_DECREMENT) ? updated : numeric;
@@ -237,6 +248,11 @@ static bool execute(program *p) {
                 break;
             case NEW_OBJECT:
                 if (!js_new_object(p, code->offset, &stack[f->top])) return false;
+                ++f->top;
+                break;
+            case READ_COMPUTED_KEEP:
+                if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], &stack[f->top]))
+                    return false;
                 ++f->top;
                 break;
             case READ_COMPUTED: {
@@ -324,7 +340,7 @@ static bool execute(program *p) {
                 js_release(p, test);
                 break;
             }
-            case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: {
+            case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: case SHORT_COMPUTED_ASSIGN: {
                 js_value left = stack[f->top - 1];
                 bool keep = code->token == JS_COALESCE
                     ? left.kind != SB_SCRIPT_NULL && left.kind != SB_SCRIPT_UNDEFINED
@@ -334,6 +350,11 @@ static bool execute(program *p) {
                         js_release(p, stack[f->top - 2]);
                         stack[f->top - 2] = left;
                         --f->top;
+                    } else if (code->op == SHORT_COMPUTED_ASSIGN) {
+                        js_release(p, stack[f->top - 3]);
+                        js_release(p, stack[f->top - 2]);
+                        stack[f->top - 3] = left;
+                        f->top -= 2;
                     }
                     f->pc = code->target;
                 } else js_release(p, stack[--f->top]);

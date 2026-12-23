@@ -345,9 +345,9 @@ static void computed_properties(void) {
     number("let o={}; let x=(o['x']=8); x*10+o.x;", 88);
     number("let o={}; o[(1,'x')]=7; o.x;", 7);
     kind("let o={}; o['missing'];", SB_SCRIPT_UNDEFINED);
-    (void)run("let o={x:1}; o['x']+=1;", SB_SCRIPT_SYNTAX);
-    (void)run("let o={x:1}; o['x']++;", SB_SCRIPT_SYNTAX);
-    (void)run("let o={x:1}; ++o['x'];", SB_SCRIPT_SYNTAX);
+    number("let o={x:1}; o['x']+=1; o.x;", 2);
+    number("let o={x:1}; o['x']++; o.x;", 2);
+    number("let o={x:1}; ++o['x'];", 2);
     (void)run("let o={}; o[];", SB_SCRIPT_SYNTAX);
     (void)run("let o={}; o['x';", SB_SCRIPT_SYNTAX);
     (void)run("let o={}; o['__proto__'];", SB_SCRIPT_TYPE);
@@ -367,6 +367,41 @@ static void computed_properties(void) {
            result.kind == SB_SCRIPT_NUMBER && result.number == 7);
     sb_script_result_dispose(&result);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+}
+
+static void computed_updates(void) {
+    number("let o={x:4}; o['x']+=3; o['x']*=2; o.x;", 14);
+    number("let o={x:2}; o['x'] **= 3; o.x;", 8);
+    number("let o={x:7}; o['x'] &= 3; o.x;", 3);
+    number("let o={x:'4'}; let old=o['x']++; old*10+o.x;", 45);
+    number("let o={x:4}; let value=++o['x']; value*10+o.x;", 55);
+    number("let o={x:4}; let old=o['x']--; old*10+o.x;", 43);
+    number("let o={x:4}; let value=--o['x']; value*10+o.x;", 33);
+    number("let o={x:0}; let n=0; let v=(o['x'] &&= (n=2)); n*10+v;", 0);
+    number("let o={x:2}; let n=0; let v=(o['x'] ||= (n=3)); n*10+v;", 2);
+    number("let o={x:null}; let n=0; let v=(o['x'] ?\?= (n=3)); n*10+v;", 33);
+    number("let o={x:0}; let n=0; let v=(o['x'] ?\?= (n=3)); n*10+v;", 0);
+    number("let n=0; let o={x:2}; function get(){n++; return o;} function key(){n+=10; return 'x';} get()[key()] += 5; n*100+o.x;", 1107);
+    number("let n=0; let o={x:2}; function get(){n++; return o;} function key(){n+=10; return 'x';} let v=get()[key()]++; n*100+o.x*10+v;", 1132);
+    number("let n=0; let o={x:2}; function get(){n++; return o;} function key(){n+=10; return 'x';} get()[key()] ||= (n=99); n*100+o.x;", 1102);
+    number("let a={x:2}; let b={x:3}; let old=a; a['x'] += (a=b).x; old.x*10+b.x;", 53);
+    number("let o={}; o['🌙']=2; o['🌙']++; o['🌙'];", 3);
+    number("let o={}; o[0]=2; let k=0; o[k++] += 3; k*10+o[0];", 15);
+    number("let o={x:2,y:3}; let k='x'; o[k]+=(k='y',5); o.x*10+o.y;", 73);
+    number("let o={x:2,y:3}; let k='x'; o[k] ||= (k='y',5); o.x*10+o.y;", 23);
+    number("let a={x:1},b={x:2}; (true?a:b)['x']++; a.x*10+b.x;", 22);
+    number("let o={}; o['a\\0b']=2; ++o['a\\0b'];", 3);
+    number("let n=0; try{null[(n=1)]+=(n=2);}catch(e){} n;", 1);
+    (void)run("let o={x:1}; (0,o['x'])++;", SB_SCRIPT_SYNTAX);
+    (void)run("let o={x:1}; (true ? o['x'] : o['x'])++;", SB_SCRIPT_SYNTAX);
+    number("let o={x:1}; (0,o)['x']++; o.x;", 2);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    const char *pressure = "let root={x:0}; let i=0; while(i<300)"
+        "{{let o={}; o['k']=i; root['x']+=1; i++;}} root.x;";
+    opts.memory_bytes = 24576;
+    assert(sb_script_run(pressure, strlen(pressure), &opts, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 300);
+    sb_script_result_dispose(&result);
 }
 
 static void declaration_lists(void) {
@@ -1268,6 +1303,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    computed_updates();
     computed_properties();
     declaration_lists();
     comma_operator();
