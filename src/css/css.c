@@ -58,7 +58,9 @@ enum {
     COLUMN_GAP,
     GRID_COLUMNS,
     GRID_ROWS,
-    FLEX,
+    FLEX_GROW,
+    FLEX_SHRINK,
+    FLEX_BASIS,
     ORDER,
     FLEX_DIRECTION,
     FLEX_WRAP,
@@ -117,10 +119,11 @@ enum {
     PLACE_SELF,
     PLACE_CONTENT,
     FLEX_FLOW,
+    FLEX_SHORTHAND,
     OBJECT_POSITION,
     GAP_SHORTHAND
 };
-enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5, FLEX_AUTO_BASIS = 1 << 16 };
+enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SIZE_INHERIT = INT_MAX };
@@ -271,6 +274,28 @@ static int border_style_value(const char *s, int *out) {
     if (eq_ascii(s, "solid")) *out = 1;
     else if (eq_ascii(s, "none") || eq_ascii(s, "hidden")) *out = 0;
     else return 0;
+    return 1;
+}
+static int flex_factor(const char *s, int *out) {
+    if (*s == '+') ++s;
+    if (!isdigit((unsigned char)*s)) return 0;
+    int n = 0;
+    while (isdigit((unsigned char)*s)) {
+        int digit = *s++ - '0';
+        if (n > (32767 - digit) / 10) return 0;
+        n = n * 10 + digit;
+    }
+    if (*s) return 0;
+    *out = n;
+    return 1;
+}
+static int flex_basis_value(const char *s, int *out) {
+    if (eq_ascii(s, "auto")) { *out = 0; return 1; }
+    if (*s == '+') ++s;
+    int n;
+    if (!length_value(s, 1, &n)) return 0;
+    if (n == INT_MIN) *out = INT_MIN + 1; /* 0% */
+    else *out = n ? n : INT_MIN; /* positive px, negative %, or zero px */
     return 1;
 }
 static int decoration_piece(const char *s) {
@@ -586,6 +611,19 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
 }
 
 static int value(int prop, const char *s, int *out) {
+    if (prop == FLEX_GROW || prop == FLEX_SHRINK) {
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
+            *out = prop == FLEX_GROW ? 0 : 1;
+            return 1;
+        }
+        if (eq_ascii(s, "inherit")) { *out = -1; return 1; }
+        return flex_factor(s, out);
+    }
+    if (prop == FLEX_BASIS) {
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) { *out = 0; return 1; }
+        if (eq_ascii(s, "inherit")) { *out = INT_MAX; return 1; }
+        return flex_basis_value(s, out);
+    }
     if (prop == ORDER) {
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) { *out = 0; return 1; }
         bool negative = false;
@@ -747,41 +785,6 @@ static int value(int prop, const char *s, int *out) {
             *out = DISPLAY_FLOW_ROOT;
         else
             return 0;
-        return 1;
-    }
-    if (prop == FLEX) {
-        if (eq_ascii(s, "none")) {
-            *out = 0;
-            return 1;
-        }
-        if (*s == '+')
-            ++s;
-        if (!isdigit((unsigned char)*s))
-            return 0;
-        int n = 0;
-        while (isdigit((unsigned char)*s)) {
-            int digit = *s++ - '0';
-            if (n > (32767 - digit) / 10)
-                return 0;
-            n = n * 10 + digit;
-        }
-        if (!n)
-            return 0;
-        if (*s) {
-            if (!ws(*s))
-                return 0;
-            while (ws(*s))
-                ++s;
-            if (*s != '0' || !ws(s[1]))
-                return 0;
-            ++s;
-            while (ws(*s))
-                ++s;
-            if (!eq_ascii(s, "auto"))
-                return 0;
-            n |= FLEX_AUTO_BASIS;
-        }
-        *out = n;
         return 1;
     }
     if (prop == WHITESPACE) {
@@ -952,7 +955,10 @@ static int property(const char *s) {
                  {"column-gap", COLUMN_GAP},
                  {"grid-template-columns", GRID_COLUMNS},
                  {"grid-template-rows", GRID_ROWS},
-                 {"flex", FLEX},
+                 {"flex", FLEX_SHORTHAND},
+                 {"flex-grow", FLEX_GROW},
+                 {"flex-shrink", FLEX_SHRINK},
+                 {"flex-basis", FLEX_BASIS},
                  {"order", ORDER},
                  {"flex-direction", FLEX_DIRECTION},
                  {"flex-wrap", FLEX_WRAP},
@@ -1185,6 +1191,35 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         }
         if (*v)
             *v++ = 0;
+    }
+    if (p == FLEX_SHORTHAND) {
+        int grow = 1, shrink = 1, basis = INT_MIN + 1;
+        int factors = 0, have_basis = 0, factors_closed = 0;
+        if (count < 1 || count > 3) return 0;
+        if (count == 1 && (eq_ascii(tokens[0], "none") || eq_ascii(tokens[0], "auto") ||
+                           eq_ascii(tokens[0], "initial") || eq_ascii(tokens[0], "unset") ||
+                           eq_ascii(tokens[0], "inherit"))) {
+            if (eq_ascii(tokens[0], "inherit")) { grow = shrink = -1; basis = INT_MAX; }
+            else if (eq_ascii(tokens[0], "none")) { grow = shrink = 0; basis = 0; }
+            else if (eq_ascii(tokens[0], "auto")) { grow = shrink = 1; basis = 0; }
+            else { grow = 0; shrink = 1; basis = 0; }
+        } else {
+            for (int i = 0; i < count; ++i) {
+                int n;
+                if (flex_factor(tokens[i], &n) && factors < 2) {
+                    if (factors_closed) return 0;
+                    if (!factors++) grow = n;
+                    else shrink = n;
+                } else if (!have_basis && flex_basis_value(tokens[i], &n)) {
+                    basis = n; have_basis = 1;
+                    if (factors) factors_closed = 1;
+                } else return 0;
+            }
+        }
+        if (set_declaration(a, first, FLEX_GROW, grow, imp, NULL) ||
+            set_declaration(a, first, FLEX_SHRINK, shrink, imp, NULL) ||
+            set_declaration(a, first, FLEX_BASIS, basis, imp, NULL)) return -1;
+        return 0;
     }
     if (p == FLEX_FLOW) {
         int direction = 0, wrap = FLOW_NOWRAP, have_direction = 0, have_wrap = 0;
@@ -1459,7 +1494,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == BORDER_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
-                 p == FLEX_FLOW ||
+                 p == FLEX_FLOW || p == FLEX_SHORTHAND ||
                  p == OBJECT_POSITION ||
                  p == GAP_SHORTHAND) &&
                 shorthand(a, &first, p, v, imp))
@@ -2003,9 +2038,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->grid_row_count = (uint8_t)d->value;
             memcpy(s->grid_rows, d->tracks, sizeof(d->tracks));
             break;
-        case FLEX:
-            s->flex = d->value & ~FLEX_AUTO_BASIS;
-            s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
+        case FLEX_GROW:
+            s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;
+            break;
+        case FLEX_SHRINK:
+            s->flex_shrink = d->value < 0 ? (parent ? parent->flex_shrink : 1) : d->value;
+            break;
+        case FLEX_BASIS:
+            s->flex_basis = d->value == INT_MAX ? (parent ? parent->flex_basis : 0) : d->value;
             break;
         case ORDER:
             s->order = d->order_inherit ? (parent ? parent->order : 0) : d->value;
@@ -2280,6 +2320,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         memset(s, 0, sizeof(*s));
         s->display = SB_INLINE;
         s->font_size = 16;
+        s->flex_shrink = 1;
         s->justify_content = s->align_content = SB_JUSTIFY_STRETCH;
         s->align_self = SB_ITEM_AUTO;
         s->justify_self = SB_ITEM_AUTO;

@@ -39,7 +39,7 @@ enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
     sb_float float_side, clear_side;
-    bool flex_row, flex_auto_basis, grid, flow_root, fit_content_width;
+    bool flex_row, grid, flow_root, fit_content_width;
     bool flex_column, flex_reverse, flex_wrap, wrap_reverse;
     sb_justify justify_content, align_content;
     sb_item_align align_items, align_self;
@@ -49,7 +49,8 @@ typedef struct {
     int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */
     int row_gap;
     int order;
-    int gap, flex; /* horizontal gap in CSS px, positive flex grow weight */
+    int gap, flex, flex_shrink; /* horizontal gap in CSS px, integer grow and shrink factors */
+    int flex_basis; /* width encoding, with INT_MIN + 1 for zero percent */
     int font_size;
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
     sb_line_kind line_kind;

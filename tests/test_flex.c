@@ -137,7 +137,7 @@ static void column_checks(void) {
         sb_view_destroy(v);
     }
     const char *overflow = "<div style='display:flex;flex-direction:column-reverse;width:50px;height:55px'>"
-                           "<div id=a style='height:80px;background:#aa0000'></div></div>";
+                           "<div id=a style='flex:none;height:80px;background:#aa0000'></div></div>";
     v = sb_view_create(measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, overflow, strlen(overflow)) && !sb_view_layout(v, 100));
     assert(fill(v, by_id(v, "a"), 0xaa0000)->y == -25);
@@ -235,7 +235,7 @@ static void reversed_and_wrapped(void) {
     }
     const char *overflow = "<div style='display:flex;width:55px;flex-direction:row-reverse;"
                            "flex-wrap:wrap;justify-content:flex-start'><div id=a "
-                           "style='width:80px;height:20px;background:#aa0000'>A</div></div>";
+                           "style='flex:none;width:80px;height:20px;background:#aa0000'>A</div></div>";
     v = sb_view_create(measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, overflow, strlen(overflow)) && !sb_view_layout(v, 100));
     assert(fill(v, by_id(v, "a"), 0xaa0000)->x == -25);
@@ -308,7 +308,9 @@ static void main_auto_margins(void) {
     assert(!sb_view_layout(v, 131));
     assert(fill(v, b, 0xff)->x == 66 && fill(v, by_id(v, "c"), 0xff)->x == 111);
     assert(!sb_view_layout(v, 60));
-    assert(fill(v, b, 0xff)->x == 25 && fill(v, by_id(v, "c"), 0xff)->x == 50);
+    /* No room for auto margins. The items absorb the 10px deficit as 3, 4, 3. */
+    assert(fill(v, b, 0xff)->x == 22 && fill(v, b, 0xff)->w == 16);
+    assert(fill(v, by_id(v, "c"), 0xff)->x == 43 && fill(v, by_id(v, "c"), 0xff)->w == 17);
     sb_view_destroy(v);
 }
 
@@ -351,11 +353,11 @@ static void justify_checks(void) {
         sb_view_destroy(v);
     }
     const char *overflow = "<div style='display:flex;width:20px;gap:5px;justify-content:end'>"
-                           "<div id=a style='width:15px;background:#aa0000'>A</div>"
-                           "<div id=b style='width:15px;background:#00aa00'>B</div></div>";
+                           "<div id=a style='flex:none;width:15px;background:#aa0000'>A</div>"
+                           "<div id=b style='flex:none;width:15px;background:#00aa00'>B</div></div>";
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, overflow, strlen(overflow)) && !sb_view_layout(v, 100));
-    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 0 && fill(v, by_id(v, "b"), 0x00aa00)->x == 20);
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == -15 && fill(v, by_id(v, "b"), 0x00aa00)->x == 5);
     sb_view_destroy(v);
     const char *growth = "<div style='display:flex;width:100px;justify-content:end'>"
                          "<div id=a style='flex:1;background:#aa0000'>A</div></div>";
@@ -532,7 +534,7 @@ int main(void) {
         y = by_id(v, "y");
         fa = fill(v, x, 0x123456);
         fb = fill(v, y, 0x654321);
-        assert(fa->w == 0 && fb->w == 0 && fa->x == 0 && fb->x == 40);
+        assert(fa->w == 5 && fb->w == 5 && fa->x == 0 && fb->x == 45);
         assert(strstr(sb_view_text(v), "X") && strstr(sb_view_text(v), "Y"));
         sb_view_destroy(v);
     }
