@@ -7,6 +7,7 @@
 typedef struct property {
     struct property *next;
     const char *static_key;
+    js_string *dynamic_key; /* Owned UTF-16 key for computed properties. */
     size_t offset, length;
     js_value value;
 } property;
@@ -86,8 +87,14 @@ static bool lookup(program *p, const char *key, size_t length, size_t offset,
             if (i && !js_step(&p->s, offset)) return false;
             size_t count = field->length - i;
             if (count > 64) count = 64;
-            const char *stored = field->static_key ? field->static_key : p->s.source + field->offset;
-            if (memcmp(stored + i, key + i, count)) break;
+            if (field->dynamic_key) {
+                size_t j = 0;
+                while (j < count && field->dynamic_key->units[i + j] == (unsigned char)key[i + j]) ++j;
+                if (j != count) break;
+            } else {
+                const char *stored = field->static_key ? field->static_key : p->s.source + field->offset;
+                if (memcmp(stored + i, key + i, count)) break;
+            }
             i += count;
         }
         if (i == field->length) {
@@ -96,6 +103,79 @@ static bool lookup(program *p, const char *key, size_t length, size_t offset,
         }
     }
     *found = NULL;
+    return true;
+}
+
+/* Computed keys are UTF-16; source-defined names in this subset are ASCII. */
+static bool lookup_computed(program *p, js_string *key, size_t offset, js_value base, property **found) {
+    for (property *field = base.object->fields; field; field = field->next) {
+        if (!js_step(&p->s, offset)) return false;
+        if (field->length != key->length) continue;
+        size_t i = 0;
+        const char *stored = field->dynamic_key ? NULL :
+                             field->static_key ? field->static_key : p->s.source + field->offset;
+        while (i < key->length) {
+            if (i % 64 == 0 && !js_step(&p->s, offset)) return false;
+            uint16_t unit = field->dynamic_key ? field->dynamic_key->units[i] : (unsigned char)stored[i];
+            if (unit != key->units[i]) break;
+            ++i;
+        }
+        if (i == key->length) { *found = field; return true; }
+    }
+    *found = NULL;
+    return true;
+}
+
+static bool computed_key(program *p, size_t offset, js_value base, js_value key, js_value *converted) {
+    if (base.kind == SB_SCRIPT_NULL || base.kind == SB_SCRIPT_UNDEFINED)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected plain object");
+    if (base.kind != SB_SCRIPT_OBJECT || base.object->host_id)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+    if (!js_property_key(p, key, offset, converted)) return false;
+    static const char proto[] = "__proto__";
+    js_string *s = converted->string;
+    if (s->length == sizeof proto - 1) {
+        size_t i = 0;
+        while (i < sizeof proto - 1 && s->units[i] == (unsigned char)proto[i]) ++i;
+        if (i == sizeof proto - 1) {
+            js_release(p, *converted);
+            return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported prototype property");
+        }
+    }
+    return true;
+}
+
+bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js_value *out) {
+    js_value converted;
+    if (!computed_key(p, offset, base, key, &converted)) return false;
+    property *field;
+    bool ok = lookup_computed(p, converted.string, offset, base, &field);
+    if (ok) *out = field ? js_retain(field->value) : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    js_release(p, converted);
+    return ok;
+}
+
+bool js_write_computed(program *p, size_t offset, js_value base, js_value key, js_value value) {
+    js_value converted;
+    if (!computed_key(p, offset, base, key, &converted)) return false;
+    property *field;
+    if (!lookup_computed(p, converted.string, offset, base, &field)) {
+        js_release(p, converted);
+        return false;
+    }
+    if (!field) {
+        field = js_reserve(p, 1, sizeof(*field), offset);
+        if (!field) { js_release(p, converted); return false; }
+        field->dynamic_key = converted.string;
+        field->length = converted.string->length;
+        field->next = base.object->fields;
+        base.object->fields = field;
+        /* Transfer the key's owned reference to the new property. */
+    } else {
+        js_release(p, converted);
+        js_release(p, field->value);
+    }
+    field->value = js_retain(value);
     return true;
 }
 
@@ -199,6 +279,8 @@ static void drop_field(program *p, js_object *obj) {
     property *field = obj->fields;
     obj->fields = field->next;
     if (field->value.kind == SB_SCRIPT_STRING) js_release(p, field->value);
+    if (field->dynamic_key)
+        js_release(p, (js_value){.kind = SB_SCRIPT_STRING, .string = field->dynamic_key});
     p->live_bytes -= sizeof(*field);
     free(field);
 }

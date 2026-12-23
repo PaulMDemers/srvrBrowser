@@ -52,6 +52,23 @@ for (const op of ['&', '|', '^', '<<', '>>', '>>>']) {
     programs.push(`let a={x:7}; let n=0; function get(){n++; return a;} get().x ${op}= 2; n*100+a.x;`);
 }
 programs.push(
+    "let o={x:3}; o['x'];", "let o={}; o['x']=4; o.x;",
+    "let o={x:1}; o['x']=4; o.x;", "let o={}; o.x=5; o['x'];",
+    "let o={}; o['🌙']=7; o['🌙'];", "let o={}; o['\\uD800']=8; o['\\uD800'];",
+    "let o={}; o['a\\0b']=9; o['a\\0b'];", "let o={}; o['']=6; o[''];",
+    "let o={}; o[0]=3; o['0'];", "let o={}; o[-0]=4; o['0'];",
+    "let o={}; o[true]=5; o['true'];", "let o={}; o[null]=6; o['null'];",
+    "let o={}; o[undefined]=7; o['undefined'];", "let o={}; o['a'+'b']=8; o['ab'];",
+    "let o={inner:{x:9}}; o['inner']['x'];",
+    "let n=0; let a={x:1}; function get(){n++; return a;} function key(){n+=10; return 'x';} get()[key()]=7; n*100+a.x;",
+    "let a={x:1}; let b={x:2}; let old=a; a['x']=(a=b).x; old.x*10+b.x;",
+    "let o={}; let k=0; o[k++]=9; k*10+o['0'];",
+    'let n=0; try{null[(n=1)]=(n=2);}catch(e){} n;',
+    'let n=0; try{null[(n=1)];}catch(e){} n;',
+    "let o={}; let x=(o['x']=8); x*10+o.x;", "let o={}; o[(1,'x')]=7; o.x;",
+    "let o={}; o['missing'];", 'let o={}; o[];', "let o={}; o['x';",
+);
+programs.push(
     'let a=1,b=2,c=3; a*100+b*10+c;', 'const a=2,b=a+1; a*10+b;',
     'let a,b=3,c; a=1; c=2; a*100+b*10+c;', 'let a=(1,2), b=a+1; a*10+b;',
     'let a={x:1,y:2}, b=a.x+a.y; b;',

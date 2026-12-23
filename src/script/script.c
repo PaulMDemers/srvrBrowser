@@ -92,8 +92,8 @@ static bool allocate_program(program *p) {
     scan.result = &ignored;
     size_t functions = p->function_count;
     bool header = false;
-    struct declaration_depth { size_t parens, braces; } declarations[129];
-    size_t declaration_count = 0, parens = 0, braces = 0;
+    struct declaration_depth { size_t parens, braces, brackets; } declarations[129];
+    size_t declaration_count = 0, parens = 0, braces = 0, brackets = 0;
     for (;;) {
         js_token t;
         if (!js_poll_cancel(s, scan.cursor)) return false;
@@ -115,10 +115,11 @@ static bool allocate_program(program *p) {
         if (t.kind == JS_LET || t.kind == JS_CONST) {
             if (declaration_count == sizeof declarations / sizeof declarations[0])
                 return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "declaration depth exceeded");
-            declarations[declaration_count++] = (struct declaration_depth){parens, braces};
+            declarations[declaration_count++] = (struct declaration_depth){parens, braces, brackets};
         } else if (declaration_count &&
                    declarations[declaration_count - 1].parens == parens &&
-                   declarations[declaration_count - 1].braces == braces) {
+                   declarations[declaration_count - 1].braces == braces &&
+                   declarations[declaration_count - 1].brackets == brackets) {
             if (t.kind == JS_COMMA) extra_binding = true;
             else if (t.kind == JS_SEMI) --declaration_count;
         }
@@ -126,6 +127,8 @@ static bool allocate_program(program *p) {
         else if (t.kind == JS_RPAREN && parens) --parens;
         else if (t.kind == JS_LBRACE) ++braces;
         else if (t.kind == JS_RBRACE && braces) --braces;
+        else if (t.kind == JS_LBRACKET) ++brackets;
+        else if (t.kind == JS_RBRACKET && brackets) --brackets;
         if (p->capacity > SIZE_MAX - instructions)
             return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "instruction limit exceeded");
         p->capacity += instructions;

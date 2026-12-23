@@ -128,6 +128,21 @@ static bool copy_units(program *p, uint16_t *dest, const uint16_t *src, size_t l
     return true;
 }
 
+bool js_property_key(program *p, js_value value, size_t offset, js_value *out) {
+    if (value.kind == SB_SCRIPT_STRING) { *out = js_retain(value); return true; }
+    text converted;
+    if (!as_text(p, value, &converted, offset)) return false;
+    js_string *s = js_create_string(p, converted.length, offset);
+    if (!s) return false;
+    js_value result = {.kind = SB_SCRIPT_STRING, .string = s};
+    if (!copy_units(p, s->units, converted.units, converted.length, offset)) {
+        js_release(p, result);
+        return false;
+    }
+    *out = result;
+    return true;
+}
+
 static bool concatenate(program *p, js_value a, js_value b, size_t offset, js_value *out) {
     text left, right;
     if (!as_text(p, a, &left, offset) || !as_text(p, b, &right, offset)) return false;

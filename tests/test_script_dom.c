@@ -43,6 +43,37 @@ static int cancel_churn(void *context) {
     return state->armed && state->result->steps >= 200;
 }
 
+static void computed_host_boundary(void) {
+    const char html[] = "<p id=report class=old>Original</p>";
+    const char script[] =
+        "let node=document.getElementById('report'); let n=0;"
+        "function bracketRead(){return node['textContent'];}"
+        "function bracketWrite(){node['textContent']=(n=1,'Changed');}"
+        "function documentRead(){return document['getElementById'];}"
+        "function unchanged(){return node.textContent==='Original' && node.className==='old' && n===1;}"
+        "function dotWrite(){node.textContent='Changed'; node.className='done';}"
+        "function changed(){return node.textContent==='Changed' && node.className==='done';}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 200));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    check_status(realm, "bracketRead", SB_SCRIPT_TYPE);
+    check_status(realm, "bracketWrite", SB_SCRIPT_TYPE);
+    check_status(realm, "documentRead", SB_SCRIPT_TYPE);
+    check_bool(realm, "unchanged");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Original") && !strstr(sb_view_text(view), "Changed"));
+    check_status(realm, "dotWrite", SB_SCRIPT_OK);
+    check_bool(realm, "changed");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Changed") && !strstr(sb_view_text(view), "Original"));
+    check_bool(realm, "changed");
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 static void extra_cases(void) {
     sb_script_result result;
     sb_script_realm *none = NULL;
@@ -163,6 +194,7 @@ int main(void) {
     sb_view_destroy(view);
     assert(sb_script_run("document;", 9, NULL, &result) == SB_SCRIPT_REFERENCE);
     sb_script_result_dispose(&result);
+    computed_host_boundary();
     extra_cases();
     puts("script DOM tests passed");
     return 0;

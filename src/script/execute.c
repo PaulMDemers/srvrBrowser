@@ -239,6 +239,26 @@ static bool execute(program *p) {
                 if (!js_new_object(p, code->offset, &stack[f->top])) return false;
                 ++f->top;
                 break;
+            case READ_COMPUTED: {
+                js_value result;
+                if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], &result))
+                    return false;
+                js_release(p, stack[f->top - 2]);
+                js_release(p, stack[f->top - 1]);
+                stack[f->top - 2] = result;
+                --f->top;
+                break;
+            }
+            case STORE_COMPUTED: {
+                js_value value = stack[f->top - 1];
+                if (!js_write_computed(p, code->offset, stack[f->top - 3], stack[f->top - 2], value))
+                    return false;
+                js_release(p, stack[f->top - 3]);
+                js_release(p, stack[f->top - 2]);
+                stack[f->top - 3] = value;
+                f->top -= 2;
+                break;
+            }
             case READ_PROPERTY: {
                 js_value base = stack[f->top - 1];
                 if (!js_read_property(p, code, base, &stack[f->top - 1])) return false;

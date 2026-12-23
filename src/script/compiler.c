@@ -14,7 +14,8 @@ static bool emit(program *p, instruction code) {
     size_t inputs = 0, outputs = 0;
     switch (code.op) {
         case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
-        case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: inputs = 2; outputs = 1; break;
+        case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: case READ_COMPUTED: inputs = 2; outputs = 1; break;
+        case STORE_COMPUTED: inputs = 3; outputs = 1; break;
         case UNARY: case VALUE_ONLY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
         case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: inputs = 1; break;
@@ -219,9 +220,23 @@ static bool expression(program *p, int minimum, size_t depth) {
         if (t.kind == JS_STRING) js_release(p, code.literal);
         return false;
     }
-    while (p->current.kind == JS_LPAREN || p->current.kind == JS_DOT) {
+    while (p->current.kind == JS_LPAREN || p->current.kind == JS_DOT ||
+           p->current.kind == JS_LBRACKET) {
         if (p->current.kind == JS_LPAREN) {
             if (!arguments(p, depth)) return false;
+        } else if (p->current.kind == JS_LBRACKET) {
+            size_t offset = p->current.offset;
+            if (!next(p) || !sequence(p, depth + 1, false)) return false;
+            if (p->current.kind != JS_RBRACKET) return syntax(p, "expected closing bracket");
+            if (!next(p)) return false;
+            if (minimum == PREC_ASSIGN && p->current.kind == JS_ASSIGN) {
+                if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
+                    !emit(p, (instruction){.op = STORE_COMPUTED, .offset = offset})) return false;
+                return true;
+            }
+            if (js_compound_operator(p->current.kind) || js_logical_assignment(p->current.kind))
+                return syntax(p, "unsupported computed assignment operator");
+            if (!emit(p, (instruction){.op = READ_COMPUTED, .offset = offset})) return false;
         } else {
             if (!next(p)) return false;
             if (!property_name(p)) return syntax(p, "expected supported property name");

@@ -321,6 +321,54 @@ static void comma_operator(void) {
     sb_script_result_dispose(&result);
 }
 
+static void computed_properties(void) {
+    number("let o={x:3}; o['x'];", 3);
+    number("let o={}; o['x']=4; o.x;", 4);
+    number("let o={x:1}; o['x']=4; o.x;", 4);
+    number("let o={}; o.x=5; o['x'];", 5);
+    number("let o={}; o['🌙']=7; o['🌙'];", 7);
+    number("let o={}; o['\\uD800']=8; o['\\uD800'];", 8);
+    number("let o={}; o['a\\0b']=9; o['a\\0b'];", 9);
+    number("let o={}; o['']=6; o[''];", 6);
+    number("let o={}; o[0]=3; o['0'];", 3);
+    number("let o={}; o[-0]=4; o['0'];", 4);
+    number("let o={}; o[true]=5; o['true'];", 5);
+    number("let o={}; o[null]=6; o['null'];", 6);
+    number("let o={}; o[undefined]=7; o['undefined'];", 7);
+    number("let o={}; o['a'+'b']=8; o['ab'];", 8);
+    number("let o={inner:{x:9}}; o['inner']['x'];", 9);
+    number("let n=0; let a={x:1}; function get(){n++; return a;} function key(){n+=10; return 'x';} get()[key()]=7; n*100+a.x;", 1107);
+    number("let a={x:1}; let b={x:2}; let old=a; a['x']=(a=b).x; old.x*10+b.x;", 22);
+    number("let o={}; let k=0; o[k++]=9; k*10+o['0'];", 19);
+    number("let n=0; try{null[(n=1)]=(n=2);}catch(e){} n;", 2);
+    number("let n=0; try{null[(n=1)];}catch(e){} n;", 1);
+    number("let o={}; let x=(o['x']=8); x*10+o.x;", 88);
+    number("let o={}; o[(1,'x')]=7; o.x;", 7);
+    kind("let o={}; o['missing'];", SB_SCRIPT_UNDEFINED);
+    (void)run("let o={x:1}; o['x']+=1;", SB_SCRIPT_SYNTAX);
+    (void)run("let o={x:1}; o['x']++;", SB_SCRIPT_SYNTAX);
+    (void)run("let o={x:1}; ++o['x'];", SB_SCRIPT_SYNTAX);
+    (void)run("let o={}; o[];", SB_SCRIPT_SYNTAX);
+    (void)run("let o={}; o['x';", SB_SCRIPT_SYNTAX);
+    (void)run("let o={}; o['__proto__'];", SB_SCRIPT_TYPE);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    const char *pressure = "let o={}; o['🌙']=17; let i=0; while(i<400)"
+        "{{let t={}; t['x']=i; i++;}} o['🌙'];";
+    opts.memory_bytes = 24576;
+    assert(sb_script_run(pressure, strlen(pressure), &opts, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 17);
+    sb_script_result_dispose(&result);
+    sb_script_realm *realm = NULL;
+    const char *first = "let o={}; o['dynamic']=6;";
+    const char *second = "o.dynamic=o.dynamic+1; o['dynamic'];";
+    assert(sb_script_realm_create(first, strlen(first), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_eval(realm, second, strlen(second), &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 7);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+}
+
 static void declaration_lists(void) {
     number("let a=1,b=2,c=3; a*100+b*10+c;", 123);
     number("const a=2,b=a+1; a*10+b;", 23);
@@ -348,6 +396,20 @@ static void declaration_lists(void) {
     opts = sb_script_defaults(); opts.bindings = 2;
     const char *two = "let a={x:1,y:2},b=(1,2); b;";
     assert(sb_script_run(two, strlen(two), &opts, &result) == SB_SCRIPT_OK && result.number == 2);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults(); opts.bindings = 1;
+    const char *computed = "let x={a:7}[0,'a']; x;";
+    assert(sb_script_run(computed, strlen(computed), &opts, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 7);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults(); opts.bindings = 2;
+    const char *computed_list = "let x={a:7}[0,'a'],y=x+1; y;";
+    assert(sb_script_run(computed_list, strlen(computed_list), &opts, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 8);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults(); opts.bindings = 1;
+    const char *computed_for = "for(let x={a:7}[0,'a']; x>0; x=0) {}";
+    assert(sb_script_run(computed_for, strlen(computed_for), &opts, &result) == SB_SCRIPT_OK);
     sb_script_result_dispose(&result);
 }
 
@@ -879,7 +941,7 @@ static void objects(void) {
     kind("function f(){let x={a:1}; return x;} f();", SB_SCRIPT_OBJECT);
     const char *bad[] = {"let x={a};", "let x={'a':1};", "let x={[a]:1};",
                          "let x={if:1};", "let x={__proto__:1};", "let x={a:1,,};",
-                         "let x={a 1};", "let x={a:};", "let x={}; x[0];"};
+                         "let x={a 1};", "let x={a:};"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
     (void)run("({})+1;", SB_SCRIPT_TYPE);
     (void)run("-({});", SB_SCRIPT_TYPE);
@@ -1047,7 +1109,7 @@ static void runtime_errors(void) {
     boolean("try {(1).a=2;} catch(e) {e.name==='TypeError';}", 1);
     kind("try {(1).a;} catch(e) {1;}", SB_SCRIPT_UNDEFINED);
     (void)run("try {({})+1;} catch(e) {1;}", SB_SCRIPT_TYPE);
-    (void)run("try {let x={}; x['a'];} catch(e) {1;}", SB_SCRIPT_SYNTAX);
+    kind("try {let x={}; x['a'];} catch(e) {1;}", SB_SCRIPT_UNDEFINED);
     sb_script_result result = run("missing;", SB_SCRIPT_REFERENCE);
     assert(result.offset == 0 && !strcmp(result.message, "unknown identifier") &&
            result.kind == SB_SCRIPT_UNDEFINED);
@@ -1206,6 +1268,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    computed_properties();
     declaration_lists();
     comma_operator();
     numeric_separators();

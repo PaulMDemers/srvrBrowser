@@ -292,6 +292,8 @@ bool js_next(js_state *s, js_token *out) {
             case '.': out->kind = JS_DOT; break;
             case '(': out->kind = JS_LPAREN; break;
             case ')': out->kind = JS_RPAREN; break;
+            case '[': out->kind = JS_LBRACKET; break;
+            case ']': out->kind = JS_RBRACKET; break;
             case '{': out->kind = JS_LBRACE; break;
             case '}': out->kind = JS_RBRACE; break;
             case ':': out->kind = JS_COLON; break;
