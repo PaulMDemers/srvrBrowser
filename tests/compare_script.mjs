@@ -36,6 +36,22 @@ for (const op of ['&&=', '||=', '??=']) {
         programs.push(`let o={x:${value}}; let n=0; function get(){n++; return o;} let y=(get().x ${op} 7); n*100+(y===o.x);`);
     }
 }
+for (const base of ['-Infinity', '-2', '-1', '-0', '0', '1', '2', 'Infinity', 'NaN']) {
+    for (const exponent of ['-Infinity', '-3', '-2', '-1', '-0', '0', '1', '2', '3', 'Infinity', 'NaN']) {
+        programs.push(`(${base}) ** (${exponent});`);
+    }
+}
+programs.push(
+    '2 ** 3 ** 2;', '2 * 3 ** 2 + 1;', '2 ** -2;',
+    '(-2) ** 3;', '(-2) ** 2;', 'let x=2; ++x ** 2;',
+    'let x=2; x **= 3; x;', "let x='3'; x **= '2'; x;", "'2' ** '3';",
+    'let a={x:2}; let n=0; function get(){n++; return a;} get().x **= 3; n*100+a.x;',
+    'let a={x:2}; let b={x:3}; let old=a; a.x **= (a=b).x; old.x*10+b.x;',
+    'NaN ** 0;', '1 / ((-0) ** 3);', '1 / ((-0) ** 2);',
+    '1 / ((-Infinity) ** -3);', '(-2) ** (1/2);',
+    '-2 ** 2;', '+2 ** 2;', '!2 ** 2;', '2 ** -2 ** 2;', '2 *** 3;',
+    'const x=2; x **= 3;', 'missing **= 3;',
+);
 programs.push(
     'let i=0; do {i++;} while(false); i;',
     'let i=0; do {i++;} while(i<3); i;',

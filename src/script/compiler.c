@@ -32,7 +32,7 @@ static bool emit(program *p, instruction code) {
 
 enum {
     PREC_ASSIGN = 1, PREC_OR, PREC_AND, PREC_EQUAL, PREC_RELATIONAL,
-    PREC_ADD, PREC_MULTIPLY, PREC_UNARY
+    PREC_ADD, PREC_MULTIPLY, PREC_POWER
 };
 
 static int precedence(js_token_kind kind) {
@@ -43,6 +43,7 @@ static int precedence(js_token_kind kind) {
         case JS_LT: case JS_LE: case JS_GT: case JS_GE: return PREC_RELATIONAL;
         case JS_PLUS: case JS_MINUS: return PREC_ADD;
         case JS_STAR: case JS_SLASH: case JS_PERCENT: return PREC_MULTIPLY;
+        case JS_POWER: return PREC_POWER;
         default: return 0;
     }
 }
@@ -188,13 +189,13 @@ static bool expression(program *p, int minimum, size_t depth) {
             break;
         case JS_INCREMENT: case JS_DECREMENT: {
             size_t start = p->count;
-            if (!next(p) || !expression(p, PREC_UNARY, depth + 1) ||
+            if (!next(p) || !expression(p, PREC_POWER + 1, depth + 1) ||
                 !update_target(p, start, t, true)) return false;
             break;
         }
         case JS_BANG: case JS_PLUS: case JS_MINUS: case JS_TYPEOF: case JS_VOID: {
             size_t start = p->count;
-            if (!next(p) || !expression(p, PREC_UNARY, depth + 1)) return false;
+            if (!next(p) || !expression(p, PREC_POWER + 1, depth + 1)) return false;
             /* Parentheses emit no instructions. Only a name on its own
              * permits a failed lookup, never a call, member or expression. */
             if (t.kind == JS_TYPEOF && p->count == start + 1 && p->code[start].op == READ_NAME)
@@ -252,6 +253,9 @@ static bool expression(program *p, int minimum, size_t depth) {
     js_token_kind logical = JS_EOF;
     while (precedence(p->current.kind) >= minimum) {
         js_token op = p->current;
+        if (op.kind == JS_POWER && (t.kind == JS_BANG || t.kind == JS_PLUS ||
+            t.kind == JS_MINUS || t.kind == JS_TYPEOF || t.kind == JS_VOID))
+            return syntax(p, "parenthesize unary exponentiation base");
         if (op.kind == JS_AND || op.kind == JS_OR || op.kind == JS_COALESCE) {
             /* Coalescing excludes both logical operators on either side
              * unless parentheses start a fresh expression. */
@@ -265,7 +269,8 @@ static bool expression(program *p, int minimum, size_t depth) {
             p->code[skip].target = p->count;
             continue;
         }
-        if (!next(p) || !expression(p, precedence(op.kind) + 1, depth + 1) ||
+        int right = precedence(op.kind) + (op.kind != JS_POWER);
+        if (!next(p) || !expression(p, right, depth + 1) ||
             !emit(p, (instruction){.op = BINARY, .token = op.kind, .offset = op.offset}))
             return false;
     }

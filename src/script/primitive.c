@@ -94,6 +94,13 @@ js_value js_binary(js_token_kind op, js_value left, js_value right) {
         case JS_PLUS: return numeric(a + b);
         case JS_MINUS: return numeric(a - b);
         case JS_STAR: return numeric(a * b);
+        case JS_POWER:
+            /* ECMAScript differs from C pow for NaN exponents and ±1 to
+             * infinite powers. A zero exponent wins over a NaN base. */
+            if (isnan(b)) return numeric(NAN);
+            if (b == 0.0) return numeric(1.0);
+            if (isinf(b) && fabs(a) == 1.0) return numeric(NAN);
+            return numeric(pow(a, b));
         case JS_SLASH:
             if (b == 0.0) {
                 if (a == 0.0 || isnan(a)) return numeric(NAN);

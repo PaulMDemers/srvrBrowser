@@ -13,7 +13,8 @@ typedef enum {
     JS_FUNCTION, JS_RETURN, JS_COMMA, JS_STRING, JS_DOT, JS_TRY, JS_CATCH, JS_THROW,
     JS_TYPEOF, JS_VOID, JS_ADD_ASSIGN, JS_SUB_ASSIGN, JS_MUL_ASSIGN,
     JS_DIV_ASSIGN, JS_REM_ASSIGN, JS_INCREMENT, JS_DECREMENT,
-    JS_PRE_INCREMENT, JS_PRE_DECREMENT, JS_AND_ASSIGN, JS_OR_ASSIGN, JS_COALESCE_ASSIGN
+    JS_PRE_INCREMENT, JS_PRE_DECREMENT, JS_AND_ASSIGN, JS_OR_ASSIGN, JS_COALESCE_ASSIGN,
+    JS_POWER, JS_POWER_ASSIGN
 } js_token_kind;
 
 static inline js_token_kind js_logical_assignment(js_token_kind kind) {
@@ -32,6 +33,7 @@ static inline js_token_kind js_compound_operator(js_token_kind kind) {
         case JS_MUL_ASSIGN: return JS_STAR;
         case JS_DIV_ASSIGN: return JS_SLASH;
         case JS_REM_ASSIGN: return JS_PERCENT;
+        case JS_POWER_ASSIGN: return JS_POWER;
         default: return JS_EOF;
     }
 }

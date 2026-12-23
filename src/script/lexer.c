@@ -290,8 +290,10 @@ bool js_next(js_state *s, js_token *out) {
                 if (p < length && source[p] == (char)c && (c == '+' || c == '-')) {
                     ++p;
                     out->kind = c == '+' ? JS_INCREMENT : JS_DECREMENT;
-                } else if (p < length && source[p] == (char)c && c == '*') {
-                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "unsupported operator");
+                } else if (p < length && source[p] == '*' && c == '*') {
+                    ++p;
+                    if (p < length && source[p] == '=') { ++p; out->kind = JS_POWER_ASSIGN; }
+                    else out->kind = JS_POWER;
                 } else if (p < length && source[p] == '=') {
                     ++p;
                     out->kind = c == '+' ? JS_ADD_ASSIGN : c == '-' ? JS_SUB_ASSIGN :

@@ -289,6 +289,39 @@ static void logical_assignments(void) {
     sb_script_result_dispose(&result);
 }
 
+static void exponentiation(void) {
+    number("2 ** 3 ** 2;", 512);
+    number("2 * 3 ** 2 + 1;", 19);
+    number("2 ** -2;", 0.25);
+    number("(-2) ** 3;", -8);
+    number("(-2) ** 2;", 4);
+    number("let x=2; ++x ** 2;", 9);
+    number("let x=2; x **= 3; x;", 8);
+    number("let x='3'; x **= '2'; x;", 9);
+    number("'2' ** '3';", 8);
+    number("let a={x:2}; let n=0; function get(){n++; return a;} get().x **= 3; n*100+a.x;", 108);
+    number("let a={x:2}; let b={x:3}; let old=a; a.x **= (a=b).x; old.x*10+b.x;", 83);
+    number("NaN ** 0;", 1);
+    number("1 / ((-0) ** 3);", -INFINITY);
+    number("1 / ((-0) ** 2);", INFINITY);
+    number("1 / ((-Infinity) ** -3);", -INFINITY);
+    boolean("(1 ** NaN) !== (1 ** NaN);", 1);
+    boolean("((-1) ** Infinity) !== ((-1) ** Infinity);", 1);
+    boolean("((-2) ** (1/2)) !== ((-2) ** (1/2));", 1);
+    (void)run("-2 ** 2;", SB_SCRIPT_SYNTAX);
+    (void)run("+2 ** 2;", SB_SCRIPT_SYNTAX);
+    (void)run("!2 ** 2;", SB_SCRIPT_SYNTAX);
+    (void)run("2 ** -2 ** 2;", SB_SCRIPT_SYNTAX);
+    (void)run("2 *** 3;", SB_SCRIPT_SYNTAX);
+    (void)run("const x=2; x **= 3;", SB_SCRIPT_TYPE);
+    (void)run("missing **= 3;", SB_SCRIPT_REFERENCE);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    const char *source = "let a={x:2}; a.x **= 3;";
+    opts.tokens = 3;
+    assert(sb_script_run(source, strlen(source), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+}
+
 static void do_while_loop(void) {
     number("let i=0; do {i++;} while(false); i;", 1);
     number("let i=0; do {i++;} while(i<3); i;", 3);
@@ -634,7 +667,6 @@ static void compound_assignments(void) {
     number("let n=0; try { x += (n=1); let x=2; } catch(e) {} n;", 0);
     (void)run("eval += 1;", SB_SCRIPT_SYNTAX);
     (void)run("1 += 1;", SB_SCRIPT_SYNTAX);
-    (void)run("let x=1; x **= 2;", SB_SCRIPT_SYNTAX);
     sb_script_options options = sb_script_defaults();
     options.depth = 2;
     limited("let x=0; x += x += x += 1;", options);
@@ -999,6 +1031,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    exponentiation();
     do_while_loop();
     classic_for();
     loop_control();
