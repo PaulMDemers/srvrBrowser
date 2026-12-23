@@ -255,29 +255,32 @@ bool js_next(js_state *s, js_token *out) {
             else if (prefix == 'o' || prefix == 'O') base = 8;
             else if (prefix == 'b' || prefix == 'B') base = 2;
         }
-        if (base != 10) {
+        if (base != 10) ++p;
+        size_t first = p;
+        bool have_digit = base == 10;
+        while (p < length) {
+            if (base != 10 && (p - first) % 64 == 0 && !js_poll_cancel(s, p)) return false;
+            unsigned char next = (unsigned char)source[p];
+            if (next == '_') {
+                int following = p + 1 < length ? hex((unsigned char)source[p + 1]) : -1;
+                if (!have_digit || (base == 10 && c == '0') || following < 0 ||
+                    (unsigned)following >= base)
+                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid numeric separator");
+                ++p;
+                have_digit = false;
+                continue;
+            }
+            int d = hex(next);
+            if (d < 0 || (unsigned)d >= base) break;
+            if (base == 10 && c == '0')
+                return js_fail(s, SB_SCRIPT_SYNTAX, start, "leading zero");
+            if (value > (UINT64_C(9007199254740991) - (unsigned)d) / base)
+                return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
+            value = value * base + (unsigned)d;
+            have_digit = true;
             ++p;
-            size_t first = p;
-            while (p < length) {
-                int d = hex((unsigned char)source[p]);
-                if (d < 0 || (unsigned)d >= base) break;
-                if ((p - first) % 64 == 0 && !js_poll_cancel(s, p)) return false;
-                if (value > (UINT64_C(9007199254740991) - (unsigned)d) / base)
-                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
-                value = value * base + (unsigned)d;
-                ++p;
-            }
-            if (p == first) return js_fail(s, SB_SCRIPT_SYNTAX, start, "missing radix digits");
-        } else {
-            while (p < length && digit((unsigned char)source[p])) {
-                unsigned d = (unsigned)(source[p] - '0');
-                if (c == '0') return js_fail(s, SB_SCRIPT_SYNTAX, start, "leading zero");
-                if (value > (UINT64_C(9007199254740991) - d) / 10)
-                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
-                value = value * 10 + d;
-                ++p;
-            }
         }
+        if (!have_digit) return js_fail(s, SB_SCRIPT_SYNTAX, start, "missing radix digits");
         if (p < length && (name_part((unsigned char)source[p]) || source[p] == '.'))
             return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid integer literal");
         out->kind = JS_NUMBER;

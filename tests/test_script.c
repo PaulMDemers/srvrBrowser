@@ -292,6 +292,42 @@ static int cancel_prefixed_digits(void *context) {
     return ++*polls >= 4;
 }
 
+static void numeric_separators(void) {
+    number("1_000_000;", 1000000);
+    number("10_0 + 1_0;", 110);
+    number("0xCA_FE;", 51966);
+    number("0X1_FF;", 511);
+    number("0b10_10_01;", 41);
+    number("0B0_1;", 1);
+    number("0o12_34;", 668);
+    number("0O0_7;", 7);
+    number("9_007_199_254_740_991;", 9007199254740991.0);
+    number("0x1f_ffff_ffff_ffff;", 9007199254740991.0);
+    number("(0b1111_0000 & 0xff) >> 0b0_100;", 15);
+    number("let x=1_0; x += 0o1_2; x;", 20);
+    boolean("+'1_0' !== +'1_0';", 1);
+    boolean("+'0x1_0' !== +'0x1_0';", 1);
+    const char *bad[] = {"0_1;", "0_0;", "00_1;", "1_;", "1__2;", "1_a;",
+                         "0x_1;", "0x1_;", "0x1__2;", "0x1_g;", "0b_1;",
+                         "0b1_;", "0b1__0;", "0b1_2;", "0o_1;", "0o1_;",
+                         "0o1__2;", "0o1_8;", "9_007_199_254_740_992;",
+                         "0x20_0000_0000_0000;"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
+    sb_script_result result; sb_script_options opts = sb_script_defaults();
+    opts.tokens = 1;
+    const char *source = "1_0 + 0x1_0;";
+    assert(sb_script_run(source, strlen(source), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+    char many[1029] = "0x00";
+    for (size_t i = 4; i < 1026; ++i) many[i] = i % 2 ? '0' : '_';
+    many[1026] = '0'; many[1027] = ';'; many[1028] = 0;
+    unsigned polls = 0; opts = sb_script_defaults();
+    opts.cancelled = cancel_prefixed_digits; opts.context = &polls;
+    assert(sb_script_run(many, strlen(many), &opts, &result) == SB_SCRIPT_CANCELLED &&
+           polls == 4 && result.offset > 2 && result.offset < 1026);
+    sb_script_result_dispose(&result);
+}
+
 static void prefixed_integers(void) {
     number("0x0;", 0); number("0XfF;", 255);
     number("0b101010;", 42); number("0B111;", 7);
@@ -313,7 +349,7 @@ static void prefixed_integers(void) {
     boolean("+'0x' !== +'0x';", 1);
     boolean("+'0b1 0' !== +'0b1 0';", 1);
     const char *bad[] = {"0x;", "0b;", "0o;", "0b2;", "0b102;", "0o8;", "0o19;",
-                         "0xg;", "0x1g;", "0x1.0;", "0b_1;", "0x1_2;", "0o1n;",
+                         "0xg;", "0x1g;", "0x1.0;", "0b_1;", "0o1n;",
                          "0x20000000000000;", "0o400000000000000000;",
                          "0b100000000000000000000000000000000000000000000000000000;"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
@@ -1111,6 +1147,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    numeric_separators();
     prefixed_integers();
     bitwise_operators();
     exponentiation();
