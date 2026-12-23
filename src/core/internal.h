@@ -17,7 +17,8 @@ typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT, SB_ALIGN_AUTO } s
 typedef enum {
     SB_JUSTIFY_START, SB_JUSTIFY_END, SB_JUSTIFY_CENTER,
     SB_JUSTIFY_BETWEEN, SB_JUSTIFY_AROUND, SB_JUSTIFY_EVENLY,
-    SB_JUSTIFY_FLEX_START, SB_JUSTIFY_FLEX_END, SB_JUSTIFY_STRETCH
+    SB_JUSTIFY_FLEX_START, SB_JUSTIFY_FLEX_END, SB_JUSTIFY_STRETCH,
+    SB_JUSTIFY_LEFT, SB_JUSTIFY_RIGHT
 } sb_justify;
 typedef enum {
     SB_ITEM_STRETCH, SB_ITEM_START, SB_ITEM_END, SB_ITEM_CENTER, SB_ITEM_AUTO,
@@ -37,7 +38,7 @@ enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
     bool flex_row, flex_auto_basis, grid;
-    bool flex_reverse, flex_wrap, wrap_reverse;
+    bool flex_column, flex_reverse, flex_wrap, wrap_reverse;
     sb_justify justify_content, align_content;
     sb_item_align align_items, align_self;
     sb_item_align justify_items, justify_self;

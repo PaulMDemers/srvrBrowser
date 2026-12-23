@@ -527,6 +527,51 @@ static void comma_reverse_wrap_paint(void) {
     sb_view_destroy(v);
 }
 
+/* A computed object property supplies a class that increases a column
+ * item's height; both writes are published together on flush. */
+static void computed_column_paint(void) {
+    const char *html = "<style>body{margin:0}.column{display:flex;flex-direction:column;"
+                       "width:50px;height:80px;gap:5px;background:#eeeeee}"
+                       ".item{width:50px;height:20px;background:#aa0000}"
+                       ".tall{height:35px}.next{width:50px;height:20px;background:#00aa00}</style>"
+                       "<div class=column><div id=report class=item>Old</div><div class=next></div></div>";
+    const char *refs[] = {
+        "<style>body{margin:0}.column{position:relative;width:50px;height:80px;background:#eeeeee}"
+        ".item,.next{position:absolute;left:0;width:50px}.item{top:0;height:20px;background:#aa0000}"
+        ".next{top:25px;height:20px;background:#00aa00}</style>"
+        "<div class=column><div class=item>Old</div><div class=next></div></div>",
+        "<style>body{margin:0}.column{position:relative;width:50px;height:80px;background:#eeeeee}"
+        ".item,.next{position:absolute;left:0;width:50px}.item{top:0;height:35px;background:#aa0000}"
+        ".next{top:40px;height:20px;background:#00aa00}</style>"
+        "<div class=column><div class=item>New</div><div class=next></div></div>"};
+    const char *script = "function update(){let o={};let k='style';o[k]='item tall';"
+                         "let report=document.getElementById('report');"
+                         "report.textContent='New';report.className=o[k];}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *v = page(html, frame.w), *expected = page(refs[0], frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(v, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    paint(v, frame, pixels); paint(expected, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 27) * WIDTH + frame.x + 45] == 0x00aa00);
+    assert(sb_script_realm_call(realm, "update", 6, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(strstr(sb_view_text(v), "Old"));
+    paint(v, frame, pixels);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK && strstr(sb_view_text(v), "New"));
+    sb_view_destroy(expected); expected = page(refs[1], frame.w);
+    paint(v, frame, pixels); paint(expected, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 27) * WIDTH + frame.x + 45] == 0xaa0000);
+    assert(pixels[(frame.y + 42) * WIDTH + frame.x + 45] == 0x00aa00);
+    sb_view_destroy(expected);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(v);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -689,6 +734,7 @@ int main(int argc, char **argv) {
     prefixed_flex_paint();
     separator_align_self_paint();
     comma_reverse_wrap_paint();
+    computed_column_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

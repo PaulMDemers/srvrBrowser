@@ -1257,7 +1257,7 @@ struct flex_item {
     bool stretch;
     bool auto_top, auto_bottom;
     sb_item_align align;
-    size_t first, after;
+    size_t first, after, node;
     flex_item *next;
 };
 /* Round amount * prefix / total without overflowing 64-bit intermediates. */
@@ -1284,6 +1284,7 @@ static int justify_offset(sb_justify value, int spare, size_t count, size_t inde
     uint64_t n = count, i = index;
     if (!spare || !count) return 0;
     switch (value) {
+    case SB_JUSTIFY_RIGHT:
     case SB_JUSTIFY_FLEX_END:
     case SB_JUSTIFY_END: return spare;
     case SB_JUSTIFY_CENTER: return spare / 2;
@@ -1319,11 +1320,13 @@ static int flex_item_sizes(flow *f, const sb_node *n, int *extra, int *base) {
     }
     return 0;
 }
-/* Resolve content-box height for both ordinary blocks and flex cross sizes. */
-static int resolve_content_height(sb_layout *l, const sb_style *style, int edges,
-                                  int natural, int *out) {
-    int height = natural, cap;
-    if (style->height) {
+/* Grid tracks and zero flex bases can assign a content height before
+ * child layout. Use the same size for alignment and final box geometry. */
+static int resolve_content_height(flow *f, const sb_style *style, int natural, int *out) {
+    sb_layout *l = f->layout;
+    int height = natural, cap, edges = f->vertical_edges;
+    if (f->forced_height >= 0) height = f->forced_height;
+    else if (style->height) {
         if (style->height < 0 && style->height != INT_MIN) return error(l, "invalid block height");
         height = style->height == INT_MIN ? 0 : sb_scaled(l, style->height);
         if (style->border_box) height = height > edges ? height - edges : 0;
@@ -1384,13 +1387,15 @@ typedef struct flex_line flex_line;
 struct flex_line {
     size_t first, count;
     uint64_t fixed, weight, auto_margins;
-    int height;
+    int cross_size;
     flex_item *items;
     flex_line *next;
 };
 
 /* Convert physical start/end to distances from the flex axis origin. */
 static sb_justify flex_distribution(sb_justify value, bool reverse) {
+    if (value == SB_JUSTIFY_LEFT) value = SB_JUSTIFY_START;
+    if (value == SB_JUSTIFY_RIGHT) value = SB_JUSTIFY_END;
     if (reverse && value == SB_JUSTIFY_START) return SB_JUSTIFY_END;
     if (reverse && value == SB_JUSTIFY_END) return SB_JUSTIFY_START;
     return value;
@@ -1450,7 +1455,7 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
                 item->align = SB_ITEM_END;
         }
         *tail = item; tail = &item->next;
-        if (item->bottom - f->y > line->height) line->height = item->bottom - f->y;
+        if (item->bottom - f->y > line->cross_size) line->cross_size = item->bottom - f->y;
     }
     return 0;
 }
@@ -1463,36 +1468,44 @@ static int content_offset(sb_justify mode, int spare, size_t count, size_t index
     return mode == SB_JUSTIFY_CENTER ? spare / 2 : 0;
 }
 
-/* All items were measured at the container top. Distribute free cross
- * space once the natural sizes of every line and the container are known. */
+static int place_column(flow *, const sb_style *, const flex_line *, int, int64_t, int);
+
+/* Collect natural sizes before assigning each line its cross-axis slot.
+ * Rows and columns share distribution, stretch, gaps and wrap reversal. */
 static int position_flex_lines(flow *f, const sb_style *style, flex_line *lines,
-                               size_t count, int natural, int gap) {
-    int height, cursor = 0, stretched = 0;
-    int basis = f->forced_height < 0 ? natural : f->forced_height;
-    if (resolve_content_height(f->layout, style, f->vertical_edges, basis, &height)) return -1;
+                               size_t count, int natural, int gap, int height, int across) {
+    int cursor = 0, stretched = 0;
+    int extent = style->flex_column ? f->width : height;
     sb_justify mode = flex_distribution(style->align_content, style->wrap_reverse);
-    int spare = height - natural;
+    int spare = extent - across;
     size_t index = 0;
     for (flex_line *line = lines; line; line = line->next, ++index) {
-        int size = line->height, offset = 0, target;
-        if (!style->flex_wrap) size = height;
+        int size = line->cross_size, offset = 0;
+        if (!style->flex_wrap) size = extent;
         else if (mode == SB_JUSTIFY_STRETCH && spare > 0) {
             int upto = flex_proportion(spare, index + 1, count);
             if (add(f->layout, size, upto - stretched, &size)) return -1;
             stretched = upto;
         } else offset = content_offset(mode, spare, count, index);
-        int64_t dy = (int64_t)cursor + offset;
-        if (style->wrap_reverse) dy = height - dy - size;
-        if (add(f->layout, f->y, size, &target)) return -1;
-        for (flex_item *item = line->items; item; item = item->next) {
-            if (align_row_item(f, item, target) ||
-                (dy && translate_commands(f->layout, item->first, item->after, 0, dy))) return -1;
+        int64_t shift = (int64_t)cursor + offset;
+        if (style->wrap_reverse) shift = extent - shift - size;
+        if (style->flex_column) {
+            if (place_column(f, style, line, height, shift, size)) return -1;
+        } else {
+            int target;
+            if (add(f->layout, f->y, size, &target)) return -1;
+            for (flex_item *item = line->items; item; item = item->next) {
+                if (align_row_item(f, item, target) ||
+                    (shift && translate_commands(f->layout, item->first, item->after, 0, shift))) return -1;
+            }
         }
         if (add(f->layout, cursor, size, &cursor) ||
             (line->next && add(f->layout, cursor, gap, &cursor))) return -1;
     }
     return add(f->layout, f->y, natural, &f->y) ? -1 : 1;
 }
+
+static int flex_columns(flow *, const sb_node *);
 
 /* Validate every child before emitting anything so an unsupported item
  * still selects ordinary block flow for the entire container. */
@@ -1514,7 +1527,12 @@ static int flex_children(flow *f, size_t node) {
         }
         if (n->style.display != SB_BLOCK || n->style.position != SB_STATIC ||
             sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br") ||
-            n->style.flex < 0 || (!n->style.flex && !n->style.width) ||
+            n->style.flex < 0) return 0;
+        if (style->flex_column) {
+            if (n->style.flex && n->style.max_height) return 0;
+            continue;
+        }
+        if ((!n->style.flex && !n->style.width) ||
             (n->style.flex && n->style.max_width) ||
             (n->style.flex && n->style.flex_auto_basis && !n->style.width &&
              !zero_intrinsic_content(f->doc, i))) return 0;
@@ -1538,13 +1556,16 @@ static int flex_children(flow *f, size_t node) {
         line->auto_margins += (n->style.margin[3] == -1) + (n->style.margin[1] == -1);
         ++line->count;
     }
+    if (style->flex_column) return flex_columns(f, container);
     int natural = 0;
     for (line = lines; line; line = line->next) {
         if (layout_flex_line(f, style, line, gap) ||
-            add(f->layout, natural, line->height, &natural) ||
+            add(f->layout, natural, line->cross_size, &natural) ||
             (line->next && add(f->layout, natural, row_gap, &natural))) return -1;
     }
-    return position_flex_lines(f, style, lines, count, natural, row_gap);
+    int height;
+    if (resolve_content_height(f, style, natural, &height)) return -1;
+    return position_flex_lines(f, style, lines, count, natural, row_gap, height, natural);
 }
 /* Only constrained grids need a second pass. Store rows in reverse so each
  * can be prepended in constant time. The item ranges keep document order. */
@@ -1581,8 +1602,7 @@ static int finish_grid_row(flow *f, const sb_style *style, size_t row_index,
 static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
                               size_t count, int natural) {
     int height;
-    int basis = f->forced_height < 0 ? natural : f->forced_height;
-    if (resolve_content_height(f->layout, style, f->vertical_edges, basis, &height)) return -1;
+    if (resolve_content_height(f, style, natural, &height)) return -1;
     int spare = height - natural;
     size_t index = count, fixed = style->grid_row_count;
     for (grid_row *row = pending; row; row = row->previous) {
@@ -1603,14 +1623,21 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
     return 0;
 }
 
-/* A non-stretch auto width fits its contents. Handle a plain text child
- * with the same word and space advances as normal flow. Richer inline
- * content keeps the available track width until intrinsic sizing covers it. */
-static int grid_auto_width(flow *f, size_t node, int track, int *width) {
+/* Approximate intrinsic width for empty items, plain text and a single
+ * fixed-width block. Richer content retains available-width sizing. */
+static int fit_auto_width(flow *f, size_t node, int track, int *width) {
     const sb_node *item = &f->doc->nodes[node];
     const sb_style *s = &item->style;
     if (zero_intrinsic_content(f->doc, node)) { *width = 0; return 0; }
     const sb_node *child = &f->doc->nodes[item->first];
+    if (child->tag && !child->next && child->style.display == SB_BLOCK &&
+        child->style.position == SB_STATIC && child->style.width > 0 &&
+        !child->style.flex && !child->style.max_width && !s->grid && !s->flex_row &&
+        child->style.padding[1] >= 0 && child->style.padding[3] >= 0) {
+        int extra, base;
+        if (flex_item_sizes(f, child, &extra, &base)) return -1;
+        return add(f->layout, extra, base, width);
+    }
     if (child->tag || child->next || s->pre || s->pre_line || s->text_indent ||
         s->overflow_wrap || s->grid || s->flex_row) return 0;
     for (const unsigned char *p = (const unsigned char *)child->text; *p; ++p)
@@ -1644,6 +1671,139 @@ static int grid_auto_width(flow *f, size_t node, int track, int *width) {
 done:
     sb_release(&scratch);
     return result;
+}
+
+/* Grow the border, background and clip of an auto-width column item
+ * after align-content has assigned the final width of its line. */
+static int stretch_column_item(sb_layout *l, const block_geometry *box, int delta) {
+    size_t b = box->border_first;
+    if (add(l, l->commands[box->clip].w, delta, &l->commands[box->clip].w)) return -1;
+    if (box->fill != SIZE_MAX && add(l, l->commands[box->fill].w, delta,
+                                     &l->commands[box->fill].w)) return -1;
+    if (b != SIZE_MAX &&
+        (add(l, l->commands[b].w, delta, &l->commands[b].w) ||
+         add(l, l->commands[b + 1].x, delta, &l->commands[b + 1].x) ||
+         add(l, l->commands[b + 2].w, delta, &l->commands[b + 2].w))) return -1;
+    return 0;
+}
+
+/* The vertical main size may depend on wrapped text. Measure blocks at the
+ * container origin, then move their command ranges once the line is full.
+ * No DOM or paint-order reversal is needed. */
+static int place_column(flow *f, const sb_style *style, const flex_line *line,
+                        int height, int64_t left, int width) {
+    int free_height = height - (int)line->fixed;
+    int grow = free_height > 0 && line->weight ? free_height : 0;
+    int spare = free_height - grow;
+    int gap = sb_scaled(f->layout, style->row_gap), cursor = 0, allocated = 0;
+    uint64_t prefix = 0, margins = 0;
+    size_t index = 0;
+    sb_justify mode = style->justify_content;
+    if (mode == SB_JUSTIFY_LEFT || mode == SB_JUSTIFY_RIGHT) mode = SB_JUSTIFY_START;
+    mode = flex_distribution(mode, style->flex_reverse);
+    for (flex_item *item = line->items; item; item = item->next, ++index) {
+        const sb_style *s = &f->doc->nodes[item->node].style;
+        int advance = item->bottom - f->y;
+        if (grow && s->flex) {
+            prefix += (unsigned)s->flex;
+            int through = flex_proportion(grow, prefix, line->weight);
+            int extra = through - allocated;
+            if (stretch_row_item(f->layout, &item->box, extra) ||
+                add(f->layout, advance, extra, &advance)) return -1;
+            allocated = through;
+        }
+        int offset;
+        if (line->auto_margins && spare > 0) {
+            if (s->margin[style->flex_reverse ? 2 : 0] == -1) ++margins;
+            offset = flex_proportion(spare, margins, line->auto_margins);
+            if (s->margin[style->flex_reverse ? 0 : 2] == -1) ++margins;
+        } else offset = content_offset(mode, spare, line->count, index);
+        int64_t dy = (int64_t)cursor + offset;
+        if (style->flex_reverse) dy = height - dy - advance;
+
+        /* Margins on the cross axis belong to this column, even when the
+         * original block was measured against the full container width. */
+        int ml = s->margin[3] > 0 ? sb_scaled(f->layout, s->margin[3]) : 0;
+        int mr = s->margin[1] > 0 ? sb_scaled(f->layout, s->margin[1]) : 0;
+        int64_t dx = left + f->x + ml - item->box.x;
+        int64_t extra = (int64_t)width - ml - mr - item->box.width;
+        if (s->margin[3] == -1 || s->margin[1] == -1) {
+            if (extra > 0 && s->margin[3] == -1)
+                dx += s->margin[1] == -1 ? extra / 2 : extra;
+        } else if (item->align == SB_ITEM_STRETCH && !s->width && !s->max_width && extra > 0) {
+            if (stretch_column_item(f->layout, &item->box, (int)extra)) return -1;
+        } else if (item->align == SB_ITEM_CENTER) dx += extra / 2;
+        else if (item->align == SB_ITEM_END ||
+                 (item->align == SB_ITEM_FLEX_END && !style->wrap_reverse) ||
+                 ((item->align == SB_ITEM_FLEX_START || item->align == SB_ITEM_STRETCH) &&
+                  style->wrap_reverse)) dx += extra;
+        if ((dx || dy) && translate_commands(f->layout, item->first, item->after, dx, dy))
+            return -1;
+        if (add(f->layout, cursor, advance, &cursor) ||
+            (item->next && add(f->layout, cursor, gap, &cursor))) return -1;
+    }
+    return 0;
+}
+
+static int flex_columns(flow *f, const sb_node *container) {
+    const sb_style *style = &container->style;
+    bool definite = style->height || f->forced_height >= 0;
+    int height, natural = 0, across = 0;
+    if (resolve_content_height(f, style, 0, &height)) return -1;
+    int limit = height;
+    if (!definite && resolve_content_height(f, style, INT_MAX, &limit))
+        return -1;
+    int gap = sb_scaled(f->layout, style->row_gap);
+    int column_gap = sb_scaled(f->layout, style->gap);
+    flex_line *lines = NULL, *line = NULL;
+    flex_item **tail = NULL;
+    size_t count = 0;
+    for (size_t i = container->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        const sb_style *s = &n->style;
+        if (!n->tag || s->display == SB_NONE) continue;
+        flex_item *item = sb_alloc(&f->layout->arena, sizeof *item);
+        if (!item) return -1;
+        item->node = i;
+        item->align = item_alignment(style, s);
+        int forced = -1;
+        if (!s->width && (style->flex_wrap || item->align != SB_ITEM_STRETCH || s->margin[3] == -1 ||
+                          s->margin[1] == -1) && fit_auto_width(f, i, f->width, &forced)) return -1;
+        int base = definite && s->flex && !s->flex_auto_basis ? 0 : -1;
+        item->first = f->layout->count;
+        if (block(f->layout, f->doc, i, f->x, f->width, f->y, &item->bottom,
+                  NULL, 0, f->width, forced, base, &item->box)) return -1;
+        item->after = f->layout->count;
+        int advance = item->bottom - f->y, outer = item->box.width;
+        for (int side = 1; side <= 3; side += 2)
+            if (s->margin[side] > 0 &&
+                add(f->layout, outer, sb_scaled(f->layout, s->margin[side]), &outer)) return -1;
+        if (!line || (style->flex_wrap && (definite || style->max_height) &&
+                      line->fixed + gap + advance > (uint64_t)limit)) {
+            flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
+            if (!next) return -1;
+            if (line) line->next = next;
+            else lines = next;
+            line = next;
+            tail = &line->items;
+            ++count;
+        }
+        *tail = item; tail = &item->next;
+        line->fixed += advance + (line->count ? (uint64_t)gap : 0);
+        if (line->fixed > INT_MAX || line->weight > UINT64_MAX - (uint64_t)s->flex)
+            return error(f->layout, "flex column too large");
+        line->weight += (unsigned)s->flex;
+        line->auto_margins += (s->margin[0] == -1) + (s->margin[2] == -1);
+        ++line->count;
+        if (outer > line->cross_size) line->cross_size = outer;
+        if ((int)line->fixed > natural) natural = (int)line->fixed;
+    }
+    if (!definite && resolve_content_height(f, style, natural, &height))
+        return -1;
+    for (line = lines; line; line = line->next)
+        if (add(f->layout, across, line->cross_size, &across) ||
+            (line->next && add(f->layout, across, column_gap, &across))) return -1;
+    return position_flex_lines(f, style, lines, count, natural, column_gap, height, across);
 }
 
 /* Lay out a bounded explicit grid. Unsupported direct children keep their
@@ -1731,7 +1891,7 @@ static int grid_children(flow *f, size_t node) {
         bool auto_margin = n->style.margin[3] == -1 || n->style.margin[1] == -1;
         int forced_width = -1;
         if (!n->style.width && (justify != SB_ITEM_STRETCH || auto_margin) &&
-            grid_auto_width(f, i, track_width[col], &forced_width)) return -1;
+            fit_auto_width(f, i, track_width[col], &forced_width)) return -1;
         before = f->layout->layers; first = f->layout->count;
         if (block(f->layout, f->doc, i, track_x[col], track_width[col], row_y, &bottom,
                   NULL, 0, track_width[col], forced_width, forced_height, &row[col].box)) return -1;
@@ -1913,9 +2073,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         }
     }
     content_height = f.y - inner_y;
-    if (!replaced && forced_content_height >= 0 && !style->height)
-        content_height = forced_content_height;
-    if (!replaced && resolve_content_height(l, style, vertical, content_height, &content_height)) return -1;
+    if (!replaced && resolve_content_height(&f, style, content_height, &content_height)) return -1;
     {
         positioned *p;
         int containing_height;

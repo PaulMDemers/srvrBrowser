@@ -352,9 +352,9 @@ static void justify_content(sb_view *view) {
     static const struct { const char *value; sb_justify expected; } cases[] = {
         {"normal", SB_JUSTIFY_STRETCH}, {"stretch", SB_JUSTIFY_STRETCH},
         {"start", SB_JUSTIFY_START}, {"flex-start", SB_JUSTIFY_FLEX_START},
-        {"left", SB_JUSTIFY_START}, {"initial", SB_JUSTIFY_STRETCH},
+        {"left", SB_JUSTIFY_LEFT}, {"initial", SB_JUSTIFY_STRETCH},
         {"unset", SB_JUSTIFY_STRETCH}, {"end", SB_JUSTIFY_END},
-        {"flex-end", SB_JUSTIFY_FLEX_END}, {"right", SB_JUSTIFY_END},
+        {"flex-end", SB_JUSTIFY_FLEX_END}, {"right", SB_JUSTIFY_RIGHT},
         {"center", SB_JUSTIFY_CENTER}, {"space-between", SB_JUSTIFY_BETWEEN},
         {"space-around", SB_JUSTIFY_AROUND}, {"space-evenly", SB_JUSTIFY_EVENLY}
     };
@@ -400,7 +400,7 @@ static void justify_content(sb_view *view) {
     n[2].inline_css = "flex-direction:row-reverse !important; flex-flow:wrap;"
                       "align-content:end !important; place-content:center right";
     assert(!sb_style_document(&doc) && n[2].style.flex_reverse && n[2].style.flex_wrap &&
-           n[2].style.align_content == SB_JUSTIFY_END && n[2].style.justify_content == SB_JUSTIFY_END);
+           n[2].style.align_content == SB_JUSTIFY_END && n[2].style.justify_content == SB_JUSTIFY_RIGHT);
     n[2].inline_css = "flex-flow:row-reverse wrap; flex-flow:row column; flex-flow:wrap inherit;"
                       "place-content:space-around center; place-content:left center;"
                       "place-content:center unsafe; align-content:safe end";
@@ -412,6 +412,31 @@ static void justify_content(sb_view *view) {
     assert(!sb_style_document(&doc) && !n[2].style.flex_reverse && !n[2].style.flex_wrap &&
            !n[2].style.wrap_reverse && n[2].style.align_content == SB_JUSTIFY_STRETCH &&
            n[2].style.justify_content == SB_JUSTIFY_STRETCH);
+    n[1].inline_css = "display:flex;flex-direction:column-reverse;flex-wrap:wrap-reverse";
+    n[2].inline_css = "display:flex;flex-flow:inherit;justify-content:left";
+    assert(!sb_style_document(&doc) && n[1].style.flex_row && n[1].style.flex_column &&
+           n[1].style.flex_reverse && n[2].style.flex_row && n[2].style.flex_column &&
+           n[2].style.flex_reverse && n[2].style.flex_wrap && n[2].style.wrap_reverse &&
+           n[2].style.justify_content == SB_JUSTIFY_LEFT);
+    n[2].inline_css = "flex-flow:wrap column; justify-content:right";
+    assert(!sb_style_document(&doc) && n[2].style.flex_column && !n[2].style.flex_reverse &&
+           n[2].style.flex_wrap && !n[2].style.wrap_reverse &&
+           n[2].style.justify_content == SB_JUSTIFY_RIGHT);
+    n[2].inline_css = "flex-direction:column-reverse !important;flex-flow:row nowrap;"
+                      "flex-flow:column column-reverse;flex-direction:column sideways";
+    assert(!sb_style_document(&doc) && n[2].style.flex_column && n[2].style.flex_reverse &&
+           !n[2].style.flex_wrap);
+    n[2].inline_css = "flex-flow:column-reverse wrap;flex-flow:unset";
+    assert(!sb_style_document(&doc) && !n[2].style.flex_column && !n[2].style.flex_reverse &&
+           !n[2].style.flex_wrap);
+    n[1].inline_css = "";
+    n[2].inline_css = "";
+    n[4].text = "div{flex-direction:column;flex-wrap:wrap}"
+                "@media (max-width:400px){div{flex-flow:column-reverse nowrap}}";
+    assert(!sb_style_for_viewport(&doc, 300, 100) && n[2].style.flex_column &&
+           n[2].style.flex_reverse && !n[2].style.flex_wrap);
+    assert(!sb_style_for_viewport(&doc, 500, 100) && n[2].style.flex_column &&
+           !n[2].style.flex_reverse && n[2].style.flex_wrap);
     sb_release(&doc.arena);
 }
 static void gradient_styles(sb_view *view) {
@@ -985,6 +1010,9 @@ int main(void) {
                nodes[1].style.inset[0] == 18 && nodes[1].style.inset[1] == -10 &&
                nodes[1].style.inset[2] == 0 && nodes[1].style.inset[3] == 252 &&
                nodes[1].style.color == 0xffc0cb && nodes[1].style.background == 0xadd8e6);
+        nodes[1].inline_css = "color:lightgreen;background:lightgray";
+        assert(!sb_style_document(&positioned) && nodes[1].style.color == 0x90ee90 &&
+               nodes[1].style.background == 0xd3d3d3);
         nodes[1].inline_css = "left:-1.25em;left:auto;right:+.5em;top:-0.5em;"
                               "bottom:2rem;font-size:20px";
         assert(sb_style_document(&positioned) == 0 && nodes[1].style.inset_mask == 7 &&

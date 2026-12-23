@@ -32,6 +32,117 @@ static const sb_command *link_text(const sb_view *v, size_t link) {
     assert(!"missing link text");
     return NULL;
 }
+static void column_checks(void) {
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        char html[640];
+        snprintf(html, sizeof html, "<div style='display:flex;flex-direction:%s;width:80px;gap:5px'>"
+                 "<div id=a style='height:20px;background:#aa0000'><a id=link href='#x'>A</a></div>"
+                 "<div hidden style='height:20px'>H</div>"
+                 "<div id=b style='height:30px;background:#00aa00'>B</div></div>",
+                 reverse ? "column-reverse" : "column");
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+        const sb_command *a = fill(v, by_id(v, "a"), 0xaa0000);
+        const sb_command *b = fill(v, by_id(v, "b"), 0x00aa00);
+        assert(a->x == 0 && a->w == 80 && a->h == 20 && a->y == (reverse ? 35 : 0));
+        assert(b->x == 0 && b->w == 80 && b->h == 30 && b->y == (reverse ? 0 : 25));
+        assert(sb_view_height(v) == 55 && !strcmp(sb_view_text(v), "A\nB"));
+        assert(!sb_view_select(v, 0, 3));
+        size_t len; const char *selection = sb_view_selection(v, &len);
+        assert(selection && len == 3 && !memcmp(selection, "A\nB", 3));
+        const sb_command *link = link_text(v, by_id(v, "link"));
+        assert(sb_view_link_at(v, link->x, link->y) == by_id(v, "link"));
+        assert(!sb_view_layout(v, 200) && !sb_view_set_zoom(v, 200));
+        a = fill(v, by_id(v, "a"), 0xaa0000);
+        assert(a->w == 160 && a->h == 40 && a->y == (reverse ? 70 : 0));
+        link = link_text(v, by_id(v, "link"));
+        assert(sb_view_link_at(v, link->x, link->y) == by_id(v, "link"));
+        sb_view_destroy(v);
+    }
+    const char *values[] = {"start", "end", "center", "space-between", "space-around", "space-evenly"};
+    const int ys[][3] = {{0,15,30}, {60,75,90}, {30,45,60}, {0,45,90}, {10,45,80}, {15,45,75}};
+    for (size_t k = 0; k < 6; ++k) {
+        char html[640];
+        snprintf(html, sizeof html, "<div style='display:flex;flex-direction:column;width:50px;height:100px;"
+                 "gap:5px;justify-content:%s'><div id=a style='height:10px;background:#aa0000'></div>"
+                 "<div id=b style='height:10px;background:#00aa00'></div>"
+                 "<div id=c style='height:10px;background:#0000aa'></div></div>", values[k]);
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+        assert(fill(v, by_id(v, "a"), 0xaa0000)->y == ys[k][0]);
+        assert(fill(v, by_id(v, "b"), 0x00aa00)->y == ys[k][1]);
+        assert(fill(v, by_id(v, "c"), 0x0000aa)->y == ys[k][2]);
+        sb_view_destroy(v);
+    }
+    const char *cross[] = {"start", "center", "end"};
+    const int x[] = {5,25,45};
+    for (size_t k = 0; k < 3; ++k) {
+        char html[512];
+        snprintf(html, sizeof html, "<div style='display:flex;flex-direction:column;width:80px;align-items:%s'>"
+                 "<div id=a style='width:20px;height:20px;margin-left:5px;margin-right:15px;"
+                 "background:#aa0000'></div></div>", cross[k]);
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+        assert(fill(v, by_id(v, "a"), 0xaa0000)->x == x[k]);
+        sb_view_destroy(v);
+    }
+    const char *self = "<div style='display:flex;flex-direction:column;width:80px;align-items:end'>"
+                       "<div id=a style='width:20px;height:20px;align-self:center;background:#aa0000'></div>"
+                       "<div id=b style='height:20px;margin-left:5px;margin-right:15px;"
+                       "align-self:stretch;background:#00aa00'></div></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, self, strlen(self)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 30);
+    assert(fill(v, by_id(v, "b"), 0x00aa00)->x == 5 && fill(v, by_id(v, "b"), 0x00aa00)->w == 60);
+    sb_view_destroy(v);
+    const char *auto_margins = "<div style='display:flex;flex-direction:column;width:80px;height:100px;"
+                               "gap:5px;align-items:end;justify-content:end'>"
+                               "<div id=a style='width:20px;height:20px;margin-top:auto;margin-left:auto;"
+                               "margin-right:auto;align-self:start;background:#aa0000'></div>"
+                               "<div id=b style='width:20px;height:20px;background:#00aa00'></div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, auto_margins, strlen(auto_margins)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 30 && fill(v, by_id(v, "a"), 0xaa0000)->y == 55);
+    assert(fill(v, by_id(v, "b"), 0x00aa00)->x == 60 && fill(v, by_id(v, "b"), 0x00aa00)->y == 80);
+    sb_view_destroy(v);
+    const char *grow = "<div style='display:flex;flex-direction:column;width:50px;height:100px;gap:10px'>"
+                       "<div id=a style='flex:1;background:#aa0000'></div>"
+                       "<div id=b style='flex:2;background:#00aa00'></div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, grow, strlen(grow)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->y == 0 && fill(v, by_id(v, "a"), 0xaa0000)->h == 30);
+    assert(fill(v, by_id(v, "b"), 0x00aa00)->y == 40 && fill(v, by_id(v, "b"), 0x00aa00)->h == 60);
+    sb_view_destroy(v);
+    /* A zero flex basis overrides an explicit height. An auto basis
+     * retains the declared height before distributing positive space. */
+    const char *mixed = "<div style='display:flex;flex-direction:column;height:90px'>"
+                        "<div id=a style='flex:1;height:50px;background:#aa0000'></div>"
+                        "<div id=b style='flex:1 0 auto;height:30px;background:#00aa00'></div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, mixed, strlen(mixed)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->h == 30);
+    assert(fill(v, by_id(v, "b"), 0x00aa00)->y == 30 && fill(v, by_id(v, "b"), 0x00aa00)->h == 60);
+    sb_view_destroy(v);
+    const char *reverse_justify[] = {"flex-start", "flex-end", "start", "end"};
+    const int reverse_y[][2] = {{80,55}, {25,0}, {25,0}, {80,55}};
+    for (size_t k = 0; k < 4; ++k) {
+        char html[512];
+        snprintf(html, sizeof html, "<div style='display:flex;flex-direction:column-reverse;width:50px;"
+                 "height:100px;gap:5px;justify-content:%s'><div id=a style='height:20px;background:#aa0000'></div>"
+                 "<div id=b style='height:20px;background:#00aa00'></div></div>", reverse_justify[k]);
+        v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+        assert(fill(v, by_id(v, "a"), 0xaa0000)->y == reverse_y[k][0]);
+        assert(fill(v, by_id(v, "b"), 0x00aa00)->y == reverse_y[k][1]);
+        sb_view_destroy(v);
+    }
+    const char *overflow = "<div style='display:flex;flex-direction:column-reverse;width:50px;height:55px'>"
+                           "<div id=a style='height:80px;background:#aa0000'></div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, overflow, strlen(overflow)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->y == -25);
+    sb_view_destroy(v);
+}
 static void reversed_and_wrapped(void) {
     const char *justify[] = {"start", "end", "flex-start", "flex-end", "center"};
     const int xs[][3] = {{50,25,0}, {80,55,30}, {80,55,30}, {50,25,0}, {65,40,15}};
@@ -273,6 +384,7 @@ static void asymmetric_padding_check(void) {
     sb_view_destroy(v);
 }
 int main(void) {
+    column_checks();
     reversed_and_wrapped();
     cross_alignment_checks();
     main_auto_margins();

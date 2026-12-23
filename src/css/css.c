@@ -603,6 +603,8 @@ static int value(int prop, const char *s, int *out) {
         else if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) *out = 0;
         else if (prop == FLEX_DIRECTION && eq_ascii(s, "row")) *out = 0;
         else if (prop == FLEX_DIRECTION && eq_ascii(s, "row-reverse")) *out = 1;
+        else if (prop == FLEX_DIRECTION && eq_ascii(s, "column")) *out = 2;
+        else if (prop == FLEX_DIRECTION && eq_ascii(s, "column-reverse")) *out = 3;
         else if (prop == FLEX_WRAP && eq_ascii(s, "nowrap")) *out = FLOW_NOWRAP;
         else if (prop == FLEX_WRAP && eq_ascii(s, "wrap")) *out = FLOW_WRAP;
         else if (prop == FLEX_WRAP && eq_ascii(s, "wrap-reverse")) *out = FLOW_WRAP_REVERSE;
@@ -614,9 +616,11 @@ static int value(int prop, const char *s, int *out) {
             eq_ascii(s, "unset")) *out = SB_JUSTIFY_STRETCH;
         else if (eq_ascii(s, "flex-start")) *out = SB_JUSTIFY_FLEX_START;
         else if (eq_ascii(s, "flex-end")) *out = SB_JUSTIFY_FLEX_END;
-        else if (eq_ascii(s, "start") || (prop == JUSTIFY_CONTENT && eq_ascii(s, "left")))
+        else if (prop == JUSTIFY_CONTENT && eq_ascii(s, "left")) *out = SB_JUSTIFY_LEFT;
+        else if (prop == JUSTIFY_CONTENT && eq_ascii(s, "right")) *out = SB_JUSTIFY_RIGHT;
+        else if (eq_ascii(s, "start"))
             *out = SB_JUSTIFY_START;
-        else if (eq_ascii(s, "end") || (prop == JUSTIFY_CONTENT && eq_ascii(s, "right")))
+        else if (eq_ascii(s, "end"))
             *out = SB_JUSTIFY_END;
         else if (eq_ascii(s, "center")) *out = SB_JUSTIFY_CENTER;
         else if (eq_ascii(s, "space-between")) *out = SB_JUSTIFY_BETWEEN;
@@ -658,7 +662,8 @@ static int value(int prop, const char *s, int *out) {
                      {"lime", 0x00ff00},   {"olive", 0x808000},   {"yellow", 0xffff00},
                      {"navy", 0x000080},   {"blue", 0x0000ff},    {"teal", 0x008080},
                      {"aqua", 0x00ffff},   {"orange", 0xffa500},  {"gold", 0xffd700},
-                     {"pink", 0xffc0cb},   {"lightblue", 0xadd8e6}};
+                     {"pink", 0xffc0cb},   {"lightblue", 0xadd8e6},
+                     {"lightgray", 0xd3d3d3}, {"lightgreen", 0x90ee90}};
         for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i) {
             if (eq_ascii(s, named[i].name)) {
                 *out = named[i].rgb;
@@ -1937,9 +1942,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->flex = d->value & ~FLEX_AUTO_BASIS;
             s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
             break;
-        case FLEX_DIRECTION:
-            s->flex_reverse = d->value < 0 ? (parent && parent->flex_reverse) : d->value != 0;
+        case FLEX_DIRECTION: {
+            int direction = d->value < 0 ? (parent ? (parent->flex_column ? 2 : 0) +
+                                                        (parent->flex_reverse ? 1 : 0) : 0)
+                                         : d->value;
+            s->flex_column = direction >= 2;
+            s->flex_reverse = (direction & 1) != 0;
             break;
+        }
         case FLEX_WRAP: {
             int wrap = d->value < 0 ? (parent && parent->flex_wrap
                                            ? (parent->wrap_reverse ? FLOW_WRAP_REVERSE : FLOW_WRAP)
