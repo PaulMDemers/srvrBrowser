@@ -11,6 +11,7 @@ typedef enum { PASS, FAIL, SKIP } result;
 typedef struct pair pair;
 static void solid_blocks(const pair *p, const uint32_t *reference, int height);
 static void wrapped_rows(const pair *p, const uint32_t *reference, int height);
+static void aligned_rows(const pair *p, const uint32_t *reference, int height);
 static void decorated_rows(const pair *p, const uint32_t *reference, int height);
 struct pair {
     const char *test, *reference;
@@ -77,6 +78,9 @@ static const pair cases[] = {
     DECORATION("shorthands-001", 0x008000, 40, 1),
     DECORATION("subelements-004", 0x0000ff, 700, 2),
     DECORATION("subelements-005", 0x000000, 200, 2),
+    {"css/css-text/text-align/text-align-last-wins-001.html",
+     "css/css-text/text-align/reference/text-align-last-wins-001-ref.html",
+     PASS, NULL, aligned_rows, 0x000000, 0xffffff, 300, 2},
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
      SKIP, "XHTML reference requires XML and CDATA", NULL, 0, 0, 0, 0}
 };
@@ -137,6 +141,34 @@ static void wrapped_rows(const pair *p, const uint32_t *reference, int height) {
             }
         }
         assert(ink[0] && ink[1]);
+    }
+}
+
+/* Find the solid top and bottom borders below the instructions. On each
+ * line the word "right" must have ink only near the right edge of the box. */
+static void aligned_rows(const pair *p, const uint32_t *reference, int height) {
+    const int border = 3;
+    int first = -1, end = -1;
+    for (int y = 0; y < height; ++y) {
+        int x = 0;
+        while (x < p->width + 2 * border && reference[y * WIDTH + x] == p->left) ++x;
+        if (x != p->width + 2 * border) continue;
+        if (first < 0) first = y + border;
+        else if (y >= first) { end = y; break; }
+    }
+    assert(first > 0 && end > first && (end - first) % p->height == 0);
+    int line = (end - first) / p->height;
+    for (int row = 0; row < p->height; ++row) {
+        int ink = 0;
+        for (int y = first + row * line; y < first + (row + 1) * line; ++y) {
+            const uint32_t *pixels = reference + y * WIDTH + border;
+            assert(pixels[-1] == p->left && pixels[p->width] == p->left);
+            for (int x = 0; x < p->width; ++x) {
+                if (x < p->width - 64) assert(pixels[x] == p->right);
+                if (x >= p->width - 8 && pixels[x] != p->right) ++ink;
+            }
+        }
+        assert(ink);
     }
 }
 
