@@ -4,9 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Adapt all item annotations from the two original fixtures. Their
- * max-content container width annotations are not checked. WPT JavaScript
- * is not executed. */
+/* Adapt every original item annotation in these three fixtures, plus the two
+ * original container-width annotations. The width arrays for the negative
+ * and trailing fixtures are independently derived from their track sizes and
+ * gaps; they are not WPT annotations. WPT JavaScript is not executed. */
 static sb_metrics measure(void *context, int size, const char *text) {
     (void)context;
     return (sb_metrics){(int)strlen(text) * 5, size, 4};
@@ -30,7 +31,8 @@ static int expected(const sb_node *node, const char *name) {
     return 0;
 }
 static int check(const char *directory, const char *name, const size_t *expected_counts,
-                 size_t expected_grids, size_t expected_items) {
+                 size_t expected_grids, size_t expected_items, const int *derived_widths,
+                 size_t annotated_widths) {
     char path[2048], html[8192];
     int n = snprintf(path, sizeof path, "%s/css/css-grid/placement/%s", directory, name);
     assert(n > 0 && (size_t)n < sizeof path);
@@ -45,13 +47,23 @@ static int check(const char *directory, const char *name, const size_t *expected
     int errors = 0;
     for (int scale = 1; scale <= 2; ++scale) {
         assert(!sb_view_set_zoom(v, scale * 100) && !sb_view_layout(v, 800 * scale));
-        size_t grids = 0, items = 0;
+        size_t grids = 0, items = 0, widths = 0;
         for (size_t i = 0; i < v->doc.count; ++i) {
             const sb_node *grid = &v->doc.nodes[i];
             if (!grid->tag || strcmp(grid->tag, "div") || strncmp(grid->classes, "grid ", 5)) continue;
             assert(grids < expected_grids);
             const sb_command *parent = clip(v, i);
             assert(parent);
+            if (derived_widths || strstr(grid->classes, " maxContent")) {
+                int w = derived_widths ? derived_widths[grids] : expected(grid, "data-expected-width");
+                if (parent->w != w * scale) {
+                    fprintf(stderr, "%s grid %zu at %d%%: %s width expected %d got %d\n",
+                            name, grids + 1, scale * 100, derived_widths ? "derived" : "annotated",
+                            w * scale, parent->w);
+                    ++errors;
+                }
+                if (!derived_widths) ++widths;
+            }
             size_t count = 0;
             for (size_t j = grid->first; j; j = v->doc.nodes[j].next) {
                 const sb_node *node = &v->doc.nodes[j];
@@ -74,19 +86,27 @@ static int check(const char *directory, const char *name, const size_t *expected
             assert(count == expected_counts[grids]);
             ++grids;
         }
-        assert(grids == expected_grids && items == expected_items);
+        assert(grids == expected_grids && items == expected_items && widths == annotated_widths);
     }
     sb_view_destroy(v);
-    printf("%s: %zu grids, %zu items at 100%% and 200%%; max-content container widths not checked\n",
-           name, expected_grids, expected_items);
+    printf("%s: %zu grids, %zu items, %zu %s container widths at 100%% and 200%%\n",
+           name, expected_grids, expected_items, derived_widths ? expected_grids : annotated_widths,
+           derived_widths ? "derived" : "annotated");
     return errors;
 }
 int main(int argc, char **argv) {
     assert(argc == 2); /* argv[1]: third_party/wpt */
     const size_t negative[] = {3, 2, 2, 3, 3, 2, 3};
     const size_t locked[] = {4, 5, 4, 6, 8, 4, 4, 5};
-    int errors = check(argv[1], "grid-negative-line-placement-001.html", negative, 7, 18);
-    errors += check(argv[1], "grid-implicit-columns-for-items-locked-to-row-001.html", locked, 8, 40);
+    const size_t trailing[] = {2, 3, 2, 2, 3, 2, 3, 2};
+    const int negative_widths[] = {150, 150, 150, 180, 90, 150, 150};
+    const int trailing_widths[] = {130, 90, 50, 50, 150, 50, 110, 620};
+    int errors = check(argv[1], "grid-negative-line-placement-001.html", negative, 7, 18,
+                       negative_widths, 0);
+    errors += check(argv[1], "grid-implicit-columns-for-items-locked-to-row-001.html", locked, 8, 40,
+                    NULL, 2);
+    errors += check(argv[1], "grid-implicit-track-placement-001.html", trailing, 8, 19,
+                    trailing_widths, 0);
     if (errors) fprintf(stderr, "%d WPT grid placement mismatches\n", errors);
     return errors ? 1 : 0;
 }

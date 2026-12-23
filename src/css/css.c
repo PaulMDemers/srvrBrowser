@@ -166,7 +166,7 @@ enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SIZE_INHERIT = INT_MAX };
-enum { WIDTH_FIT_CONTENT = INT_MAX };
+enum { WIDTH_FIT_CONTENT = INT_MAX, WIDTH_MAX_CONTENT = INT_MAX - 1, WIDTH_INHERIT = INT_MAX - 2 };
 enum { SPACE_NORMAL, SPACE_PRE, SPACE_NOWRAP, SPACE_PRE_LINE, SPACE_INHERIT };
 /* Parse the legacy blink token for validity without scheduling blinking. */
 enum { DECORATION_BLINK = 8 };
@@ -1089,11 +1089,13 @@ static int value(int prop, const char *s, int *out) {
         *out = SIZE_INHERIT;
         return 1;
     }
-    if (prop == WIDTH && eq_ascii(s, "fit-content")) {
-        *out = WIDTH_FIT_CONTENT;
+    if (prop == WIDTH && eq_ascii(s, "inherit")) { *out = WIDTH_INHERIT; return 1; }
+    if (prop == WIDTH && (eq_ascii(s, "fit-content") || eq_ascii(s, "max-content"))) {
+        *out = eq_ascii(s, "fit-content") ? WIDTH_FIT_CONTENT : WIDTH_MAX_CONTENT;
         return 1;
     }
-    if (((prop == WIDTH || prop == MIN_WIDTH) && eq_ascii(s, "auto")) ||
+    if ((prop == WIDTH && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
+        ((prop == WIDTH || prop == MIN_WIDTH) && eq_ascii(s, "auto")) ||
         (prop == MIN_WIDTH && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
         (prop == MAX_WIDTH && eq_ascii(s, "none"))) {
         *out = 0;
@@ -3210,8 +3212,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             *indent_raw = d->value;
             break;
         case WIDTH:
-            s->fit_content_width = d->value == WIDTH_FIT_CONTENT;
-            s->width = s->fit_content_width ? 0 : d->value;
+            s->fit_content_width = d->value == WIDTH_INHERIT ? parent && parent->fit_content_width : d->value == WIDTH_FIT_CONTENT;
+            s->max_content_width = d->value == WIDTH_INHERIT ? parent && parent->max_content_width : d->value == WIDTH_MAX_CONTENT;
+            s->width = d->value == WIDTH_INHERIT ? (parent ? parent->width : 0) :
+                       s->fit_content_width || s->max_content_width ? 0 : d->value;
+            s->width_font = 0;
+            if (d->value == WIDTH_INHERIT && parent && parent->width >= SB_WIDTH_CH &&
+                parent->width < SB_WIDTH_CH + 0x10000000)
+                s->width_font = parent->width_font ? parent->width_font : parent->font_size;
             break;
         case MIN_WIDTH:
             s->min_width = d->value == SIZE_INHERIT ? (parent ? parent->min_width : 0) : d->value;

@@ -272,7 +272,7 @@ static int width_hundredths(int value) {
     return value < -1000 ? -value - 1000 : -value * 100;
 }
 /* Measure character widths at the effective font size. An inherited
- * min-width in ch keeps the original font size. */
+ * width or min-width in ch keeps the original font size. */
 static int measure_width(sb_layout *l, const sb_style *s, int value, int available,
                          int edges, int font_size, int *out) {
     if (value < 0 && value != INT_MIN)
@@ -287,12 +287,13 @@ static int measure_width(sb_layout *l, const sb_style *s, int value, int availab
     return 0;
 }
 static int resolved_width(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
-    return measure_width(l, s, value, basis, edges, s->font_size, out);
+    int font = s->width_font ? s->width_font : s->font_size;
+    return measure_width(l, s, value, basis, edges, font, out);
 }
 static int width_bounds(sb_layout *l, const sb_style *s, int basis, int edges, bounds *out) {
     *out = (bounds){0, INT_MAX};
     if (s->max_width) {
-        if (resolved_width(l, s, s->max_width, basis, edges, &out->max)) return -1;
+        if (measure_width(l, s, s->max_width, basis, edges, s->font_size, &out->max)) return -1;
         if (s->border_box) out->max = content_limit(out->max, edges);
     }
     if (s->min_width) {
@@ -1774,7 +1775,8 @@ done:
     sb_release(&scratch);
     return result;
 }
-static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_item *item, int *fraction) {
+static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_item *item, int *fraction,
+                           bool maximum) {
     const sb_style *s = &f->doc->nodes[node].style;
     int edge, vertical, padding[4], margins[4];
     if (box_edges(f->layout, s, f->width, padding, &edge, &vertical) ||
@@ -1790,10 +1792,11 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         if (nonnegative_size(f->layout, (int64_t)f->width - *extra, base)) return -1;
         if (text) *base = s->fit_content_width ?
             constrained(*base, (bounds){min_text, max_text}) : max_text;
-        else if (fit_auto_width(f, node, f->width, f->width, base)) return -1;
+        else if (fit_auto_width(f, node, maximum ? INT_MAX : f->width, f->width, base)) return -1;
     } else {
         if (basis == INT_MIN + 1) basis = INT_MIN;
-        if (resolved_width(f->layout, s, basis, f->width, edge, base)) return -1;
+        int font = s->width_font && !(item && s->flex_basis) ? s->width_font : s->font_size;
+        if (measure_width(f->layout, s, basis, f->width, edge, font, base)) return -1;
         if (s->border_box) *base = content_limit(*base, edge);
     }
     bounds limits;
@@ -2296,7 +2299,7 @@ static int flex_children(flow *f, size_t node) {
         if (!item) return -1;
         item->node = i;
         int fraction = 0;
-        if (flex_item_sizes(f, i, &item->extra, &item->base, item, &fraction)) return -1;
+        if (flex_item_sizes(f, i, &item->extra, &item->base, item, &fraction, false)) return -1;
         /* Break on the unrounded sum. Two halves of an odd width fit
          * exactly, even when each item would round up in isolation. */
         int64_t outer = (int64_t)item->extra + item->base;
@@ -2696,11 +2699,12 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
 static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width) {
     const sb_node *item = &f->doc->nodes[node];
     const sb_style *s = &item->style;
+    if (s->grid && s->max_content_width) return 0; /* Needs the placement plan in block(). */
     if (zero_intrinsic_content(f->doc, node)) { *width = 0; return 0; }
     int padding[4], edge, vertical, margins[4];
     if (box_edges(f->layout, s, basis, padding, &edge, &vertical) ||
         box_margins(f->layout, s, basis, margins)) return -1;
-    int64_t available = (int64_t)track - edge - margins[1] - margins[3];
+    int64_t available = s->max_content_width ? INT_MAX : (int64_t)track - edge - margins[1] - margins[3];
     const sb_node *child = &f->doc->nodes[item->first];
     if ((child->tag || child->next) && !s->flex_row && !s->grid) {
         int largest = 0, preferred = 0;
@@ -2723,7 +2727,7 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
             int extra, base, outer;
             flow intrinsic = *f;
             intrinsic.width = 0;
-            if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL) ||
+            if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, false) ||
                 nonnegative_size(f->layout, (int64_t)extra + base, &outer)) return -1;
             if (outer > largest) largest = outer;
             if (floats && add(f->layout, preferred, outer, &preferred)) return -1;
@@ -2794,7 +2798,7 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
             if (extra > 0 && s->margin[3] == SB_MARGIN_AUTO)
                 dx += s->margin[1] == SB_MARGIN_AUTO ? extra / 2 : extra;
         } else if (item->align == SB_ITEM_STRETCH && !s->width && !s->fit_content_width &&
-                   !s->max_width && extra > 0) {
+                   !s->max_content_width && !s->max_width && extra > 0) {
             if (extra > INT_MAX) return error(f->layout, "column alignment overflow");
             if (stretch_column_item(f->layout, &item->box, (int)extra)) return -1;
         } else if (item->align == SB_ITEM_CENTER) dx += centered_offset(extra);
@@ -3160,28 +3164,30 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         } else col = ordinal++ / rows;
         if (col >= first && col < first + container->style.grid_count) continue;
         int extra, base, outer;
-        if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL) ||
+        if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, container->style.max_content_width) ||
             nonnegative_size(f->layout, (int64_t)base + extra, &outer)) return -1;
         if (outer > axis->spans[col].size) axis->spans[col].size = outer;
     }
     return 0;
 }
 
-/* Lay out a bounded explicit grid. Unsupported direct children keep their
- * contents through the ordinary block-flow path instead. */
-static int grid_children(flow *f, size_t node) {
+/* Resolve placement once, before width constraints and auto margins.
+ * The intrinsic and final passes must see the same implicit tracks. */
+typedef struct {
+    grid_axis x;
+    size_t lines, children_count;
+    int leading_rows;
+    bool numbered;
+    grid_cell *cells;
+} grid_plan;
+
+static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
     const sb_node *container = &f->doc->nodes[node];
     const sb_style *style = &container->style;
-    size_t i, columns = style->grid_count ? style->grid_count : 1, col = 0, row_index = 0;
-    grid_axis x_axis, y_axis;
-    int row_gap = f->row_gap;
-    int row_y = f->y, row_bottom = f->y, end = f->y;
-    size_t children_count = 0;
-    bool have_row = false, numbered = true, has_lines = false;
+    size_t i, columns = style->grid_count ? style->grid_count : 1, children_count = 0;
+    bool numbered = true, has_lines = false;
     grid_cell *cells = NULL;
     grid_range placed_columns = {0, style->grid_count}, placed_rows = {0, style->grid_row_count};
-    flex_item row[SB_GRID_COLUMNS] = {{0}};
-    grid_row *pending = NULL;
     if (columns > SB_GRID_COLUMNS || style->grid_row_count > SB_GRID_COLUMNS) return 0;
     if (container->tag && (!strcmp(container->tag, "ul") || !strcmp(container->tag, "ol"))) return 0;
     for (i = container->first; i; i = f->doc->nodes[i].next) {
@@ -3225,7 +3231,6 @@ static int grid_children(flow *f, size_t node) {
         }
     }
     if (!numbered) cells = NULL;
-    int32_t implicit = style->grid_auto_column_count ? style->grid_auto_columns[0] : SB_FLEX_ONE;
     size_t lines = style->grid_row_count;
     bool by_column = style->grid_column_flow;
     if (numbered) {
@@ -3238,7 +3243,54 @@ static int grid_children(flow *f, size_t node) {
     } else {
         size_t needed = children_count / columns + (children_count % columns != 0);
         if (lines < needed) lines = needed;
+        if (!children_count && !style->grid_count) columns = 0;
     }
+    if (grid_axis_init(f->layout, &plan->x, columns, numbered ? -placed_columns.first : 0) ||
+        ((numbered || by_column || style->max_content_width) && columns > style->grid_count &&
+         !style->grid_auto_column_count && grid_column_bases(f, container, lines, &plan->x, numbered, cells)))
+        return -1;
+    plan->lines = lines;
+    plan->children_count = children_count;
+    plan->leading_rows = numbered ? -placed_rows.first : 0;
+    plan->numbered = numbered;
+    plan->cells = cells;
+    return 1;
+}
+
+/* CSS Grid 5.2. For fixed tracks and measured implicit auto columns,
+ * max-content is the grid extent without alignment or cyclic gaps.
+ * Leave the existing available-width fallback for flexible and percentage
+ * tracks until their intrinsic contributions can be measured. */
+static int grid_max_width(sb_layout *l, const sb_style *s, grid_axis *axis, int *width) {
+    if (!axis->count) { *width = 0; return 0; }
+    for (int i = 0; i < axis->count; ++i) {
+        int track = i - axis->leading;
+        if (track >= 0 && track < s->grid_count) {
+            if (s->grid_columns[track] >= 0) return 0;
+        } else if (s->grid_auto_column_count &&
+                   grid_pattern(track, s->grid_count, s->grid_auto_columns, s->grid_auto_column_count) >= 0)
+            return 0;
+    }
+    int64_t gap = s->gap_percent ? 0 : (int64_t)s->gap * (l->zoom ? l->zoom : 100) * 100;
+    if (grid_tracks(l, axis, s->grid_columns, s->grid_column_min, s->grid_count, -1, gap,
+                    SB_JUSTIFY_START, s->grid_auto_columns, s->grid_auto_column_count, NULL)) return -1;
+    *width = axis->extent;
+    return 0;
+}
+
+static int grid_children(flow *f, size_t node, grid_plan *plan) {
+    const sb_node *container = &f->doc->nodes[node];
+    const sb_style *style = &container->style;
+    grid_axis *x_axis = &plan->x, y_axis;
+    size_t i, columns = (size_t)x_axis->count, col = 0, row_index = 0;
+    size_t lines = plan->lines, children_count = plan->children_count;
+    int row_gap = f->row_gap;
+    int row_y = f->y, row_bottom = f->y, end = f->y;
+    bool have_row = false, numbered = plan->numbered, by_column = style->grid_column_flow;
+    grid_cell *cells = plan->cells;
+    flex_item row[SB_GRID_COLUMNS] = {{0}};
+    grid_row *pending = NULL;
+    int32_t implicit = style->grid_auto_column_count ? style->grid_auto_columns[0] : SB_FLEX_ONE;
     bool patterned = lines > style->grid_row_count && style->grid_auto_row_count;
     bool complete = lines && (lines == style->grid_row_count || patterned);
     bool definite_rows = complete && f->child_height >= 0;
@@ -3263,13 +3315,9 @@ static int grid_children(flow *f, size_t node) {
     int64_t row_spacing = definite_rows ?
         (int64_t)style->row_gap * (style->row_gap_percent ? f->child_height : zoom) * 100 :
         (int64_t)row_gap * 10000;
-    int explicit_columns = numbered || by_column ? style->grid_count : (int)columns;
-    if (grid_axis_init(f->layout, &x_axis, columns, numbered ? -placed_columns.first : 0) ||
-        ((numbered || by_column) && columns > style->grid_count && !style->grid_auto_column_count &&
-         grid_column_bases(f, container, lines, &x_axis, numbered, cells)) ||
-        grid_axis_init(f->layout, &y_axis, patterned ? lines : style->grid_row_count,
-                       numbered ? -placed_rows.first : 0) ||
-        grid_tracks(f->layout, &x_axis, style->grid_count ? style->grid_columns : &implicit,
+    int explicit_columns = numbered || by_column || style->max_content_width ? style->grid_count : (int)columns;
+    if (grid_axis_init(f->layout, &y_axis, patterned ? lines : style->grid_row_count, plan->leading_rows) ||
+        grid_tracks(f->layout, x_axis, style->grid_count ? style->grid_columns : &implicit,
                     style->grid_column_min, explicit_columns, f->width, column_spacing,
                     style->justify_content, style->grid_auto_columns, style->grid_auto_column_count, NULL) ||
         grid_tracks(f->layout, &y_axis, style->grid_rows, style->grid_row_min,
@@ -3281,8 +3329,8 @@ static int grid_children(flow *f, size_t node) {
         for (i = 0; i < style->grid_row_count; ++i)
             if (flexible_track(style->grid_rows[i])) y_axis.spans[i].size = -1;
     for (i = 0; i < columns; ++i)
-        if (add(f->layout, f->x, x_axis.spans[i].start, &x_axis.spans[i].start)) return -1;
-    if (numbered) return grid_placed_children(f, container, &x_axis, &y_axis, cells);
+        if (add(f->layout, f->x, x_axis->spans[i].start, &x_axis->spans[i].start)) return -1;
+    if (numbered) return grid_placed_children(f, container, x_axis, &y_axis, cells);
     int track_height = y_axis.count ? y_axis.spans[0].size : -1;
     /* A later column may increase an earlier row's height. Keep the
      * command ranges by row, but emit in order-modified document order. */
@@ -3317,7 +3365,7 @@ static int grid_children(flow *f, size_t node) {
             row_bottom = row_y; col = 0; have_row = true;
         }
         flex_item *item = by_column ? &placed[row_index]->items[col] : &row[col];
-        grid_span column = x_axis.spans[col];
+        grid_span column = x_axis->spans[col];
         if (layout_grid_item(f, style, i, column, row_y, track_height, item)) return -1;
         int bottom = item->bottom;
         if (by_column) {
@@ -3377,6 +3425,27 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     int margins[4];
     if (box_margins(l, style, percentage_basis, margins)) return -1;
     ml = margins[3]; mr = margins[1]; mt = margins[0]; mb = margins[2];
+    f.layout = l; f.doc = doc;
+    f.block = node; f.vertical_edges = vertical; f.forced_height = forced_content_height;
+    /* In-flow descendants resolve percentages only against a definite
+     * content height. A minimum alone cannot make this box definite. */
+    f.height_basis = height_basis;
+    f.child_height = -1;
+    if (!replaced && definite_height(&f, style) &&
+        resolve_content_height(&f, style, 0, &f.child_height)) return -1;
+    grid_plan plan;
+    int grid_ready = 0;
+    if (!replaced && (style->grid || style->flex_row) &&
+        prepare_items(&f, &doc->nodes[node])) return -1;
+    if (!replaced && style->grid) {
+        grid_ready = prepare_grid(&f, node, &plan);
+        if (grid_ready < 0) return -1;
+    }
+    if (!replaced && forced_content_width < 0 && style->max_content_width) {
+        if (grid_ready) {
+            if (grid_max_width(l, style, &plan.x, &forced_content_width)) return -1;
+        } else if (fit_auto_width(&f, node, INT_MAX, percentage_basis, &forced_content_width)) return -1;
+    }
     if (replaced) {
         if (image_dimensions(l, &doc->nodes[node], percentage_basis, height_basis, &image_width, &image_height)) return -1;
         inner_width = image_width;
@@ -3442,7 +3511,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     clip = l->count;
     if (emit_rect(l, SB_PUSH_CLIP, clip_x, clip_y, clip_width, 0, 0, node)) return -1;
     if (measure(l, style->font_size, "", &strut)) return -1;
-    f.layout = l; f.doc = doc; f.x = inner_x; f.width = inner_width; f.y = inner_y;
+    f.x = inner_x; f.width = inner_width; f.y = inner_y;
     {
         int64_t numerator = (int64_t)style->text_indent *
             (style->text_indent_percent ? inner_width : (l->zoom ? l->zoom : 100));
@@ -3464,13 +3533,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             l->commands[clip].w = (int)expanded;
         }
     }
-    f.block = node; f.clip = clip; f.vertical_edges = vertical; f.forced_height = forced_content_height;
-    /* In-flow descendants resolve percentages only against a definite
-     * content height. A minimum alone cannot make this box definite. */
-    f.height_basis = height_basis;
-    f.child_height = -1;
-    if (!replaced && definite_height(&f, style) &&
-        resolve_content_height(&f, style, 0, &f.child_height)) return -1;
+    f.clip = clip;
     /* Keep the structural box for positioning and stacking even when
      * its children paint outside. Inline flow still clips by default. */
     l->commands[clip].overflow_visible = !style->clip_overflow &&
@@ -3485,9 +3548,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         if (emit_rect(l, SB_IMAGE, inner_x, inner_y, image_width, image_height, 0, node) ||
             add(l, inner_y, image_height, &f.y)) return -1;
     } else {
-        if ((style->grid || style->flex_row) &&
-            (resolve_gaps(&f, style) || prepare_items(&f, &doc->nodes[node]))) return -1;
-        int row = style->grid ? grid_children(&f, node) :
+        if ((style->grid || style->flex_row) && resolve_gaps(&f, style)) return -1;
+        int row = style->grid ? (grid_ready ? grid_children(&f, node, &plan) : 0) :
                   style->flex_row ? flex_children(&f, node) : 0;
         if (row < 0) return -1;
         item_layout = row != 0;

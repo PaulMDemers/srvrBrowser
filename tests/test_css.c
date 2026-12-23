@@ -824,6 +824,42 @@ static void minimum_sizes(sb_view *view) {
     assert(!sb_style_document(&doc) && n[1].style.fit_content_width && !n[1].style.width);
     n[1].inline_css = "width:fit-content; width:0";
     assert(!sb_style_document(&doc) && !n[1].style.fit_content_width && n[1].style.width == INT_MIN);
+    n[1].inline_css = "width:max-content; width:bogus; width:max-content(5px)";
+    assert(!sb_style_document(&doc) && n[1].style.max_content_width &&
+           !n[1].style.fit_content_width && !n[1].style.width);
+    n[1].inline_css = "width:max-content !important;width:fit-content";
+    assert(!sb_style_document(&doc) && n[1].style.max_content_width && !n[1].style.fit_content_width);
+    n[1].inline_css = "width:max-content;width:fit-content";
+    assert(!sb_style_document(&doc) && !n[1].style.max_content_width && n[1].style.fit_content_width);
+    n[1].inline_css = "width:fit-content;width:max-content";
+    assert(!sb_style_document(&doc) && n[1].style.max_content_width && !n[1].style.fit_content_width);
+    n[1].inline_css = "width:max-content;width:10px";
+    assert(!sb_style_document(&doc) && !n[1].style.max_content_width && n[1].style.width == 10);
+    n[1].inline_css = "width:max-content;width:unset";
+    assert(!sb_style_document(&doc) && !n[1].style.max_content_width && !n[1].style.width);
+    n[1].inline_css = "width:max-content;width:initial";
+    assert(!sb_style_document(&doc) && !n[1].style.max_content_width && !n[1].style.width);
+    n[1].inline_css = "width:max-content"; n[2].inline_css = "width:inherit"; n[5].inline_css = "width:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.max_content_width && n[5].style.max_content_width &&
+           !n[2].style.fit_content_width && !n[2].style.width);
+    n[1].inline_css = "width:fit-content";
+    assert(!sb_style_document(&doc) && n[2].style.fit_content_width && n[5].style.fit_content_width &&
+           !n[2].style.max_content_width);
+    n[1].inline_css = "width:12.5%";
+    assert(!sb_style_document(&doc) && n[2].style.width == -2250 && n[5].style.width == -2250 &&
+           !n[2].style.fit_content_width && !n[2].style.max_content_width);
+    n[1].inline_css = "width:2ch;font-size:12px"; n[2].inline_css = "width:inherit;font-size:40px";
+    assert(!sb_style_document(&doc) && n[1].style.width_font == 0 &&
+           n[2].style.width == (SB_WIDTH_CH | 200) && n[2].style.width_font == 12 &&
+           n[5].style.width == (SB_WIDTH_CH | 200) && n[5].style.width_font == 12);
+    n[2].inline_css = "width:3ch;font-size:40px";
+    assert(!sb_style_document(&doc) && n[2].style.width_font == 0 && n[5].style.width_font == 40);
+    n[2].inline_css = "width:inherit;width:20px";
+    assert(!sb_style_document(&doc) && !n[2].style.width_font && n[5].style.width == 20 && !n[5].style.width_font);
+    n[1].inline_css = "width:max-content"; n[2].inline_css = "width:inherit;width:auto";
+    assert(!sb_style_document(&doc) && !n[2].style.width && !n[2].style.max_content_width);
+    n[2].inline_css = "width:inherit !important;width:10px";
+    assert(!sb_style_document(&doc) && n[2].style.max_content_width);
     sb_release(&doc.arena);
 }
 static void order_values(sb_view *view) {

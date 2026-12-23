@@ -68,7 +68,8 @@ typedef struct {
     /* 0 auto/unconstrained, positive px or tagged ch, INT_MIN zero.
      * Widths use -1..-1000 for whole percentages. Fractions use
      * -(1000 + hundredths of a percent). */
-    int width, min_width, max_width, min_width_font;
+    int width, min_width, max_width;
+    uint16_t width_font, min_width_font; /* Original font basis for inherited ch lengths. */
     /* 0 auto/none, INT_MIN zero px, positive px, -(1 + hundredths of a percent). */
     int height, min_height, max_height;
     sb_fit object_fit;
@@ -86,7 +87,7 @@ typedef struct {
     uint8_t border_transparency, inset_percent, grid_negative; /* line bits: row start/end, column start/end */
     int8_t object_x, object_y; /* percentage points from the default 50% */
     bool invisible; /* Inherited visibility:hidden preserves the box. */
-    bool flex_row, grid, flow_root, fit_content_width;
+    bool flex_row, grid, flow_root, fit_content_width, max_content_width;
     bool flex_column, flex_reverse, flex_wrap, wrap_reverse, grid_column_flow;
     bool gap_percent, row_gap_percent, text_indent_percent;
     bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
