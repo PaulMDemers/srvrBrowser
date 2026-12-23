@@ -79,7 +79,7 @@ static void extended_checks(void) {
     init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
     init_node(&n[1], "div", "", 0, 2, 3, style(SB_BLOCK, 16));
     n[1].style.width = -50; n[1].style.border_box = true;
-    n[1].style.margin[0] = 3; n[1].style.margin[1] = n[1].style.margin[3] = -1;
+    n[1].style.margin[0] = 3; n[1].style.margin[1] = n[1].style.margin[3] = SB_MARGIN_AUTO;
     n[1].style.margin[2] = 4; uniform_padding(&n[1].style, 5); n[1].style.border = 2;
     n[1].style.border_color = 0x112233; n[1].style.has_background = true;
     n[1].style.background = 0xabcdef;
@@ -519,7 +519,7 @@ static void responsive_image_checks(void) {
     n[1].style = style(SB_BLOCK, 16); n[1].style.width = 100;
     uniform_padding(&n[1].style, 4); n[1].style.border = 1;
     n[1].style.margin[0] = 3; n[1].style.margin[2] = 4;
-    n[1].style.margin[1] = n[1].style.margin[3] = -1;
+    n[1].style.margin[1] = n[1].style.margin[3] = SB_MARGIN_AUTO;
     n[1].style.has_background = true; n[1].style.background = 0xabc123;
     l = (sb_layout){0}; l.arena.view = v; l.width = 200;
     assert(sb_build_layout(&l, &d) == 0 && l.height == 67);
@@ -587,7 +587,15 @@ static void inline_image_box_checks(void) {
     }
     n[2].style.margin[0] = -2;
     l = (sb_layout){0}; l.arena.view = v; l.width = 100; v->error = NULL;
-    assert(sb_build_layout(&l, &d) == -1 && *sb_view_error(v)); sb_release(&l.arena);
+    assert(!sb_build_layout(&l, &d));
+    int found = 0;
+    for (size_t i = 0; i < l.count; ++i)
+        if (l.commands[i].op == SB_IMAGE) {
+            assert(l.commands[i].x == 8 && l.commands[i].y == 1);
+            ++found;
+        }
+    assert(found == 1);
+    sb_release(&l.arena);
     n[2].style.margin[0] = 0; n[2].style.margin[3] = INT_MAX;
     l = (sb_layout){0}; l.arena.view = v; l.width = 100; v->error = NULL;
     assert(sb_build_layout(&l, &d) == -1 && *sb_view_error(v)); sb_release(&l.arena);
@@ -704,7 +712,7 @@ static void positioned_insets_checks(void) {
     }
     n[2].style.width = -50; n[2].style.inset_mask = 11;
     n[2].style.inset[3] = n[2].style.inset[1] = 10;
-    n[2].style.margin[1] = n[2].style.margin[3] = -1;
+    n[2].style.margin[1] = n[2].style.margin[3] = SB_MARGIN_AUTO;
     for (pass = 0; pass < 2; ++pass) {
         l = (sb_layout){0}; l.arena.view = v; l.width = 100; l.zoom = pass ? 150 : 100;
         assert(sb_build_layout(&l, &d) == 0);

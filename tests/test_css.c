@@ -888,8 +888,23 @@ int main(void) {
            n[5].style.max_width == INT_MIN && n[5].style.max_height == INT_MIN);
     assert(n[5].style.padding[0] == 12 && n[5].style.padding[1] == 40 &&
            n[5].style.padding[2] == 12 && n[5].style.padding[3] == 36);
-    assert(n[5].style.margin[0] == 24 && n[5].style.margin[1] == -1 &&
-           n[5].style.margin[2] == 20 && n[5].style.margin[3] == -1);
+    assert(n[5].style.margin[0] == 24 && n[5].style.margin[1] == SB_MARGIN_AUTO &&
+           n[5].style.margin[2] == 20 && n[5].style.margin[3] == SB_MARGIN_AUTO);
+    /* Signed margins resolve against the computed font; inherit keeps the
+     * parent's computed lengths, including auto, across differing fonts. */
+    n[5].inline_css = "font-size:12px; margin:-1.5em auto +2rem -1px;"
+                      "margin:-1px invalid !important; margin-left:-+2px !important;"
+                      "margin-right:--2em !important; padding-left:-2px";
+    n[8].inline_css = "font-size:20px; margin:inherit; margin-bottom:initial";
+    assert(sb_style_for_viewport(&doc, 600, 100) == 0);
+    assert(n[5].style.margin[0] == -18 && n[5].style.margin[1] == SB_MARGIN_AUTO &&
+           n[5].style.margin[2] == 40 && n[5].style.margin[3] == -1 && !n[5].style.padding[3]);
+    assert(n[8].style.margin[0] == -18 && n[8].style.margin[1] == SB_MARGIN_AUTO &&
+           !n[8].style.margin[2] && n[8].style.margin[3] == -1);
+    n[8].inline_css = "margin:inherit 1px; margin-top:unset";
+    assert(sb_style_for_viewport(&doc, 600, 100) == 0 && !n[8].style.margin[0] &&
+           !n[8].style.margin[1]);
+    n[8].inline_css = "";
     n[5].inline_css = "width:2em; width:auto; padding:1em; padding-left:2rem";
     assert(sb_style_for_viewport(&doc, 300, 100) == 0);
     assert(n[5].style.width == 0 && n[5].style.padding[0] == 10 &&
@@ -1011,7 +1026,7 @@ int main(void) {
             "margin:0 auto; white-space:normal; width:auto; max-width:none; border:0 solid #000000";
         assert(sb_style_document(&complex) == 0);
         assert(nodes[4].style.margin[0] == 0 && nodes[4].style.margin[1] == 7 &&
-               nodes[4].style.margin[2] == 0 && nodes[4].style.margin[3] == -1 &&
+               nodes[4].style.margin[2] == 0 && nodes[4].style.margin[3] == SB_MARGIN_AUTO &&
                nodes[4].style.border == 0);
         assert(!nodes[4].style.pre && !nodes[5].style.pre && nodes[4].style.width == 0 &&
                nodes[4].style.max_width == 0);
@@ -1115,7 +1130,7 @@ int main(void) {
                nodes[2].style.max_height == INT_MIN && nodes[2].style.clip_overflow &&
                nodes[2].style.object_fit == SB_FIT_COVER);
         assert(nodes[3].style.width == INT_MIN && nodes[3].style.height == INT_MIN &&
-               nodes[3].style.max_height == 0 && nodes[3].style.clip_overflow &&
+               nodes[3].style.max_height == 0 && !nodes[3].style.clip_overflow &&
                nodes[3].style.object_fit == SB_FIT_FILL);
         assert(nodes[7].style.height == 25 && nodes[7].style.max_height == 30 &&
                nodes[7].style.object_fit == SB_FIT_CONTAIN);

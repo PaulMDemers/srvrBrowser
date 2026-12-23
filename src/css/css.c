@@ -836,6 +836,11 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop == OVERFLOW) {
+        if (eq_ascii(s, "visible") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
+            *out = 0;
+            return 1;
+        }
+        if (eq_ascii(s, "inherit")) { *out = -1; return 1; }
         if (!eq_ascii(s, "clip") && !eq_ascii(s, "hidden"))
             return 0;
         *out = 1;
@@ -912,14 +917,28 @@ static int value(int prop, const char *s, int *out) {
         *out = 0;
         return 1;
     }
-    if (prop >= MARGIN_TOP && prop <= MARGIN_LEFT && eq_ascii(s, "auto")) {
-        *out = -1;
+    if (prop >= MARGIN_TOP && prop <= MARGIN_LEFT) {
+        if (eq_ascii(s, "auto")) { *out = SB_MARGIN_AUTO; return 1; }
+        if (eq_ascii(s, "inherit")) { *out = INT_MIN + 1; return 1; }
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) { *out = 0; return 1; }
+        int sign = 1, n;
+        if (*s == '+' || *s == '-') {
+            if (*s == '-') sign = -1;
+            ++s;
+            if (*s == '+' || *s == '-') return 0;
+        }
+        if (font_value(s, 0, &n) &&
+            ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
+            *out = sign * n;
+            return 1;
+        }
+        if (!length_value(s, 0, &n)) return 0;
+        *out = sign * n;
         return 1;
     }
     if ((prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
          prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT ||
-         (prop >= PADDING_TOP && prop <= PADDING_LEFT) ||
-         (prop >= MARGIN_TOP && prop <= MARGIN_LEFT))) {
+         (prop >= PADDING_TOP && prop <= PADDING_LEFT))) {
         int relative;
         if (font_value(s, prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH, &relative) &&
             ((relative & FONT_UNIT_MASK) == FONT_EM ||
@@ -1336,6 +1355,10 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP : PADDING_TOP;
         if (!count || count > 4)
             return 0;
+        if (p == MARGIN_SHORTHAND && count > 1)
+            for (int i = 0; i < count; ++i)
+                if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
+                    eq_ascii(tokens[i], "unset")) return 0;
         for (int i = 0; i < count; ++i)
             if (!value(first_property, tokens[i], &values[i]))
                 return 0;
@@ -1720,7 +1743,7 @@ static int media_matches(char *text, int width, int zoom) {
         start = end + 1;
     }
 }
-static int parse_sheet(sb_document *doc, sb_arena *a, const char *text, rule ***tail, size_t *count,
+static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, size_t *count,
                        int width, int zoom) {
     enum { MEDIA_DEPTH = 16 };
     struct {
@@ -1728,9 +1751,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, const char *text, rule ***
         int active;
     } stack[MEDIA_DEPTH];
     int depth = 0, active = 1;
-    char *s = sb_copy(a, text, strlen(text));
-    if (!s)
-        return -1;
+    if (!s) return -1;
     comments(s);
     for (;;) {
         char *open = delimiter(s, "{;}");
@@ -2147,7 +2168,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->max_height = d->value;
             break;
         case OVERFLOW:
-            s->clip_overflow = d->value != 0;
+            s->clip_overflow = d->value < 0 ? (parent && parent->clip_overflow) : d->value != 0;
+            s->visible_overflow = !s->clip_overflow;
             break;
         case OBJECT_FIT:
             s->object_fit = (sb_fit)d->value;
@@ -2241,6 +2263,32 @@ static void computed_indent(sb_style *s, int raw, int root_font) {
         s->text_indent = raw;
 }
 
+/* XML comments and CDATA boundaries can split even a single CSS token.
+ * Collect the child text into one mutable stylesheet for this cascade. */
+static char *style_text(sb_arena *a, const sb_document *doc, size_t first) {
+    const sb_node *nodes = doc->nodes;
+    if (!nodes[first].next && !nodes[first].tag)
+        return sb_copy(a, nodes[first].text, strlen(nodes[first].text));
+    size_t total = 0;
+    for (size_t i = first; i; i = nodes[i].next) {
+        if (nodes[i].tag) continue;
+        size_t len = strlen(nodes[i].text);
+        if (len >= SIZE_MAX - total) return NULL;
+        total += len;
+    }
+    char *sheet = sb_alloc(a, total + 1);
+    if (!sheet) return NULL;
+    size_t offset = 0;
+    for (size_t i = first; i; i = nodes[i].next) {
+        if (nodes[i].tag) continue;
+        size_t len = strlen(nodes[i].text);
+        memcpy(sheet + offset, nodes[i].text, len);
+        offset += len;
+    }
+    sheet[offset] = 0;
+    return sheet;
+}
+
 int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     sb_view *view = doc->arena.view;
     sb_style_budget *budget = view ? view->style_budget : NULL;
@@ -2253,16 +2301,13 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     doc->has_media = 0;
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
-        if (n->tag && !strcmp(n->tag, "link") && n->sheet &&
-            parse_sheet(doc, &scratch, n->sheet, &tail, &count, width, zoom) < 0)
-            goto done;
-        if (n->tag && !strcmp(n->tag, "style")) {
-            size_t child;
-            for (child = n->first; child; child = doc->nodes[child].next)
-                if (!doc->nodes[child].tag && parse_sheet(doc, &scratch, doc->nodes[child].text,
-                                                          &tail, &count, width, zoom) < 0)
-                    goto done;
-        }
+        char *sheet;
+        if (n->tag && !strcmp(n->tag, "link") && n->sheet)
+            sheet = sb_copy(&scratch, n->sheet, strlen(n->sheet));
+        else if (n->tag && !strcmp(n->tag, "style") && n->first)
+            sheet = style_text(&scratch, doc, n->first);
+        else continue;
+        if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
     }
     bool needs_structure = false, needs_positions = false, needs_types = false;
     for (r = rules; r; r = r->next)
@@ -2443,7 +2488,12 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->max_height = box_relative(s->max_height, s->font_size, box_root, 1);
             for (int side = 0; side < 4; ++side) {
                 s->padding[side] = box_relative(s->padding[side], s->font_size, box_root, 0);
-                s->margin[side] = box_relative(s->margin[side], s->font_size, box_root, 0);
+                int margin = s->margin[side];
+                if (margin == INT_MIN + 1)
+                    s->margin[side] = parent ? parent->margin[side] : 0;
+                else if (margin != SB_MARGIN_AUTO)
+                    s->margin[side] = margin < 0 ? -box_relative(-margin, s->font_size, box_root, 0)
+                                                 : box_relative(margin, s->font_size, box_root, 0);
                 if (s->inset_mask & (1u << side)) {
                     int raw = s->inset[side];
                     s->inset[side] = raw < 0 ? -box_relative(-raw, s->font_size, box_root, 0)

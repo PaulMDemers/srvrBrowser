@@ -588,7 +588,7 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
                 break;
             }
             clips[depth++] = canvas->clip;
-            canvas->clip = visible;
+            if (!cmd->overflow_visible) canvas->clip = visible;
         } else if (cmd->op == SB_FILL) {
             if (!visible.w || !visible.h) continue;
             if (cmd->gradient_fill && cmd->node < v->doc.count) {

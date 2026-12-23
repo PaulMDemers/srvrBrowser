@@ -90,7 +90,7 @@ configure_file(cmake/version.h.in generated/srvr_browser/version.h @ONLY)
 add_library(srvr_browser_core STATIC src/core/view.c src/core/interaction.c src/core/events.c src/core/form.c
     src/core/accessibility.c src/core/ax_geometry.c src/core/ax_names.c
     src/core/selection.c src/core/grapheme.c src/core/ellipsis.c src/core/field.c src/core/field_geometry.c
-    src/core/site.c src/core/url.c src/core/https_url.c src/core/bmp.c src/html/html.c
+    src/core/site.c src/core/url.c src/core/https_url.c src/core/bmp.c src/html/html.c src/html/xhtml.c
     src/css/css.c src/css/positions.c src/layout/layout.c src/layout/stacking.c)
 target_include_directories(srvr_browser_core PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -163,11 +163,12 @@ if(BUILD_TESTING)
         add_test(NAME ${name} COMMAND test_${name} ${ARGN})
         set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     endfunction()
-    foreach(name IN ITEMS html deferred css css_budget layout line_height overflow_wrap flex grid stacking limits interaction events field choice form submit selection zoom media
+    foreach(name IN ITEMS html xhtml deferred css css_budget layout line_height overflow_wrap flex grid stacking limits interaction events field choice form submit selection zoom media
                           url site https_url https_site post accessibility)
         browser_test(${name} srvr_browser_core)
     endforeach()
     browser_test(float srvr_browser_core)
+    browser_test(negative_margin srvr_browser_core)
     browser_test(min_size srvr_browser_core)
     browser_test(flex_sizing srvr_browser_core)
     browser_test(order srvr_browser_core)
@@ -359,6 +360,8 @@ if(BUILD_TESTING)
     browser_test(choice_paint srvr_browser_srvrui)
     browser_test(flex_paint srvr_browser_srvrui)
     browser_test(float_paint srvr_browser_srvrui)
+    browser_test(negative_margin_paint srvr_browser_srvrui)
+    browser_test(visible_overflow srvr_browser_srvrui)
     browser_test(min_size_paint srvr_browser_srvrui)
     browser_test(flex_sizing_paint srvr_browser_srvrui)
     browser_test(order_paint srvr_browser_srvrui)

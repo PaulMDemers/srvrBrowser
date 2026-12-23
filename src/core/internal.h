@@ -6,6 +6,8 @@
 #include <limits.h>
 #include <string.h>
 
+#define SB_MARGIN_AUTO INT_MIN
+
 typedef struct sb_chunk sb_chunk;
 typedef struct { sb_view *view; sb_chunk *chunks; } sb_arena;
 typedef enum { SB_FLOAT_NONE, SB_FLOAT_LEFT, SB_FLOAT_RIGHT, SB_FLOAT_BOTH } sb_float;
@@ -71,10 +73,10 @@ typedef struct {
     /* 0 means auto/unconstrained, positive px or tagged ch, negative percent, INT_MIN zero. */
     int width, min_width, max_width, min_width_font;
     int height, min_height, max_height;
-    bool clip_overflow;
+    bool clip_overflow, visible_overflow;
     int8_t object_x, object_y; /* percentage points from the default 50% */
     sb_fit object_fit;
-    int margin[4]; /* top, right, bottom, left, with -1 for auto */
+    int margin[4]; /* top, right, bottom, left, with SB_MARGIN_AUTO for auto */
     int border;
     uint32_t border_color;
     sb_position position;
@@ -183,6 +185,7 @@ typedef struct {
         /* Padding-box gradient geometry relative to the clipped fill. */
         struct { int origin, extra; } gradient;
     };
+    bool overflow_visible; /* SB_PUSH_CLIP retains the ancestor clip. */
     bool fully_clipped; /* text outside all visible pixels of the document */
     uint8_t transparency; /* SB_FILL only. Zero paints an opaque rectangle. */
     bool gradient_fill; /* Read the gradient from the command's owning node. */
@@ -304,6 +307,7 @@ void sb_release(sb_arena *arena);
 int sb_fail(sb_view *view, const char *static_message); /* returns -1 */
 sb_node *sb_add_node(sb_document *doc, size_t parent, const char *tag);
 sb_command *sb_emit(sb_layout *layout, sb_op op);
+int sb_parse_xhtml(sb_document *doc, const unsigned char *bytes, size_t length);
 int sb_parse(sb_document *doc, const unsigned char *bytes, size_t length);
 int sb_style_document(sb_document *doc);
 int sb_style_for_viewport(sb_document *doc, int width, int zoom);

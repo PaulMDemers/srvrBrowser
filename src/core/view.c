@@ -199,17 +199,25 @@ static int prepare_layout(sb_layout *layout, const sb_document *doc) {
     return sb_index_interactions(layout, doc);
 }
 
-int sb_view_load_html(sb_view *v, const void *bytes, size_t length) {
+static int load_document(sb_view *v, const void *bytes, size_t length,
+                         int (*parse)(sb_document *, const unsigned char *, size_t)) {
     if (!v || v->dispatching) return -1;
     v->error = NULL;
-    if (!bytes && length) return sb_fail(v, "missing HTML bytes");
+    if (!bytes && length) return sb_fail(v, parse == sb_parse ? "missing HTML bytes" : "missing XHTML bytes");
     if (length > v->limits.input_bytes) return sb_fail(v, "input byte limit exceeded");
     sb_document doc = {.arena.view = v, .title = ""};
-    if (sb_parse(&doc, bytes ? bytes : "", length)) {
+    if (parse(&doc, bytes ? bytes : "", length)) {
         sb_release(&doc.arena);
         return sb_fail(v, "document parse failed");
     }
     return sb_commit_document(v, &doc, v->layout.width);
+}
+
+int sb_view_load_html(sb_view *v, const void *bytes, size_t length) {
+    return load_document(v, bytes, length, sb_parse);
+}
+int sb_view_load_xhtml(sb_view *v, const void *bytes, size_t length) {
+    return load_document(v, bytes, length, sb_parse_xhtml);
 }
 
 /* Consumes the candidate even on failure. No old view state is freed

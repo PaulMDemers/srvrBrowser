@@ -29,6 +29,12 @@ static bool exercise(sb_view *view) {
                         "<h1>Hello</h1><p>World</p>"
                         "<p style='text-align:right'><a href='#next'>Dock&colon; &#71o</a></p>";
     if (!check(view != nullptr, "Could not create a view")) return false;
+    const char xhtml[] = "<html xmlns='http://www.w3.org/1999/xhtml'><head>"
+                         "<style>div { hei<![CDATA[ght: 23px]]>; }</style></head>"
+                         "<body><div/></body></html>";
+    if (!check(sb_view_load_xhtml(view, xhtml, sizeof(xhtml) - 1) == 0 &&
+               sb_view_layout(view, 128) == 0 && sb_view_height(view) == 23,
+               "Could not lay out a static XHTML page with CDATA")) return false;
     if (!check(sb_view_load_html(view, html, sizeof(html) - 1) == 0 &&
                sb_view_layout(view, 128) == 0 && sb_view_height(view) > 0,
                "Could not load and lay out HTML")) return false;

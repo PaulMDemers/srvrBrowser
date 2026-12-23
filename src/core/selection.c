@@ -173,7 +173,7 @@ size_t sb_view_caret_at(const sb_view *v, int x, int y) {
         if (c->op == SB_PUSH_CLIP) {
             if (depth + 1 >= sizeof(clips) / sizeof(clips[0]))
                 return SIZE_MAX;
-            clips[depth + 1] = intersection(clips[depth], bounds(c));
+            clips[depth + 1] = c->overflow_visible ? clips[depth] : intersection(clips[depth], bounds(c));
             depth++;
         } else if (c->op == SB_POP_CLIP) {
             if (!depth)

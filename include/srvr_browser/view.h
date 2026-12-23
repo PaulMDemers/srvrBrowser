@@ -25,6 +25,9 @@ void sb_view_destroy(sb_view *view);
 /* Return zero on success, -1 on error. Input is borrowed only for this call.
  * A failed load or reflow preserves the previous document and geometry. */
 int sb_view_load_html(sb_view *view, const void *bytes, size_t length);
+/* Explicit static XHTML subset in UTF-8. No external DTDs or resources
+ * are loaded. The HTML loader keeps its usual error recovery rules. */
+int sb_view_load_xhtml(sb_view *view, const void *bytes, size_t length);
 int sb_view_layout(sb_view *view, int width);
 int sb_view_height(const sb_view *view);
 /* Page zoom is independent of the host canvas density. Changing the

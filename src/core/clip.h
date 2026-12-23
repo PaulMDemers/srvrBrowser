@@ -12,6 +12,8 @@ static inline sb_clip_rect sb_clip_intersect(sb_clip_rect a, sb_clip_rect b) {
                           a.bottom < b.bottom ? a.bottom : b.bottom};
 }
 static inline sb_clip_rect sb_clip_bounds(const sb_command *c) {
+    if (c->op == SB_PUSH_CLIP && c->overflow_visible)
+        return (sb_clip_rect){INT_MIN, INT_MIN, INT_MAX, INT_MAX};
     return (sb_clip_rect){c->x, c->y, (int64_t)c->x + c->w, (int64_t)c->y + c->h};
 }
 static inline int sb_clip_visible(sb_clip_rect r) {
