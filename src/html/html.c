@@ -123,6 +123,17 @@ static size_t numeric_reference(const char *s, size_t n, uint32_t *result) {
     *result = cp;
     return p;
 }
+/* The first character token after pre and textarea is ignored if it is LF. */
+static size_t initial_line_feed(const char *s, size_t n) {
+    uint32_t cp;
+    size_t consumed;
+    if (!n) return 0;
+    if (*s == '\n') return 1;
+    if (*s != '&') return 0;
+    consumed = numeric_reference(s, n, &cp);
+    if (consumed) return cp == '\n' ? consumed : 0;
+    return n >= 9 && !memcmp(s, "&NewLine;", 9) ? 9 : 0;
+}
 static size_t references(char *out, const char *s, size_t n, bool attribute) {
     size_t i = 0, k = 0;
     const size_t no_entity = sizeof sb_entities / sizeof sb_entities[0];
@@ -847,6 +858,21 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
             }
             if (index == 0 || index == head || index == body)
                 continue;
+            if (same(input + start, end - start, "textarea")) {
+                /* RCDATA resolves references but treats markup as text. A
+                 * candidate end tag needs a delimiter even at EOF. */
+                i += initial_line_feed(input + i, n - i);
+                size_t raw = i;
+                while (i < n && !(n - i > 10 && raw_end(input, n, i, "textarea"))) ++i;
+                if (text_node(doc, index, input + raw, i - raw, scratch, 1)) return -1;
+                if (i < n) {
+                    int end_self = 0, end_closed = 0, end_bad = 0;
+                    attribute end_attr;
+                    i += 10; /* </textarea */
+                    while (next_attribute(input, n, &i, &end_attr, &end_self, &end_closed, &end_bad)) {}
+                }
+                continue;
+            }
             if (same(input + start, end - start, "style") ||
                 same(input + start, end - start, "title")) {
                 int is_title = same(input + start, end - start, "title");
@@ -872,20 +898,8 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
                 }
                 continue;
             }
-            if (same(input + start, end - start, "pre") && i < n) {
-                if (input[i] == '\n') {
-                    i++;
-                } else if (input[i] == '&') {
-                    uint32_t cp;
-                    size_t consumed = numeric_reference(input + i, n - i, &cp);
-                    if (consumed && cp == '\n') {
-                        i += consumed;
-                    } else if (!consumed && n - i >= 9 &&
-                               !memcmp(input + i, "&NewLine;", 9)) {
-                        i += 9;
-                    }
-                }
-            }
+            if (same(input + start, end - start, "pre"))
+                i += initial_line_feed(input + i, n - i);
             /* HTML ignores the self-closing flag on non-void start tags.
              * Keep the subset's existing handling for unsupported contexts,
              * including foreign content, whose tree rules are not modeled. */

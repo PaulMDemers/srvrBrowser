@@ -9,6 +9,7 @@
 typedef struct sb_chunk sb_chunk;
 typedef struct { sb_view *view; sb_chunk *chunks; } sb_arena;
 typedef enum { SB_INLINE, SB_BLOCK, SB_NONE } sb_display;
+typedef enum { SB_BACKGROUND_BORDER, SB_BACKGROUND_PADDING, SB_BACKGROUND_CONTENT } sb_background_clip;
 typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER } sb_fit;
 typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
@@ -28,8 +29,10 @@ typedef struct {
     sb_text_align text_align;
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
-    bool has_background;
+    bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
+    sb_background_clip background_clip;
     uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
+    uint8_t border_transparency;
     bool pre, border_box, overflow_wrap;
     /* 0 means auto/unconstrained, positive px, negative percent, INT_MIN zero. */
     int width, max_width;
@@ -136,7 +139,7 @@ typedef struct {
     uint32_t color;
     union { int font_size; int clip_inset; }; /* text font size or clip-to-border top */
     bool fully_clipped; /* text outside all visible pixels of the document */
-    uint8_t transparency; /* SB_FILL only. Borders and other solid fills use zero. */
+    uint8_t transparency; /* SB_FILL only. Zero paints an opaque rectangle. */
     const char *text;
     size_t node, link;
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */

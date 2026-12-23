@@ -90,6 +90,68 @@ static void canvas_case(const char *html) {
     sb_view_destroy(v);
 }
 
+typedef struct { int x, y; uint32_t color; } sample;
+
+/* Expected colors are independent, precomputed pixel values. Coordinates
+ * are document coordinates; verify every physical pixel at each scale. */
+static void border_case(const char *html, const sample *points, size_t count,
+                        unsigned scale, int scroll) {
+    enum { WIDTH = 48, HEIGHT = 40 };
+    sb_view *v = load(html);
+    int stride = WIDTH * (int)scale, rows = HEIGHT * (int)scale;
+    uint32_t *pixels = malloc((size_t)stride * rows * sizeof(*pixels));
+    struct desk_canvas canvas;
+    assert(pixels && !desk_canvas_init_scaled(&canvas, pixels, WIDTH, HEIGHT, stride, scale));
+    assert(!sb_srvrui_paint(v, &canvas, canvas.clip, scroll));
+    for (size_t i = 0; i < count; ++i) {
+        int y = points[i].y - scroll;
+        if (y < 0 || y >= HEIGHT) continue;
+        assert(points[i].x >= 0 && points[i].x < WIDTH);
+        for (unsigned dy = 0; dy < scale; ++dy)
+            for (unsigned dx = 0; dx < scale; ++dx)
+                assert(pixels[(y * (int)scale + (int)dy) * stride +
+                              points[i].x * (int)scale + (int)dx] == points[i].color);
+    }
+    free(pixels);
+    sb_view_destroy(v);
+}
+
+static void border_pixels(void) {
+    /* Half-red over the element's blue background is #80007f. Corners
+     * must blend once; border regions are above the element background. */
+    const char *alpha = "<style>body{background:#204060}div{width:20px;height:12px;"
+                        "background:blue;border:2px solid #ff000080}</style><div></div>";
+    const sample edges[] = {{0,0,0x80007f}, {23,0,0x80007f}, {0,15,0x80007f},
+                            {23,15,0x80007f}, {10,0,0x80007f}, {10,15,0x80007f},
+                            {0,8,0x80007f}, {23,8,0x80007f}, {2,2,0x0000ff},
+                            {21,13,0x0000ff}, {24,8,0x204060}, {10,16,0x204060}};
+    border_case(alpha, edges, sizeof(edges) / sizeof(edges[0]), 1, 0);
+    border_case(alpha, edges, sizeof(edges) / sizeof(edges[0]), 2, 3);
+
+    const char *clear = "<style>body{background:#204060}.a{width:20px;height:12px;"
+                        "background:blue;border:2px solid transparent}"
+                        ".b{height:4px;background:green}</style><div class=a></div><div class=b></div>";
+    const sample transparent[] = {{0,0,0x0000ff}, {23,15,0x0000ff}, {2,2,0x0000ff},
+                                  {24,8,0x204060}, {0,15,0x0000ff}, {0,16,0x008000}};
+    border_case(clear, transparent, sizeof(transparent) / sizeof(transparent[0]), 2, 0);
+
+    const char *current = "<style>body{background:white}.a,.b{width:8px;height:4px;"
+                          "color:green;background:blue}.a{border:2px solid currentColor}"
+                          ".b{border:2px solid}</style><div class=a></div><div class=b></div>";
+    const sample colors[] = {{0,0,0x008000}, {2,2,0x0000ff}, {11,7,0x008000},
+                             {0,8,0x008000}, {2,10,0x0000ff}, {11,15,0x008000}};
+    border_case(current, colors, sizeof(colors) / sizeof(colors[0]), 1, 0);
+
+    const char *flex = "<style>body{background:white}.row{display:flex;height:20px}"
+                       ".item{width:10px;background:blue;border:2px solid #ff000080}"
+                       ".zero{width:10px;height:0;background:blue;border:2px solid #ff000080}"
+                       "</style><div class=row><div class=item></div></div><div class=zero></div>";
+    const sample geometry[] = {{0,0,0x80007f}, {13,19,0x80007f}, {2,2,0x0000ff},
+                               {2,17,0x0000ff}, {14,10,0xffffff},
+                               {0,20,0x80007f}, {13,23,0x80007f}, {0,24,0xffffff}};
+    border_case(flex, geometry, sizeof(geometry) / sizeof(geometry[0]), 2, 3);
+}
+
 int main(void) {
     sb_view *a = load(translucent), *b = load(opaque);
     compare(a, b, 1, 0, 0, 1);
@@ -111,6 +173,7 @@ int main(void) {
                 "<body><div></div></body>");
     canvas_case("<style>html{background:transparent}body{background:rgba(255,0,0,.5)}</style>"
                 "<body><div style='height:20px'></div></body>");
+    border_pixels();
     puts("Alpha paint tests passed");
     return 0;
 }

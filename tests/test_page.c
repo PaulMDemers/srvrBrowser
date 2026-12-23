@@ -133,6 +133,20 @@ static void hidden_elements(sb_view *v) {
     assert(sb_view_focus_next(v, 0) == link);
 }
 
+static void textarea_text(sb_view *v) {
+    const char *html = "<textarea>\nvisible <style>p{display:none}</style> "
+                       "<link href=x> <script>bad()</script> &amp; text</textarea>"
+                       "<p>after</p>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 320));
+    assert(word(v, "visible <style>p{display:none}</style> <link href=x> "
+                   "<script>bad()</script> & text") && word(v, "after"));
+    assert(!sb_view_focus_next(v, 0));
+    for (size_t i = 0; i < v->doc.count; ++i) {
+        const char *tag = v->doc.nodes[i].tag;
+        assert(!tag || (strcmp(tag, "style") && strcmp(tag, "link") && strcmp(tag, "script")));
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     FILE *file = fopen(argv[1], "rb");
@@ -181,6 +195,7 @@ int main(int argc, char **argv) {
             assert(pixels[y * 48 + x] == 0x103050);
     canvas_backgrounds(v);
     hidden_elements(v);
+    textarea_text(v);
     sb_view_destroy(v);
     return 0;
 }

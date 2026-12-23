@@ -153,6 +153,63 @@ static void reveal_update_paint(void) {
     sb_view_destroy(view);
 }
 
+/* Compare a loop-driven currentColor restyle against independently parsed
+ * opaque colors, including the inherited background and implicit border. */
+static void for_current_color_paint(void) {
+    static const char html[] =
+        "<style>.palette{color:#204060;background:currentColor}"
+        ".target{background:inherit;border:2px solid;width:100px;height:32px}"
+        ".before{color:#c04020}.after{color:#209060}</style>"
+        "<div class=palette><p id=report class='target before'>Count 0</p></div>";
+    static const char before[] =
+        "<style>.palette{color:#204060;background:#204060}"
+        ".target{color:#c04020;background:#c04020;border:2px solid #c04020;"
+        "width:100px;height:32px}</style>"
+        "<div class=palette><p class=target>Count 0</p></div>";
+    static const char after[] =
+        "<style>.palette{color:#204060;background:#204060}"
+        ".target{color:#209060;background:#209060;border:2px solid #209060;"
+        "width:100px;height:32px}</style>"
+        "<div class=palette><p class=target>Count 4</p></div>";
+    static const char script[] =
+        "function update(){let count=0; for(let i=0;i<4;i++){"
+        "if(i===2) continue; count+=i;}"
+        "let report=document.getElementById('report');"
+        "report.textContent='Count '+count; report.className='target after';}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *view = page(html, frame.w);
+    sb_view *static_view = page(before, frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(strstr(sb_view_text(view), "Count 0"));
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    size_t before_color = 0;
+    for (size_t i = 0; i < WIDTH * HEIGHT; ++i)
+        if (pixels[i] == 0xc04020) ++before_color;
+    assert(before_color > 0);
+    sb_view_destroy(static_view);
+
+    assert(sb_script_realm_call(realm, "update", 6, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Count 4"));
+    static_view = page(after, frame.w);
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    size_t after_color = 0;
+    for (size_t i = 0; i < WIDTH * HEIGHT; ++i)
+        if (pixels[i] == 0x209060) ++after_color;
+    assert(after_color > 0);
+    sb_view_destroy(static_view);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -307,6 +364,7 @@ int main(int argc, char **argv) {
 #endif
     sb_view_destroy(view);
     reveal_update_paint();
+    for_current_color_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

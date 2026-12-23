@@ -84,6 +84,8 @@ int main(void) {
     check("<div/><span/>text</span></div><script src=a defer></script>", "a");
     check("<svg/><script src=a defer></script>", NULL);
     check("<script src=a defer /></script>", NULL);
+    check("<textarea><script src=inside defer></script></textarea>"
+          "<script src=outside defer></script>", NULL);
     {
         sb_view view = {0};
         view.limits = sb_default_limits();
@@ -122,6 +124,8 @@ int main(void) {
     same_tree("<script title='unterminated > <p>bad</script><p>good</p>", NULL);
     same_tree("<script src=a defer></script><script src=b defer></script><p>good</p>", "good");
     same_tree("<div/><span/><p>good</p></span></div><script src=a defer></script>", "good");
+    same_tree("<textarea><style>p{display:none}</style><script src=x defer></script></textarea>"
+              "<script src=a defer></script><p>good</p>", "good");
     char long_src[1200];
     size_t n = 0;
     memcpy(long_src + n, "<script src='", 13); n += 13;

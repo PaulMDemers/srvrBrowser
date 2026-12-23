@@ -22,6 +22,10 @@ static const pair cases[] = {
     /* CSS Color 4 uses two 12em by 6em blocks against a 12em square.
      * Check the actual colored area as well as equality: ignoring em
      * dimensions on both pages must not produce a passing blank result. */
+    /* Inheritance carries the keyword through the middle element. The
+     * innermost green text and its background must be indistinguishable. */
+    GREEN_SQUARE("currentcolor-001"),
+    GREEN_SQUARE("currentcolor-002"),
     GREEN_SQUARE("hex-001"),
     GREEN_SQUARE("hex-002"),
     {"css/css-color/hex-003.html", "css/css-color/hex-003-ref.html",

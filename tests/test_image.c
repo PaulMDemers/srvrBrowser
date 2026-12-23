@@ -58,6 +58,49 @@ static void check_decode(void) {
         sb_view_destroy(v);
     }
 }
+/* Inline images emit a separate set of rectangles from block images. Both
+ * must composite exactly once over the blue padding, including corners. */
+static void check_border(unsigned scale, const char *display, sb_background_clip clip) {
+    static const char *clips[] = {"border-box", "padding-box", "content-box"};
+    char html[256];
+    int length = snprintf(html, sizeof html,
+        "<style>body{background:green}img{display:%s;background:blue;"
+        "border:2px solid #ff000080;padding:1px;background-clip:%s}</style><img src=x>",
+        display, clips[clip]);
+    assert(length > 0 && (size_t)length < sizeof html);
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, (size_t)length));
+    sb_node *img = &v->doc.nodes[image_node(v)];
+    assert(!sb_decode_bmp(&v->doc, img, bmp, sizeof bmp));
+    assert(!sb_view_layout(v, 24));
+    int x0 = -1, y0 = -1;
+    for (size_t i = 0; i < v->layout.count; ++i) {
+        const sb_command *cmd = &v->layout.commands[i];
+        if (cmd->op == SB_IMAGE) {
+            x0 = cmd->x - 3;
+            y0 = cmd->y - 3;
+        }
+    }
+    assert(x0 == 0 && y0 >= 0 && y0 + 8 <= 32);
+    uint32_t pixels[51 * 64];
+    struct desk_canvas canvas;
+    assert(!desk_canvas_init_scaled(&canvas, pixels, 24, 32, 51, scale));
+    assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
+    for (unsigned y = 0; y < 8 * scale; ++y) {
+        for (unsigned x = 0; x < 9 * scale; ++x) {
+            unsigned i = x / scale, j = y / scale;
+            uint32_t expected;
+            if (i == 8) expected = 0x008000;
+            else if (i < 2 || j < 2 || i >= 6 || j >= 6)
+                expected = clip == SB_BACKGROUND_BORDER ? 0x80007f : 0x804000;
+            else if (i == 2 || j == 2 || i == 5 || j == 5)
+                expected = clip == SB_BACKGROUND_CONTENT ? 0x008000 : 0x0000ff;
+            else expected = img->pixels[(j - 3) * 2 + i - 3];
+            assert(pixels[(y0 * scale + y) * 51 + x] == expected);
+        }
+    }
+    sb_view_destroy(v);
+}
 static void check_page(void) {
     const char *html = "<a href='next'><img src='x.bmp' alt='fallback'></a>";
     sb_view *v = sb_srvrui_create(NULL);
@@ -231,6 +274,10 @@ int main(void) {
             for (int focused = 0; focused <= 1; ++focused)
                 check_fit((sb_fit)fit, scale, focused);
     for (unsigned scale = 1; scale <= 2; ++scale) {
+        for (int clip = SB_BACKGROUND_BORDER; clip <= SB_BACKGROUND_CONTENT; ++clip) {
+            check_border(scale, "inline", (sb_background_clip)clip);
+            check_border(scale, "block", (sb_background_clip)clip);
+        }
         check_object_position(scale);
         check_fit_tiny(scale, SB_FIT_FILL);
         check_fit_tiny(scale, SB_FIT_COVER);

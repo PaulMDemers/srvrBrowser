@@ -111,6 +111,37 @@ int main(void) {
         assert(doc.nodes[by_id(&doc, "e")].hidden && !doc.nodes[by_id(&doc, "f")].hidden);
         sb_release(&doc.arena);
     }
+    {
+        const char *html = "<textarea>\r\nA &amp; <b>bold</b><style>p{display:none}</style>"
+                           "<link href=x><script>bad()</script></textareax>"
+                           "</TeXtArEa title='>'><p>after</p>";
+        doc = document(&view, html, strlen(html));
+        size_t textarea = find(&doc, "textarea");
+        assert(!strcmp(child_text(&doc, textarea),
+                       "A & <b>bold</b><style>p{display:none}</style>"
+                       "<link href=x><script>bad()</script></textareax>"));
+        assert(!find(&doc, "b") && !find(&doc, "style") && !find(&doc, "link") &&
+               !find(&doc, "script"));
+        assert(!strcmp(child_text(&doc, find(&doc, "p")), "after"));
+        sb_release(&doc.arena);
+    }
+    {
+        const char *inputs[] = {"<textarea>&#10;one</textarea>",
+                                "<textarea>&#xA;one</textarea>",
+                                "<textarea>&NewLine;one</textarea>",
+                                "<textarea>one</textarea"};
+        for (size_t k = 0; k < sizeof(inputs) / sizeof(inputs[0]); ++k) {
+            doc = document(&view, inputs[k], strlen(inputs[k]));
+            assert(!strcmp(child_text(&doc, find(&doc, "textarea")),
+                           k == 3 ? "one</textarea" : "one"));
+            sb_release(&doc.arena);
+        }
+        const char *html = "<textarea/>literal &lt;p&gt;</textarea><p>after</p>";
+        doc = document(&view, html, strlen(html));
+        assert(!strcmp(child_text(&doc, find(&doc, "textarea")), "literal <p>"));
+        assert(!strcmp(child_text(&doc, find(&doc, "p")), "after"));
+        sb_release(&doc.arena);
+    }
     doc = document(&view, "< hello", 7);
     assert(!strcmp(child_text(&doc, find(&doc, "body")), "<"));
     sb_release(&doc.arena);

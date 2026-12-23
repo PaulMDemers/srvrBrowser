@@ -714,7 +714,7 @@ int main(void) {
         nodes[1].inline_css = "color:#aBc; color:#12; color:#1234; color:#12g;"
                               "color:#12345678; color:#12345z;"
                               "border:3px solid #fD9; border:9px solid #12g;"
-                              "border:8px solid #abcd";
+                              "border:8px solid #abcg";
         assert(sb_style_document(&palette) == 0);
         assert(nodes[1].style.color == 0xaabbcc && nodes[1].style.border == 3 &&
                nodes[1].style.border_color == 0xffdd99);
@@ -770,6 +770,93 @@ int main(void) {
                               "background:#12345z; background:rgb(1 2 3 / nope)";
         assert(sb_style_document(&palette) == 0 && !nodes[1].style.has_background &&
                nodes[1].style.background_transparency == 255);
+        const struct { const char *color; unsigned rgb, transparency; } borders[] = {
+            {"#abcd", 0xaabbcc, 34}, {"#12345680", 0x123456, 127},
+            {"#ffffff00", 0xffffff, 255}, {"transparent", 0, 255},
+            {"rgba(10, 20, 30, 25%)", 0x0a141e, 191},
+            {"rgb(1 2 3 / -2)", 0x010203, 255}, {"rgb(1 2 3 / 2)", 0x010203, 0}
+        };
+        for (size_t i = 0; i < sizeof borders / sizeof borders[0]; ++i) {
+            char declaration[128];
+            snprintf(declaration, sizeof declaration, "border:2px solid %s", borders[i].color);
+            nodes[1].inline_css = declaration;
+            assert(sb_style_document(&palette) == 0);
+            assert(nodes[1].style.border == 2 && nodes[1].style.border_color == borders[i].rgb &&
+                   nodes[1].style.border_transparency == borders[i].transparency);
+        }
+        nodes[1].inline_css = "border:2px solid #ffffff00; border:3px solid #abcg";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 2 &&
+               nodes[1].style.border_color == 0xffffff && nodes[1].style.border_transparency == 255);
+        nodes[1].inline_css = "border:2px solid red; border-color:rgba(1,2,3,.5);"
+                              "border:3px solid rgb(1 2 / 3)";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 2 &&
+               nodes[1].style.border_color == 0x010203 && nodes[1].style.border_transparency == 127);
+        nodes[1].inline_css = "color:blue; background:currentColor; border:2px solid; color:red";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.color == 0xff0000 &&
+               nodes[1].style.background == 0xff0000 && nodes[1].style.has_background &&
+               nodes[1].style.border_color == 0xff0000 && !nodes[1].style.border_transparency);
+        nodes[1].inline_css = "border:1px solid #0008; border:2px solid currentColor;"
+                              "border-color:blue !important; color:red";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 2 &&
+               nodes[1].style.border_color == 0x0000ff && !nodes[1].style.border_transparency);
+        nodes[1].inline_css = "border:2px solid red; border-width:5px; border-style:hidden;"
+                              "border-style:solid; border-color:transparent";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 5 &&
+               nodes[1].style.border_transparency == 255);
+        nodes[1].inline_css = "border:2px solid red; border-style:none";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 0);
+        nodes[1].inline_css = "border-width:8px !important; border-style:solid !important;"
+                              "border:none; border-color:blue";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 8 &&
+               nodes[1].style.border_color == 0x0000ff);
+        nodes[1].inline_css = "color:blue; border:8px solid red; border:none; border-style:solid";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 3 &&
+               nodes[1].style.border_color == 0x0000ff);
+        nodes[1].inline_css = "border:solid; border-width:thick";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 5);
+        nodes[1].inline_css = "border:0; border-style:solid";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 0);
+        nodes[1].inline_css = "border:2px solid red; border:5px dashed blue;"
+                              "border-width:2px 3px; border-style:solid none";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border == 2 &&
+               nodes[1].style.border_color == 0xff0000);
+        nodes[0].inline_css = "color:#123456; background:currentColor";
+        nodes[1].inline_css = "color:currentColor; background:inherit; border:2px solid";
+        node(&nodes[4], "span", 1);
+        nodes[4].inline_css = "color:blue; background:inherit";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.color == 0x123456 &&
+               nodes[1].style.border_color == 0x123456 && nodes[1].style.background == 0x123456 &&
+               nodes[4].style.background == 0x0000ff && nodes[4].style.background_current);
+        nodes[0].inline_css = "background:#12345680";
+        nodes[1].inline_css = "background:inherit";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.has_background &&
+               nodes[1].style.background == 0x123456 && nodes[1].style.background_transparency == 127);
+        nodes[0].inline_css = "background:transparent";
+        assert(sb_style_document(&palette) == 0 && !nodes[1].style.has_background &&
+               nodes[1].style.background_transparency == 255);
+        nodes[0].inline_css = "background:#1238; background-clip:content-box";
+        nodes[1].inline_css = "background:inherit";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.background_clip == SB_BACKGROUND_CONTENT &&
+               nodes[1].style.background == 0x112233 && nodes[1].style.background_transparency == 119);
+        nodes[1].inline_css = "background-clip:inherit; background-color:red";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.background_clip == SB_BACKGROUND_CONTENT &&
+               nodes[1].style.background == 0xff0000);
+        nodes[1].inline_css = "background-clip:padding-box; background:red";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.background_clip == SB_BACKGROUND_BORDER);
+        nodes[1].inline_css = "background-clip:padding-box !important; background:blue;"
+                              "background-clip:invalid; background:red url(x)";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.background_clip == SB_BACKGROUND_PADDING &&
+               nodes[1].style.background == 0x0000ff);
+        nodes[1].inline_css = "background-clip:content-box; background-color:blue;"
+                              "background:bad; background-clip:padding-box content-box";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.background_clip == SB_BACKGROUND_CONTENT &&
+               nodes[1].style.background == 0x0000ff);
+        nodes[0].inline_css = "";
+        node(&nodes[4], "textarea", 1);
+        assert(sb_style_document(&palette) == 0 && nodes[4].style.pre &&
+               nodes[4].style.display == SB_INLINE);
+        nodes[4].inline_css = "white-space:normal";
+        assert(sb_style_document(&palette) == 0 && !nodes[4].style.pre);
         nodes[1].inline_css = "background:#1238; background-color:blue";
         assert(sb_style_document(&palette) == 0 && nodes[1].style.has_background &&
                nodes[1].style.background == 0x0000ff && !nodes[1].style.background_transparency);

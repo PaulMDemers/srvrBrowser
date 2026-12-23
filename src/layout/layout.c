@@ -194,6 +194,52 @@ static int emit_background(sb_layout *l, const sb_style *style, size_t node,
     l->commands[l->count - 1].transparency = style->background_transparency;
     return 0;
 }
+/* Restrict just the background, never the clip used for descendants and
+ * interaction. Both boxes and the insets have already been bounds checked. */
+static void clip_background(sb_command *fill, sb_background_clip clip, int border,
+                            int x, int y, int width, int height) {
+    if (clip == SB_BACKGROUND_CONTENT) {
+        fill->x = x; fill->y = y; fill->w = width; fill->h = height;
+    } else if (clip == SB_BACKGROUND_PADDING) {
+        fill->x += border; fill->y += border;
+        fill->w -= 2 * border; fill->h -= 2 * border;
+    }
+}
+
+/* Reserve consecutive clockwise edges before emitting children. The final
+ * block height can depend on them. Fully transparent borders still size boxes. */
+static int reserve_border(sb_layout *l, const sb_style *style, size_t node,
+                          int x, int y, size_t *first) {
+    *first = SIZE_MAX;
+    if (style->border_transparency == 255) return 0;
+    *first = l->count;
+    for (int i = 0; i < 4; ++i) {
+        if (emit_rect(l, SB_FILL, x, y, 0, 0, style->border_color, node)) return -1;
+        l->commands[*first + i].transparency = style->border_transparency;
+    }
+    return 0;
+}
+
+/* Top and bottom own the corners. Overlapping side rectangles would apply a
+ * translucent border twice there, especially on an empty or stretched box. */
+static int finish_border(sb_layout *l, size_t first, int width, int height, int b) {
+    if (first == SIZE_MAX) return 0;
+    sb_command *side = &l->commands[first];
+    int right, middle, lower;
+    if (width < b || width - b < b || height < b || height - b < b)
+        return error(l, "invalid border dimensions");
+    if (add(l, side->x, width - b, &right) ||
+        signed_coordinate(l, (int64_t)side->y + b, &middle) ||
+        signed_coordinate(l, (int64_t)side->y + height - b, &lower)) return -1;
+    side[0].w = side[2].w = width;
+    side[0].h = side[2].h = b;
+    side[1].w = side[3].w = b;
+    side[1].h = side[3].h = height - b - b;
+    side[1].x = right;
+    side[1].y = side[3].y = middle;
+    side[2].y = lower;
+    return 0;
+}
 static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offset) {
     const sb_node *n = &f->doc->nodes[p->node];
     int x, top, height, edge;
@@ -219,22 +265,23 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
                             x, top, p->metrics.width, height)) return -1;
     }
     if (p->image) {
-        int bx, by, ix, iy, right, bottom;
+        int bx, by, ix, iy;
         int b = p->image->border;
         if (add(f->layout, x, p->image->left, &bx) ||
             signed_coordinate(f->layout, (int64_t)top + p->image->top, &by) ||
             add(f->layout, bx, p->image->edge_x, &ix) ||
             signed_coordinate(f->layout, (int64_t)by + p->image->edge_y, &iy)) return -1;
-        if (n->style.has_background && f->layout->canvas_source != p->node + 1 &&
-            emit_background(f->layout, &n->style, p->node,
-                            bx, by, p->image->box_width, p->image->box_height)) return -1;
+        if (n->style.has_background && f->layout->canvas_source != p->node + 1) {
+            size_t fill = f->layout->count;
+            if (emit_background(f->layout, &n->style, p->node,
+                                bx, by, p->image->box_width, p->image->box_height)) return -1;
+            clip_background(&f->layout->commands[fill], n->style.background_clip, b,
+                            ix, iy, p->image->width, p->image->height);
+        }
         if (b) {
-            if (add(f->layout, bx, p->image->box_width - b, &right) ||
-                signed_coordinate(f->layout, (int64_t)by + p->image->box_height - b, &bottom)) return -1;
-            if (emit_rect(f->layout, SB_FILL, bx, by, p->image->box_width, b, n->style.border_color, p->node) ||
-                emit_rect(f->layout, SB_FILL, right, by, b, p->image->box_height, n->style.border_color, p->node) ||
-                emit_rect(f->layout, SB_FILL, bx, bottom, p->image->box_width, b, n->style.border_color, p->node) ||
-                emit_rect(f->layout, SB_FILL, bx, by, b, p->image->box_height, n->style.border_color, p->node)) return -1;
+            size_t first;
+            if (reserve_border(f->layout, &n->style, p->node, bx, by, &first) ||
+                finish_border(f->layout, first, p->image->box_width, p->image->box_height, b)) return -1;
         }
         if (p->image->field || p->image->choice || p->image->button) {
             sb_op op = p->image->button ? SB_BUTTON : p->image->choice ? SB_CHOICE : SB_FIELD;
@@ -1372,7 +1419,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     bool replaced = doc->nodes[node].tag && !strcmp(doc->nodes[node].tag, "img") &&
                     doc->nodes[node].pixels && doc->nodes[node].image_width > 0 &&
                     doc->nodes[node].image_height > 0;
-    size_t fill = SIZE_MAX, clip, sides[4], marker_index = SIZE_MAX, i;
+    size_t fill = SIZE_MAX, clip, border_first = SIZE_MAX, marker_index = SIZE_MAX, i;
     sb_metrics strut;
     flow f = {0};
     if (box_edges(l, style, percentage_basis, padding, &horizontal, &vertical)) return -1;
@@ -1413,10 +1460,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         fill = l->count;
         if (emit_background(l, style, node, box_x, box_y, outer_width, 0)) return -1;
     }
-    for (i = 0; i < 4 && border; ++i) {
-        sides[i] = l->count;
-        if (emit_rect(l, SB_FILL, box_x, box_y, 0, 0, style->border_color, node)) return -1;
-    }
+    if (border && reserve_border(l, style, node, box_x, box_y, &border_first)) return -1;
     if (marker_label) {
         size_t n = strlen(marker_label);
         sb_metrics marker_metrics;
@@ -1528,20 +1572,16 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (style->clip_overflow) {
         if (add(l, content_height, padding_height, &l->commands[clip].h)) return -1;
     } else l->commands[clip].h = content_height;
-    if (fill != SIZE_MAX) l->commands[fill].h = end - box_y;
-    if (border) {
-        sb_command *c;
-        int right, lower;
-        if (add(l, box_x, outer_width - border, &right) || add(l, end - border, 0, &lower)) return -1;
-        c = &l->commands[sides[0]]; c->w = outer_width; c->h = border;
-        c = &l->commands[sides[1]]; c->x = right; c->w = border; c->h = end - box_y;
-        c = &l->commands[sides[2]]; c->y = lower; c->w = outer_width; c->h = border;
-        c = &l->commands[sides[3]]; c->w = border; c->h = end - box_y;
+    if (fill != SIZE_MAX) {
+        l->commands[fill].h = end - box_y;
+        clip_background(&l->commands[fill], style->background_clip, border,
+                        inner_x, inner_y, inner_width, content_height);
     }
+    if (finish_border(l, border_first, outer_width, end - box_y, border)) return -1;
     if (!sb_emit(l, SB_POP_CLIP) || add(l, end, mb, bottom)) return -1;
     if (geometry) *geometry = (block_geometry){.x = box_x, .y = box_y, .width = outer_width,
         .height = end - box_y, .fill = fill, .clip = clip,
-        .border_first = border ? sides[0] : SIZE_MAX};
+        .border_first = border_first};
     return 0;
 }
 /* Build selectable text from the DOM rather than visual lines. Soft wrapping
