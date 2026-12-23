@@ -138,9 +138,7 @@ static void structural_budget(const char *prefix) {
     assert(large_cost > small_cost && large_cost < small_cost * 3);
     boundary(small);
 }
-static void interrupted_restyle(void) {
-    const char *html = "<style>.active + div ~ p{display:none}</style>"
-                       "<div id=box><span>One</span></div><div></div><p>Two</p>";
+static void interrupted_restyle(const char *html) {
     sb_view *view = base();
     assert(!sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
     size_t box = 0;
@@ -212,8 +210,18 @@ int main(void) {
                       "div:nth-of-type(2n+1){color:red}</style><main>");
     structural_budget("<style>main > div ~ div + div ~ div + div, div + div{color:red}"
                       "</style><main>");
-    interrupted_restyle();
+    interrupted_restyle("<style>.active + div ~ p{display:none}</style>"
+                        "<div id=box><span>One</span></div><div></div><p>Two</p>");
+    interrupted_restyle("<style>:is(.active + div ~ p):not(:where(.hidden)){display:none}</style>"
+                        "<div id=box><span>One</span></div><div></div><p>Two</p>");
+    boundary("<style>:is(:link, :visited):not(.void){color:green}</style>"
+             "<a title='sample' href=''>Link</a>");
     attribute_budget();
+    boundary("<style>p:is([class*=ent], #missing):not(:where(div > p + p))"
+             "{color:green}</style><div><p class=entry>x</p><p>y</p></div>");
+    structural_budget("<style>main > :is(div ~ div, :where(main div + div))"
+                      ":not(:nth-of-type(3n)){color:red}</style><main>");
+    cancellation(":not(:is(.entry ~ p, p + p)):where(p, div){color:green}");
     cancellation("p[class^=en][class$=try][class*=tr]{color:green}");
     puts("CSS budget tests passed");
     return 0;

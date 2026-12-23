@@ -16,13 +16,13 @@ typedef struct decl {
     int16_t tracks[SB_GRID_COLUMNS];
     struct decl *next;
 } decl;
-enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32 };
+enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
 enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
     TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_FIRST_CHILD, TERM_LAST_CHILD,
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
-    TERM_ATTRIBUTE
+    TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_IS, TERM_WHERE, TERM_NOT
 };
 typedef enum { ATTR_PRESENT, ATTR_EQUAL, ATTR_WORD, ATTR_DASH, ATTR_PREFIX, ATTR_SUFFIX, ATTR_SUBSTRING } attr_op;
 typedef struct {
@@ -38,6 +38,7 @@ typedef struct {
     union {
         struct { const char *name; size_t length; };
         attr_selector *attribute;
+        struct { struct logical_branch *branches; unsigned char *bits; };
         sb_css_anb formula;
     };
 } term;
@@ -52,6 +53,10 @@ typedef struct {
     int part_count, term_count, specificity;
     bool uses_siblings;
 } selector;
+typedef struct logical_branch {
+    selector sel;
+    struct logical_branch *next;
+} logical_branch;
 typedef struct rule {
     selector selector;
     decl *decls;
@@ -1727,10 +1732,52 @@ static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t
     *cursor = i + 1;
     return 1;
 }
-/* A selector is a bounded sequence of compounds and combinators. */
-static int parse_selector(sb_arena *arena, const char *s, size_t len, selector *out) {
+static int logical_kind(unsigned char kind) {
+    return kind == TERM_IS || kind == TERM_WHERE || kind == TERM_NOT;
+}
+static int parse_selector(sb_arena *, char *, size_t, selector *, int, int *);
+
+/* Parse each branch independently. Only ordinary syntax failures can be
+ * forgiven. Resource limits and cancellation propagate through every list. */
+static int logical_selector(sb_arena *arena, char *s, size_t len, size_t *cursor,
+                            term *t, int depth, int *remaining, int *specificity) {
+    if (*cursor == len || s[*cursor] != '(') return 0;
+    if (depth == LOGICAL_DEPTH) return -1;
+    char *start = s + *cursor + 1;
+    logical_branch **tail = &t->branches;
+    int best = 0;
+    for (int count = 0; ; ++count) {
+        if (count == SELECTOR_LIST) return -1;
+        char *end = delimiter(start, ",)");
+        if (end >= s + len) return 0;
+        selector child;
+        int parsed = parse_selector(arena, start, (size_t)(end - start), &child,
+                                    depth + 1, remaining);
+        if (parsed < 0 || (!parsed && t->kind == TERM_NOT)) return parsed;
+        if (parsed) {
+            logical_branch *branch = sb_alloc(arena, sizeof *branch);
+            if (!branch) return -2;
+            branch->sel = child;
+            branch->next = NULL;
+            *tail = branch;
+            tail = &branch->next;
+            if (child.specificity > best) best = child.specificity;
+        }
+        if (*end == ')') {
+            *cursor = (size_t)(end - s) + 1;
+            if (t->kind != TERM_WHERE) *specificity += best;
+            return 1;
+        }
+        start = end + 1;
+    }
+}
+
+/* The term budget spans all branches, keeping each specificity component
+ * below the radix even when multiple logical selectors are chained. */
+static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
+                          int depth, int *remaining) {
     size_t i = 0;
-    int ids = 0, classes = 0, types = 0;
+    int ids = 0, classes = 0, types = 0, nested = 0;
     relation_kind relation = REL_DESCENDANT;
     memset(out, 0, sizeof(*out));
     while (i < len && ws(s[i]))
@@ -1742,6 +1789,12 @@ static int parse_selector(sb_arena *arena, const char *s, size_t len, selector *
         part->first = out->term_count;
         part->relation = relation;
         int have_type = 0;
+        /* A wildcard namespace needs no prefix binding. Require an explicit
+         * type or universal selector immediately after the vertical bar. */
+        if (i + 1 < len && s[i] == '*' && s[i + 1] == '|') {
+            i += 2;
+            if (i == len || (s[i] != '*' && !ident_start(s + i, len - i))) return 0;
+        }
         if (s[i] == '*') {
             ++i;
             have_type = 1;
@@ -1775,6 +1828,8 @@ static int parse_selector(sb_arena *arena, const char *s, size_t len, selector *
                 ++i;
             if (prefix == ':') {
                 static const struct { const char *name; unsigned char kind; } pseudos[] = {
+                    {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED},
+                    {"is", TERM_IS}, {"where", TERM_WHERE}, {"not", TERM_NOT},
                     {"root", TERM_ROOT}, {"first-child", TERM_FIRST_CHILD},
                     {"last-child", TERM_LAST_CHILD}, {"only-child", TERM_ONLY_CHILD},
                     {"empty", TERM_EMPTY}, {"first-of-type", TERM_FIRST_OF_TYPE},
@@ -1790,6 +1845,14 @@ static int parse_selector(sb_arena *arena, const char *s, size_t len, selector *
                     if (j == n) { kind = pseudos[p].kind; break; }
                 }
                 if (!kind) return 0;
+                if (logical_kind(kind)) {
+                    if (out->term_count == SELECTOR_TERMS) return -1;
+                    term *t = &out->terms[out->term_count++];
+                    t->kind = kind;
+                    int parsed = logical_selector(arena, s, len, &i, t, depth, remaining, &nested);
+                    if (parsed <= 0) return parsed;
+                    continue;
+                }
                 functional = kind == TERM_NTH_CHILD || kind == TERM_NTH_LAST_CHILD ||
                              kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE;
                 if (functional) {
@@ -1836,7 +1899,9 @@ static int parse_selector(sb_arena *arena, const char *s, size_t len, selector *
     }
     if (!out->part_count)
         return 0;
-    out->specificity = ids * 4225 + classes * 65 + types;
+    *remaining -= out->term_count ? out->term_count : 1;
+    if (*remaining < 0) return -1;
+    out->specificity = ids * 4225 + classes * 65 + types + nested;
     return 1;
 }
 /* CSS viewport width is compared without rounding, so 600 CSS px at 125%
@@ -2004,7 +2069,9 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
             char *end = delimiter(start, ",");
             if (selector_count == SELECTOR_LIST)
                 return sb_fail(doc->arena.view, "CSS selector limit exceeded");
-            int parsed = parse_selector(a, start, (size_t)(end - start), &selectors[selector_count]);
+            int remaining = SELECTOR_TERMS;
+            int parsed = parse_selector(a, start, (size_t)(end - start), &selectors[selector_count],
+                                        0, &remaining);
             if (parsed == -2) return -1;
             if (parsed < 0)
                 return sb_fail(doc->arena.view, "CSS selector complexity exceeded");
@@ -2233,6 +2300,19 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_ID: matched = term_equal(view, budget, node->id, t, false); break;
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
+        /* Treat all hyperlinks as unvisited, independent of host history. */
+        case TERM_VISITED: matched = 0; break;
+        case TERM_LINK: {
+            attr_selector href = {.name = "href", .length = 4, .op = ATTR_PRESENT};
+            term present = {.kind = TERM_ATTRIBUTE, .attribute = &href};
+            matched = (!strcmp(node->tag, "a") || !strcmp(node->tag, "area"))
+                ? attribute_matches(view, budget, node, &present) : 0;
+            break;
+        }
+        case TERM_IS: case TERM_WHERE: case TERM_NOT:
+            matched = !!(t->bits[index / 8] & (1u << (index % 8)));
+            if (t->kind == TERM_NOT) matched = !matched;
+            break;
         case TERM_ROOT: matched = index == 0; break;
         case TERM_FIRST_CHILD: matched = !!(flags & STRUCT_FIRST); break;
         case TERM_LAST_CHILD: matched = !!(flags & STRUCT_LAST); break;
@@ -2294,23 +2374,19 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
         states = next;
     }
 }
-/* Evaluate sibling selectors forward once per rule. Prefix bits represent
+/* Evaluate a sibling selector or logical branch once, merging into result. Prefix bits represent
  * complete matches ending at each node; ancestor and sibling unions make
  * arbitrary combinations of descendant, child, + and ~ linear in nodes. */
-static int sibling_rule(sb_document *doc, rule *r, sb_arena *scratch,
-                        uint32_t *prefix, uint32_t *ancestors,
-                        sb_view *view, sb_style_budget *budget, const unsigned char *structure,
-                        const sb_css_position *positions) {
-    size_t bytes = doc->count / 8 + (doc->count % 8 != 0);
-    r->sibling_matches = sb_alloc(scratch, bytes);
-    if (!r->sibling_matches) return -1;
-    memset(r->sibling_matches, 0, bytes);
+static int forward_selector(sb_document *doc, const selector *sel, unsigned char *result,
+                            uint32_t *prefix, uint32_t *ancestors,
+                            sb_view *view, sb_style_budget *budget, const unsigned char *structure,
+                            const sb_css_position *positions) {
     memset(prefix, 0, doc->count * sizeof *prefix);
     memset(ancestors, 0, doc->count * sizeof *ancestors);
-    const selector *sel = &r->selector;
     int root = compound_matches(view, budget, &doc->nodes[0], 0, structure, positions, sel, 0);
     if (root < 0) return -1;
     prefix[0] = ancestors[0] = (uint32_t)root;
+    if (root && sel->part_count == 1) result[0] |= 1;
     for (size_t parent = 0; parent < doc->count; ++parent) {
         if (budget && style_charge(view, budget)) return -1;
         uint32_t previous = 0, preceding = 0;
@@ -2340,11 +2416,61 @@ static int sibling_rule(sb_document *doc, rule *r, sb_arena *scratch,
             previous = bits;
             preceding |= bits;
             if (bits & (UINT32_C(1) << (sel->part_count - 1)))
-                r->sibling_matches[node / 8] |= (unsigned char)(1u << (node % 8));
+                result[node / 8] |= (unsigned char)(1u << (node % 8));
         }
     }
     return 0;
 }
+enum { NEED_STRUCTURE = 1, NEED_POSITIONS = 2, NEED_TYPES = 4, NEED_FORWARD = 8 };
+static int selector_needs(const selector *sel) {
+    int needs = sel->uses_siblings ? NEED_FORWARD : 0;
+    for (int j = 0; j < sel->term_count; ++j) {
+        const term *t = &sel->terms[j];
+        unsigned char kind = t->kind;
+        if (logical_kind(kind)) {
+            needs |= NEED_FORWARD;
+            for (logical_branch *b = t->branches; b; b = b->next)
+                needs |= selector_needs(&b->sel);
+        } else if (kind == TERM_FIRST_CHILD || kind == TERM_LAST_CHILD ||
+                   kind == TERM_ONLY_CHILD || kind == TERM_EMPTY)
+            needs |= NEED_STRUCTURE;
+        else if (kind == TERM_FIRST_OF_TYPE || kind == TERM_LAST_OF_TYPE ||
+                 kind == TERM_ONLY_OF_TYPE || kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE)
+            needs |= NEED_TYPES | NEED_POSITIONS;
+        else if (kind == TERM_NTH_CHILD || kind == TERM_NTH_LAST_CHILD)
+            needs |= NEED_POSITIONS;
+    }
+    return needs;
+}
+
+static unsigned char *match_bits(sb_arena *arena, size_t count) {
+    size_t bytes = count / 8 + (count % 8 != 0);
+    unsigned char *bits = sb_alloc(arena, bytes);
+    if (bits) memset(bits, 0, bytes);
+    return bits;
+}
+
+/* Resolve inner lists before outer ones. Each list owns one union bitmap
+ * for this style pass. All branches reuse the same two traversal arrays. */
+static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
+                         uint32_t *prefix, uint32_t *ancestors,
+                         sb_view *view, sb_style_budget *budget, const unsigned char *structure,
+                         const sb_css_position *positions) {
+    for (int i = 0; i < sel->term_count; ++i) {
+        term *t = &sel->terms[i];
+        if (!logical_kind(t->kind)) continue;
+        t->bits = match_bits(scratch, doc->count);
+        if (!t->bits) return -1;
+        for (logical_branch *b = t->branches; b; b = b->next) {
+            if (prepare_lists(doc, &b->sel, scratch, prefix, ancestors,
+                              view, budget, structure, positions)) return -1;
+            if (forward_selector(doc, &b->sel, t->bits, prefix, ancestors,
+                                 view, budget, structure, positions)) return -1;
+        }
+    }
+    return 0;
+}
+
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
                  const sb_style *parent,
@@ -2664,20 +2790,9 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         else continue;
         if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
     }
-    bool needs_structure = false, needs_positions = false, needs_types = false;
-    for (r = rules; r; r = r->next)
-        for (int j = 0; j < r->selector.term_count; ++j) {
-            unsigned char kind = r->selector.terms[j].kind;
-            if (kind == TERM_FIRST_CHILD || kind == TERM_LAST_CHILD || kind == TERM_ONLY_CHILD ||
-                kind == TERM_EMPTY)
-                needs_structure = true;
-            if (kind == TERM_FIRST_OF_TYPE || kind == TERM_LAST_OF_TYPE ||
-                kind == TERM_ONLY_OF_TYPE || kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE)
-                needs_types = true;
-            if (needs_types || kind == TERM_NTH_CHILD || kind == TERM_NTH_LAST_CHILD)
-                needs_positions = true;
-        }
-    if (needs_structure && doc->count) {
+    int needs = 0;
+    for (r = rules; r; r = r->next) needs |= selector_needs(&r->selector);
+    if ((needs & NEED_STRUCTURE) && doc->count) {
         structure = sb_alloc(&scratch, doc->count);
         if (!structure) goto done;
         memset(structure, 0, doc->count);
@@ -2700,21 +2815,24 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             if (last) structure[last] |= STRUCT_LAST;
         }
     }
-    if (needs_positions && doc->count) {
-        positions = sb_css_positions(&scratch, doc, needs_types, budget, style_charge);
+    if ((needs & NEED_POSITIONS) && doc->count) {
+        positions = sb_css_positions(&scratch, doc, !!(needs & NEED_TYPES), budget, style_charge);
         if (!positions) goto done;
     }
-    bool needs_siblings = false;
-    for (r = rules; r; r = r->next)
-        if (r->selector.uses_siblings) needs_siblings = true;
-    if (needs_siblings && doc->count) {
+    if ((needs & NEED_FORWARD) && doc->count) {
         if (doc->count > SIZE_MAX / sizeof(uint32_t)) goto done;
         uint32_t *prefix = sb_alloc(&scratch, doc->count * sizeof *prefix);
         uint32_t *ancestors = sb_alloc(&scratch, doc->count * sizeof *ancestors);
         if (!prefix || !ancestors) goto done;
         for (r = rules; r; r = r->next) {
-            if (r->selector.uses_siblings && sibling_rule(doc, r, &scratch, prefix, ancestors,
-                                                          view, budget, structure, positions)) goto done;
+            if (prepare_lists(doc, &r->selector, &scratch, prefix, ancestors,
+                              view, budget, structure, positions)) goto done;
+            if (r->selector.uses_siblings) {
+                r->sibling_matches = match_bits(&scratch, doc->count);
+                if (!r->sibling_matches ||
+                    forward_selector(doc, &r->selector, r->sibling_matches, prefix, ancestors,
+                                     view, budget, structure, positions)) goto done;
+            }
         }
     }
     for (i = 0; i < doc->count; i++) {

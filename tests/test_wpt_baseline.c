@@ -23,6 +23,7 @@ static void order_stripes(const pair *p, const uint32_t *reference, int height);
 static void order_columns(const pair *p, const uint32_t *reference, int height);
 static void order_text(const pair *p, const uint32_t *reference, int height);
 static void selector_text(const pair *p, const uint32_t *reference, int height);
+static void lime_text(const pair *p, const uint32_t *reference, int height);
 static void hue_bands(const pair *p, const uint32_t *reference, int height);
 static void hue_angle_bands(const pair *p, const uint32_t *reference, int height);
 static void solid_rectangle(const pair *p, const uint32_t *reference, int height);
@@ -58,6 +59,24 @@ struct pair {
     {"css/css-flexbox/" name ".html", "css/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/selectors/old-tests/css3-modsel-54.xml", "css/selectors/old-tests/reference/three-paragraph-lime-characters.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-55.xml", "css/selectors/old-tests/reference/three-paragraph-lime-characters.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-56.xml", "css/selectors/old-tests/reference/three-paragraph-lime-characters.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-59.xml", "css/selectors/old-tests/reference/three-paragraph-lime-characters.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-60.xml", "css/selectors/old-tests/reference/three-paragraph-lime-characters.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-83.xml", "css/selectors/old-tests/css3-modsel-83-ref.xml",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-184d.xml", "css/selectors/old-tests/css3-modsel-184-ref.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-184e.xml", "css/selectors/old-tests/css3-modsel-184-ref.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-184f.xml", "css/selectors/old-tests/css3-modsel-184-ref.xht",
+     PASS, NULL, lime_text, 0, 0, 0, 0},
     {"css/CSS2/selectors/attribute-selector-002.xht", "css/CSS2/reference/filler-text-below-green.xht",
      PASS, NULL, selector_text, 0, 0, 0, 0},
     {"css/CSS2/selectors/attribute-value-selector-001.xht", "css/CSS2/selectors/attribute-value-selector-001-ref.xht",
@@ -601,6 +620,16 @@ static void selector_text(const pair *p, const uint32_t *reference, int height) 
             black_below += reference[i] == 0x000000;
         assert(black_below > 5);
     }
+}
+
+static void lime_text(const pair *p, const uint32_t *reference, int height) {
+    int ink = 0;
+    (void)p;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        assert(reference[i] != 0xff0000);
+        ink += reference[i] == 0x00ff00;
+    }
+    assert(ink > 50);
 }
 
 /* These references also use HSL. Require several green shades, including

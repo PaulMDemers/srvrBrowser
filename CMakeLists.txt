@@ -168,6 +168,8 @@ if(BUILD_TESTING)
                           url site https_url https_site post accessibility)
         browser_test(${name} srvr_browser_core)
     endforeach()
+    browser_test(logical srvr_browser_core)
+    browser_test(wpt_logical srvr_browser_core ${CMAKE_CURRENT_SOURCE_DIR}/third_party/wpt/css/selectors)
     browser_test(hue srvr_browser_core)
     browser_test(named_color srvr_browser_core
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/wpt/css/css-color/parsing/color-computed-named-color.html)
