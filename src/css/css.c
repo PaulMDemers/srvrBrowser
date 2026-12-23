@@ -103,6 +103,7 @@ enum {
     PADDING_LEFT,
     FONT_SIZE,
     LINE_HEIGHT,
+    VISIBILITY,
     WHITESPACE,
     OVERFLOW_WRAP,
     TEXT_ALIGN,
@@ -836,6 +837,13 @@ static int value(int prop, const char *s, int *out) {
             return 0;
         return 1;
     }
+    if (prop == VISIBILITY) {
+        if (eq_ascii(s, "visible") || eq_ascii(s, "initial")) *out = 0;
+        else if (eq_ascii(s, "hidden")) *out = 1;
+        else if (eq_ascii(s, "inherit") || eq_ascii(s, "unset")) *out = -1;
+        else return 0;
+        return 1;
+    }
     if (prop == WHITESPACE) {
         if (eq_ascii(s, "pre"))
             *out = SPACE_PRE;
@@ -1063,6 +1071,7 @@ static int property(const char *s) {
                  {"padding-left", PADDING_LEFT},
                  {"font-size", FONT_SIZE},
                  {"line-height", LINE_HEIGHT},
+                 {"visibility", VISIBILITY},
                  {"white-space", WHITESPACE},
                  {"overflow-wrap", OVERFLOW_WRAP},
                  {"word-wrap", OVERFLOW_WRAP},
@@ -2735,6 +2744,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case LINE_HEIGHT:
             *line_raw = d->value;
             break;
+        case VISIBILITY:
+            s->invisible = d->value < 0 ? (parent && parent->invisible) : d->value != 0;
+            break;
         case WHITESPACE: {
             int space = d->value == SPACE_INHERIT ? parent_space : d->value;
             s->pre = space == SPACE_PRE;
@@ -3070,6 +3082,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         s->justify_self = SB_ITEM_AUTO;
         s->text_align_last = SB_ALIGN_AUTO;
         if (i) {
+            s->invisible = parent->invisible;
             s->color = doc->nodes[n->parent].style.color;
             s->font_size = doc->nodes[n->parent].style.font_size;
             s->pre = doc->nodes[n->parent].style.pre;

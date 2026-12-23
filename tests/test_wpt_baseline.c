@@ -23,6 +23,7 @@ static void order_stripes(const pair *p, const uint32_t *reference, int height);
 static void order_columns(const pair *p, const uint32_t *reference, int height);
 static void order_text(const pair *p, const uint32_t *reference, int height);
 static void selector_text(const pair *p, const uint32_t *reference, int height);
+static void visibility_descendant(const pair *p, const uint32_t *reference, int height);
 static void lime_text(const pair *p, const uint32_t *reference, int height);
 static void hue_bands(const pair *p, const uint32_t *reference, int height);
 static void hue_angle_bands(const pair *p, const uint32_t *reference, int height);
@@ -68,6 +69,9 @@ struct pair {
      "css/selectors/nth-last-child-of-" name "-ref.html", \
      PASS, NULL, nth_lime_bands, 0, 0, bands, 0}
 static const pair cases[] = {
+    {"css/CSS2/visufx/visibility-descendants-002.html",
+     "css/CSS2/visufx/visibility-descendants-002-ref.html",
+     PASS, NULL, visibility_descendant, 0, 0, 0, 0},
     NTH_GREEN("nth-child-of-attribute"),
     NTH_GREEN("nth-child-of-classname-002"),
     NTH_GREEN("nth-child-of-has"),
@@ -695,6 +699,36 @@ static void selector_text(const pair *p, const uint32_t *reference, int height) 
             black_below += reference[i] == 0x000000;
         assert(black_below > 5);
     }
+}
+
+/* The hidden line occupies space inside a blue border. Its visible child
+ * must leave green ink below that line; glyph coverage varies by atlas. */
+static void visibility_descendant(const pair *p, const uint32_t *reference, int height) {
+    int blue = 0, green = 0, black = 0;
+    int left = WIDTH, right = -1, top = height, bottom = -1;
+    int green_left = WIDTH, green_right = -1, green_top = height, green_bottom = -1;
+    (void)p;
+    for (int y = 0; y < height; ++y) for (int x = 0; x < WIDTH; ++x) {
+        uint32_t pixel = reference[y * WIDTH + x];
+        assert(pixel != 0xff0000);
+        if (pixel == 0x0000ff) {
+            ++blue;
+            if (x < left) left = x;
+            if (x > right) right = x;
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+        } else if (pixel == 0x008000) {
+            ++green;
+            if (x < green_left) green_left = x;
+            if (x > green_right) green_right = x;
+            if (y < green_top) green_top = y;
+            if (y > green_bottom) green_bottom = y;
+        } else if (pixel == 0x000000) ++black;
+    }
+    assert(blue > 1000 && green > 5 && black > 5);
+    assert(right - left > 700 && bottom > top);
+    assert(green_left > left && green_right < right &&
+           green_top >= top + 10 && green_bottom < bottom);
 }
 
 static void lime_text(const pair *p, const uint32_t *reference, int height) {

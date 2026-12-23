@@ -259,7 +259,7 @@ static int selection_hidden(const sb_view *v, const sb_document *doc) {
         length = strlen(c->text);
         if (c->text_offset <= begin && length <= begin - c->text_offset) continue;
         node = c->node;
-        if (node >= doc->count) return 1;
+        if (node >= doc->count || doc->nodes[node].style.invisible) return 1;
         for (;;) {
             if (doc->nodes[node].style.display == SB_NONE) return 1;
             if (!node) break;

@@ -2628,7 +2628,10 @@ typedef struct {
     char *bytes;
     size_t length, capacity;
     size_t *heads;
-    bool space, block_break, inline_item;
+    /* Collapsing retains the first space's visibility even if a later
+     * whitespace node has a different style. */
+    enum { NO_SPACE, VISIBLE_SPACE, HIDDEN_SPACE } space;
+    bool block_break, inline_item;
 } text_builder;
 static int text_reserve(text_builder *b, size_t extra) {
     size_t needed, capacity;
@@ -2656,20 +2659,28 @@ static int text_append(text_builder *b, const char *s, size_t n) {
 static int text_begin(text_builder *b) {
     if (b->block_break) {
         if (b->length && b->bytes[b->length - 1] != '\n' && text_append(b, "\n", 1)) return -1;
-        b->space = false;
-        b->inline_item = false;
     }
     b->block_break = false;
     return 0;
 }
-static int logical_text(text_builder *b, const char *s, bool pre, bool pre_line) {
-    if (pre) {
+static int logical_item(text_builder *b, bool invisible) {
+    /* A hidden word can separate two visible spaces without consuming
+     * a deferred block break at the end of selectable text. */
+    bool space = b->space == VISIBLE_SPACE && b->inline_item;
+    if ((!invisible || space) && text_begin(b)) return -1;
+    if (space && text_append(b, " ", 1)) return -1;
+    b->space = NO_SPACE;
+    b->inline_item = true;
+    return 0;
+}
+static int logical_text(text_builder *b, const char *s, const sb_style *style) {
+    if (style->pre) {
         if (!*s) return 0;
-        if (text_begin(b)) return -1;
-        if (b->space && b->inline_item) {
-            if (text_append(b, " ", 1)) return -1;
+        if (logical_item(b, style->invisible)) return -1;
+        if (style->invisible) {
+            b->inline_item = s[strlen(s) - 1] != '\n';
+            return 0;
         }
-        b->space = false;
         while (*s) {
             const char *start = s;
             if (*s == '\t') {
@@ -2684,25 +2695,26 @@ static int logical_text(text_builder *b, const char *s, bool pre, bool pre_line)
         return 0;
     }
     while (*s) {
-        if (pre_line && *s == '\n') {
-            if (text_begin(b) || text_append(b, "\n", 1)) return -1;
-            b->space = false; b->inline_item = false;
+        if (style->pre_line && *s == '\n') {
+            if (!style->invisible && (text_begin(b) || text_append(b, "\n", 1))) return -1;
+            b->space = NO_SPACE; b->inline_item = false;
             ++s;
         } else if (whitespace((unsigned char)*s)) {
-            b->space = true;
-            do { ++s; } while (whitespace((unsigned char)*s) && !(pre_line && *s == '\n'));
+            if (!b->space) b->space = style->invisible ? HIDDEN_SPACE : VISIBLE_SPACE;
+            do { ++s; } while (whitespace((unsigned char)*s) && !(style->pre_line && *s == '\n'));
         } else {
             const char *start = s;
-            if (text_begin(b)) return -1;
-            if (b->space && b->inline_item)
-                if (text_append(b, " ", 1)) return -1;
-            b->space = false;
+            if (logical_item(b, style->invisible)) return -1;
             while (*s && !whitespace((unsigned char)*s)) ++s;
-            if (text_append(b, start, (size_t)(s - start))) return -1;
-            b->inline_item = true;
+            if (!style->invisible && text_append(b, start, (size_t)(s - start))) return -1;
         }
     }
     return 0;
+}
+static void logical_block(text_builder *b, const sb_style *style) {
+    if (!style->invisible) b->block_break = true;
+    b->space = NO_SPACE;
+    b->inline_item = false;
 }
 static int logical_children(text_builder *b, size_t node) {
     size_t i;
@@ -2715,25 +2727,22 @@ static int logical_children(text_builder *b, size_t node) {
                 b->layout->text_order[b->layout->text_count++] = run - 1;
         }
         if (!n->tag) {
-            if (logical_text(b, n->text, n->style.pre, n->style.pre_line)) return -1;
+            if (logical_text(b, n->text, &n->style)) return -1;
             continue;
         }
         if (!strcmp(n->tag, "br")) {
-            if (text_begin(b) || text_append(b, "\n", 1)) return -1;
-            b->space = false; b->inline_item = false;
+            if (!n->style.invisible && (text_begin(b) || text_append(b, "\n", 1))) return -1;
+            b->space = NO_SPACE; b->inline_item = false;
             continue;
         }
         block = n->style.display == SB_BLOCK;
-        if (block) { b->block_break = true; b->space = false; }
+        if (block) logical_block(b, &n->style);
         if (sb_control_node(n) || !strcmp(n->tag, "img")) {
             if (sb_control_node(n) || (n->pixels && n->image_width > 0 && n->image_height > 0)) {
-                if (text_begin(b)) return -1;
-                if (b->space && b->inline_item && text_append(b, " ", 1)) return -1;
-                b->space = false;
-                b->inline_item = true;
-            } else if (n->alt && logical_text(b, n->alt, n->style.pre, n->style.pre_line)) return -1;
+                if (logical_item(b, n->style.invisible)) return -1;
+            } else if (n->alt && logical_text(b, n->alt, &n->style)) return -1;
         } else if (logical_children(b, i)) return -1;
-        if (block) { b->block_break = true; b->space = false; }
+        if (block) logical_block(b, &n->style);
     }
     return 0;
 }
@@ -2796,5 +2805,13 @@ int sb_build_layout(sb_layout *layout, const sb_document *doc) {
     if (doc->nodes[0].style.display != SB_NONE &&
         block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, NULL, NULL)) return -1;
     layout->height = bottom > 0 ? bottom : 0;
+    /* Hidden boxes still participate in baseline alignment, line breaks and
+     * positioning. Keep clip pairs and layer indices intact for descendants
+     * that restore visibility. Inert markers retain fragment destinations. */
+    for (size_t i = 0; i < layout->count; ++i) {
+        sb_command *c = &layout->commands[i];
+        if (c->op != SB_PUSH_CLIP && c->op != SB_POP_CLIP && doc->nodes[c->node].style.invisible)
+            *c = (sb_command){.op = SB_MARKER, .node = c->node, .x = c->x, .y = c->y};
+    }
     return index_text(layout, doc);
 }

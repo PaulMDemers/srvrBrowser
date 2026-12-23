@@ -44,8 +44,8 @@ int sb_index_interactions(sb_layout *layout, const sb_document *doc) {
             !control && c->op != SB_MARKER) continue;
         for (n = c->node; n && steps++ < 129; n = doc->nodes[n].parent) {
             if (n >= doc->count) return sb_fail(layout->arena.view, "invalid layout ancestry");
-            if (!link && !control && anchor(&doc->nodes[n])) link = n;
-            if (sb_clip_visible(area) && layout->interactive_y[n] < 0 &&
+            if (!doc->nodes[n].style.invisible && !link && !control && anchor(&doc->nodes[n])) link = n;
+            if (!doc->nodes[n].style.invisible && sb_clip_visible(area) && layout->interactive_y[n] < 0 &&
                 (doc->nodes[n].labeled_control || (control && n == c->node)))
                 layout->interactive_y[n] = (int)area.top;
             if (layout->target_y[n] < 0) layout->target_y[n] = c->y < 0 ? 0 : c->y;

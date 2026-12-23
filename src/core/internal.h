@@ -41,6 +41,7 @@ enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
     sb_float float_side, clear_side;
+    bool invisible; /* Inherited visibility:hidden preserves the box. */
     bool flex_row, grid, flow_root, fit_content_width;
     bool flex_column, flex_reverse, flex_wrap, wrap_reverse;
     sb_justify justify_content, align_content;
