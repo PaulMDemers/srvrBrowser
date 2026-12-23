@@ -54,8 +54,14 @@ typedef struct {
     int order;
 } ordered_item;
 typedef struct positioned positioned;
+typedef struct {
+    size_t node;
+    int width, forced_width, gutter;
+    const char *marker;
+} pending_height;
 struct positioned {
-    size_t first, after;
+    sb_layer *layer;
+    pending_height *pending;
     block_geometry box;
     const sb_style *style;
     int static_x, static_y;
@@ -86,7 +92,7 @@ typedef struct {
     positioned *absolute;
     float_context *floats;
     ordered_item *items;
-    size_t item_count, absolute_cursor;
+    size_t item_count, absolute_cursor, layer_sequence;
 } flow;
 
 static int error(sb_layout *l, const char *message) {
@@ -1097,6 +1103,7 @@ static int record_layer(flow *f, const sb_style *style, size_t first) {
     sb_layer *layer = sb_alloc(&f->layout->arena, sizeof *layer);
     if (!layer) return -1;
     layer->first = first; layer->after = f->layout->count; layer->parent_clip = f->clip;
+    layer->sequence = ++f->layer_sequence;
     layer->z = style->z_index; layer->next = f->layout->layers; f->layout->layers = layer;
     return 0;
 }
@@ -1120,8 +1127,7 @@ static int finish_relative(flow *f, const sb_style *style, size_t first) {
     if (translate_commands(f->layout, first, f->layout->count, dx, dy)) return -1;
     return record_layer(f, style, first);
 }
-/* Numeric z-index also creates a layer on static flex and grid items.
- * Each sibling's command range already follows the order-modified sequence. */
+/* Numeric z-index also creates a layer on static flex and grid items. */
 static int finish_item(flow *f, const sb_style *s, size_t first) {
     if (s->position == SB_RELATIVE) return finish_relative(f, s, first);
     return s->z_index_set ? record_layer(f, s, first) : 0;
@@ -1187,17 +1193,47 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     int forced = -1;
     if ((s->fit_content_width || (absolute && !s->width && (s->inset_mask & 10u) != 10u)) &&
         fit_auto_width(f, node, width, percentage_basis, &forced)) return -1;
-    if (block(f->layout, f->doc, node, x, width, initial_y, &bottom,
-              marker_label, gutter, percentage_basis, forced, -1, &box, isolate ? NULL : f->floats)) return -1;
-    if (!absolute) f->y = bottom;
-    if (absolute) {
-        positioned *p;
-        if (record_layer(f, s, first)) return -1;
-        p = sb_alloc(&f->layout->arena, sizeof *p);
-        if (!p) return -1;
-        p->first = first; p->after = f->layout->count; p->box = box;
-        p->style = s; p->static_x = static_x; p->static_y = f->y; p->next = f->absolute; f->absolute = p;
-    } else if (s->position == SB_RELATIVE && finish_relative(f, s, first)) return -1;
+    bool stretch = absolute && !s->height && (s->inset_mask & 5u) == 5u &&
+                   strcmp(f->doc->nodes[node].tag, "img");
+    if (!stretch && block(f->layout, f->doc, node, x, width, initial_y, &bottom,
+                          marker_label, gutter, percentage_basis, forced, -1, &box,
+                          isolate ? NULL : f->floats)) return -1;
+    if (!absolute) {
+        f->y = bottom;
+        return s->position == SB_RELATIVE ? finish_relative(f, s, first) : 0;
+    }
+
+    if (record_layer(f, s, first)) return -1;
+    positioned *p = sb_alloc(&f->layout->arena, sizeof *p);
+    if (!p) return -1;
+    p->layer = f->layout->layers;
+    p->style = s; p->static_x = static_x; p->static_y = f->y;
+    p->next = f->absolute; f->absolute = p;
+    if (!stretch) p->box = box;
+    else {
+        /* Reserve paint order now. Layout the subtree just once, after
+         * later in-flow siblings have contributed to the parent's height. */
+        pending_height *h = sb_alloc(&f->layout->arena, sizeof *h);
+        if (!h) return -1;
+        *h = (pending_height){node, width, forced, gutter, NULL};
+        if (marker_label && !(h->marker = sb_copy(&f->layout->arena, marker_label,
+                                                 strlen(marker_label)))) return -1;
+        p->pending = h;
+        f->layout->reordered = true;
+    }
+    return 0;
+}
+
+static int stretch_positioned(flow *f, positioned *p, int64_t available) {
+    const pending_height *h = p->pending;
+    int padding[4], horizontal, vertical, height, bottom;
+    if (box_edges(f->layout, p->style, f->padding_width, padding, &horizontal, &vertical) ||
+        nonnegative_size(f->layout, available - vertical, &height)) return -1;
+    p->layer->first = f->layout->count;
+    if (block(f->layout, f->doc, h->node, f->padding_x, h->width, f->padding_y,
+              &bottom, h->marker, h->gutter, f->padding_width, h->forced_width,
+              height, &p->box, NULL)) return -1;
+    p->layer->after = f->layout->count;
     return 0;
 }
 
@@ -1514,6 +1550,14 @@ static int flex_proportion(int amount, uint64_t prefix, uint64_t total) {
  * C division already rounds a negative half toward zero. */
 static int64_t centered_offset(int64_t spare) {
     return spare / 2 + (spare > 0 && spare % 2);
+}
+/* Re-solve automatic margins after min/max constraints. A lone auto
+ * start margin can absorb a deficit on either axis. With two auto
+ * margins, inline overflow in LTR instead goes to the right margin. */
+static int64_t inset_margin(int start, int end, int64_t spare, bool vertical) {
+    if (start != SB_MARGIN_AUTO) return 0;
+    if (end != SB_MARGIN_AUTO) return spare;
+    return vertical || spare > 0 ? centered_offset(spare) : 0;
 }
 /* Cumulative offsets distribute rounding error without changing the total. */
 static int justify_offset(sb_justify value, int spare, size_t count, size_t index) {
@@ -2636,6 +2680,12 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             int top = 0, right = 0, bottom_offset = 0, left = 0;
             if (box_margins(l, ps, f.padding_width, margins)) return -1;
             int ml = margins[3], mr = margins[1], mt = margins[0], mb = margins[2];
+            if (((ps->inset_mask & 1u) && scaled_inset(l, ps->inset[0], &top)) ||
+                ((ps->inset_mask & 2u) && scaled_inset(l, ps->inset[1], &right)) ||
+                ((ps->inset_mask & 4u) && scaled_inset(l, ps->inset[2], &bottom_offset)) ||
+                ((ps->inset_mask & 8u) && scaled_inset(l, ps->inset[3], &left))) return -1;
+            int64_t available = (int64_t)containing_height - top - bottom_offset - mt - mb;
+            if (p->pending && stretch_positioned(&f, p, available)) return -1;
             int64_t dest_x = (int64_t)p->static_x + ml, dest_y = p->static_y;
             if (item_layout) {
                 /* Auto grid lines on a positioned grid use its padding edges.
@@ -2658,25 +2708,23 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
                     dest_y += static_align(align, sy, style->wrap_reverse);
                 }
             }
-            if (((ps->inset_mask & 1u) && scaled_inset(l, ps->inset[0], &top)) ||
-                ((ps->inset_mask & 2u) && scaled_inset(l, ps->inset[1], &right)) ||
-                ((ps->inset_mask & 4u) && !(ps->inset_mask & 1u) &&
-                 scaled_inset(l, ps->inset[2], &bottom_offset)) ||
-                ((ps->inset_mask & 8u) && scaled_inset(l, ps->inset[3], &left))) return -1;
-            if ((ps->inset_mask & 10u) == 10u && ps->margin[3] == SB_MARGIN_AUTO) {
-                int64_t free_space = (int64_t)f.padding_width - left - right - p->box.width - ml - mr;
-                if (free_space > 0) {
-                    int64_t added = ps->margin[1] == SB_MARGIN_AUTO ? free_space / 2 : free_space;
-                    if (added > INT_MAX - ml) return error(l, "position margin overflow");
-                    ml += (int)added;
+            if (ps->inset_mask & 8u) {
+                dest_x = (int64_t)f.padding_x + left + ml;
+                if (ps->inset_mask & 2u) {
+                    int64_t spare = (int64_t)f.padding_width - left - right - p->box.width - ml - mr;
+                    dest_x += inset_margin(ps->margin[3], ps->margin[1], spare, false);
                 }
-            }
-            if (ps->inset_mask & 8u) dest_x = (int64_t)f.padding_x + left + ml;
-            else if (ps->inset_mask & 2u) dest_x = (int64_t)f.padding_x + f.padding_width - right - mr - p->box.width;
-            if (ps->inset_mask & 1u) dest_y = (int64_t)f.padding_y + top + mt;
-            else if (ps->inset_mask & 4u) dest_y = (int64_t)f.padding_y + containing_height - bottom_offset - mb - p->box.height;
+            } else if (ps->inset_mask & 2u)
+                dest_x = (int64_t)f.padding_x + f.padding_width - right - mr - p->box.width;
+            if (ps->inset_mask & 1u) {
+                dest_y = (int64_t)f.padding_y + top + mt;
+                if (ps->inset_mask & 4u)
+                    dest_y += inset_margin(ps->margin[0], ps->margin[2], available - p->box.height, true);
+            } else if (ps->inset_mask & 4u)
+                dest_y = (int64_t)f.padding_y + containing_height - bottom_offset - mb - p->box.height;
             else dest_y += mt;
-            if (translate_commands(l, p->first, p->after, dest_x - p->box.x, dest_y - p->box.y)) return -1;
+            if (translate_commands(l, p->layer->first, p->layer->after,
+                                   dest_x - p->box.x, dest_y - p->box.y)) return -1;
         }
     }
     if (add(l, inner_y, content_height, &end) || add(l, end, padding[2], &end) || add(l, end, border, &end)) return -1;

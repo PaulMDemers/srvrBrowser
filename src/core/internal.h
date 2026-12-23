@@ -212,7 +212,7 @@ typedef struct {
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */
 } sb_command;
 typedef struct sb_layer {
-    size_t first, after, parent_clip;
+    size_t first, after, parent_clip, sequence;
     int z;
     struct sb_layer *next;
 } sb_layer;

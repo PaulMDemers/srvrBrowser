@@ -3,7 +3,8 @@
 
 /* A positioned block moves as one balanced slice, including all its descendants.
  * Resolve inner scopes first so their visual order travels with the parent.
- * first is also a stable tie breaker when two siblings have the same z-index. */
+ * Command order validates ranges. Layer sequence breaks z-index ties even
+ * when sizing a positioned child had to wait for its container's height. */
 static int by_scope(const void *a, const void *b) {
     const sb_layer *x = *(sb_layer *const *)a, *y = *(sb_layer *const *)b;
     if (x->parent_clip != y->parent_clip) return x->parent_clip > y->parent_clip ? -1 : 1;
@@ -13,6 +14,7 @@ static int by_scope(const void *a, const void *b) {
 static int by_depth(const void *a, const void *b) {
     const sb_layer *x = *(sb_layer *const *)a, *y = *(sb_layer *const *)b;
     if (x->z != y->z) return x->z < y->z ? -1 : 1;
+    if (x->sequence != y->sequence) return x->sequence < y->sequence ? -1 : 1;
     return (x->first > y->first) - (x->first < y->first);
 }
 

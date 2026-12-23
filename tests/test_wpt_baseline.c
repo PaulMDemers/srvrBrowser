@@ -70,6 +70,9 @@ struct pair {
      "css/selectors/nth-last-child-of-" name "-ref.html", \
      PASS, NULL, nth_lime_bands, 0, 0, bands, 0}
 static const pair cases[] = {
+    {"css/CSS2/positioning/absolute-non-replaced-width-027.xht",
+     "css/CSS2/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     {"css/css-flexbox/flexbox_order-abspos-space-around.html",
      "css/css-flexbox/flexbox_order-abspos-space-around-ref.html",
      PASS, NULL, abspos_flex_distribution, 0, 0, 0, 0},
