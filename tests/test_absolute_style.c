@@ -48,7 +48,7 @@ static void lengths(sb_view *view) {
     s = by_id(view, "grid");
     assert(s->grid_count == 5 && s->grid_row_count == 4 && s->grid_columns[4] == -96);
     for (int i = 0; i < 4; ++i) {
-        assert(s->grid_columns[i] == (i % 2 ? 1 : -16));
+        assert(s->grid_columns[i] == (i % 2 ? SB_FLEX_ONE : -16));
         assert(s->grid_rows[i] == (i % 2 ? -12 : -8));
     }
 }
@@ -62,7 +62,7 @@ static void boundaries(sb_view *view) {
         "padding:1pc;padding:1in 4Qjunk !important;margin:1pc;margin:-+1pt;"
         "flex-basis:0Q;flex-basis:++1in;gap:1pc;gap:2mm 3 Q;"
         "grid-template-columns:1pc 1fr;grid-template-columns:1ptX;"
-        "grid-template-rows:1in;grid-template-rows:1fr;grid-template-rows:.01inX;"
+        "grid-template-rows:1in;grid-template-rows:1frX;grid-template-rows:.01inX;"
         "border:1pt solid red;border:2ptx solid blue}"
         "</style><div id=box></div>";
     assert(!sb_view_load_html(view, html, strlen(html)));
@@ -71,7 +71,7 @@ static void boundaries(sb_view *view) {
     assert(s->font_size == 14 && s->line_height == 12346);
     for (int i = 0; i < 4; ++i) assert(s->padding[i] == 16 && s->margin[i] == 16);
     assert(s->flex_basis == INT_MIN && s->gap == 16 && s->row_gap == 16);
-    assert(s->grid_count == 2 && s->grid_columns[0] == -16 && s->grid_columns[1] == 1);
+    assert(s->grid_count == 2 && s->grid_columns[0] == -16 && s->grid_columns[1] == SB_FLEX_ONE);
     assert(s->grid_row_count == 1 && s->grid_rows[0] == -96);
     assert(s->border == 1 && s->border_color == 0xff0000);
 }

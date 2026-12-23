@@ -381,7 +381,7 @@ static int border_style_value(const char *s, int *out) {
 }
 /* Nonnegative fixed-point factors: four fractional digits, followed by
  * optional zeroes, with the existing maximum of 32767. */
-static int flex_factor(const char *s, int *out) {
+static int flex_factor_end(const char *s, const char **end, int *out) {
     bool negative = *s == '-';
     if (*s == '+' || *s == '-') ++s;
     int whole = 0, fraction = 0, places = 0, digits = 0;
@@ -401,12 +401,17 @@ static int flex_factor(const char *s, int *out) {
             digits = 1;
         }
     }
-    if (!digits || *s || (whole == 32767 && fraction)) return 0;
+    if (!digits || (whole == 32767 && fraction)) return 0;
     while (places < 4) { fraction *= 10; ++places; }
     int value = whole * SB_FLEX_ONE + fraction;
     if (negative && value) return 0;
     *out = value;
+    *end = s;
     return 1;
+}
+static int flex_factor(const char *s, int *out) {
+    const char *end;
+    return flex_factor_end(s, &end, out) && !*end;
 }
 static int flex_basis_value(const char *s, int *out) {
     if (eq_ascii(s, "auto")) { *out = 0; return 1; }
@@ -1610,9 +1615,9 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return -1;
     return 0;
 }
-/* Positive fr weights and negative fixed pixel lengths share a track. */
-static int grid_track(const char **cursor, int row, int32_t *out) {
-    const char *p = *cursor, *end;
+/* Fractional fr weights, negative fixed pixel lengths and tagged percentages. */
+static int grid_track(const char **cursor, int32_t *out) {
+    const char *start = *cursor, *p = start, *end;
     bool negative = *p == '-';
     if (*p == '+' || *p == '-') ++p;
     int percentage;
@@ -1623,28 +1628,25 @@ static int grid_track(const char **cursor, int row, int32_t *out) {
         *out = SB_GRID_PERCENT + percentage;
         return 1;
     }
+    int n;
+    if (flex_factor_end(start, &end, &n) && css_word(&end, "fr") &&
+        (!*end || ws(*end) || *end == ')')) {
+        *cursor = end;
+        *out = n;
+        return 1;
+    }
     if (negative) return 0;
     int64_t num, den;
-    int n = 0;
-    if (sb_css_absolute(&p, 32767, &num, &den)) {
-        n = -(int)((num + den / 2) / den);
-    } else {
-        if (row) return 0;
-        while (isdigit((unsigned char)*p)) {
-            int digit = *p++ - '0';
-            if (n > (32767 - digit) / 10) return 0;
-            n = n * 10 + digit;
-        }
-        if (!css_word(&p, "fr")) return 0;
-    }
+    if (!sb_css_absolute(&p, 32767, &num, &den)) return 0;
+    n = -(int)((num + den / 2) / den);
     if (!n || (*p && !ws(*p) && *p != ')')) return 0;
     *cursor = p;
-    *out = (int32_t)n;
+    *out = n;
     return 1;
 }
 static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
     int32_t tracks[SB_GRID_COLUMNS] = {0};
-    int count = 0, row = prop == GRID_ROWS;
+    int count = 0;
     const char *p = text;
     if (!eq_ascii(p, "none")) {
         while (*p) {
@@ -1673,7 +1675,7 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
                     ++p;
                 for (;;) {
                     if (group_count == SB_GRID_COLUMNS ||
-                        !grid_track(&p, row, &group[group_count++]))
+                        !grid_track(&p, &group[group_count++]))
                         return 0;
                     if (*p == ')')
                         break;
@@ -1691,7 +1693,7 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
                     for (int j = 0; j < group_count; ++j)
                         tracks[count++] = group[j];
             } else {
-                if (count == SB_GRID_COLUMNS || !grid_track(&p, row, &tracks[count++]))
+                if (count == SB_GRID_COLUMNS || !grid_track(&p, &tracks[count++]))
                     return 0;
             }
             if (*p && !ws(*p))

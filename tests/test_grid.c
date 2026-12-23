@@ -307,8 +307,8 @@ int main(void) {
     second = by_id(v, "second");
     after = by_id(v, "after");
     assert(v->doc.nodes[grid].style.grid && v->doc.nodes[grid].style.grid_count == 2);
-    assert(v->doc.nodes[grid].style.grid_columns[0] == 1 &&
-           v->doc.nodes[grid].style.grid_columns[1] == 2);
+    assert(v->doc.nodes[grid].style.grid_columns[0] == SB_FLEX_ONE &&
+           v->doc.nodes[grid].style.grid_columns[1] == 2 * SB_FLEX_ONE);
     assert(v->doc.nodes[grid].style.row_gap == 5 && v->doc.nodes[grid].style.gap == 10);
     fa = fill(v, a, 0xa00000);
     fb = fill(v, b, 0x00b000);
@@ -397,7 +397,7 @@ int main(void) {
         c = by_id(v, "c");
         d = by_id(v, "d");
         assert(v->doc.nodes[grid].style.grid_columns[0] == -30 &&
-               v->doc.nodes[grid].style.grid_columns[1] == 1);
+               v->doc.nodes[grid].style.grid_columns[1] == SB_FLEX_ONE);
         assert(v->doc.nodes[grid].style.grid_row_count == 1 &&
                v->doc.nodes[grid].style.grid_rows[0] == -25);
         fa = fill(v, a, 0xa00000);

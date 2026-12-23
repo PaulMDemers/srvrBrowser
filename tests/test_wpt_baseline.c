@@ -74,6 +74,10 @@ struct pair {
     {"css/CSS2/zindex/z-index-" number ".xht", "css/CSS2/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/css-grid/grid-items/grid-item-containing-block-003.html", "css/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
+    {"css/css-grid/grid-items/grid-item-containing-block-004.html", "css/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     {"css/CSS2/positioning/abspos-width-004.xht", "css/CSS2/reference/ref-filled-green-100px-square.xht",
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     {"css/CSS2/normal-flow/height-090.xht", "css/CSS2/normal-flow/height-001-ref.xht",

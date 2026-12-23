@@ -2375,6 +2375,10 @@ static int64_t grid_offset(sb_justify mode, int64_t spare, int count, int index)
     }
 }
 
+static bool flexible_track(int track) {
+    return track >= 0 && track < SB_GRID_PERCENT;
+}
+
 /* Percentages use the inner container size before gaps. Only fr tracks
  * divide what remains after gaps and all fixed and percentage tracks. */
 static int grid_tracks(sb_layout *l, const int32_t *tracks, int count, int basis,
@@ -2395,37 +2399,43 @@ static int grid_tracks(sb_layout *l, const int32_t *tracks, int count, int basis
     int64_t remaining = (int64_t)basis * 10000 - fixed;
     axis->overflow = remaining < 0;
     if (remaining < 0) remaining = 0;
+    /* Factors summing to less than one leave room for alignment. Keep
+     * their products exact until both edges have been positioned. */
+    bool partial = total && total < SB_FLEX_ONE && remaining;
+    int scale = partial ? SB_FLEX_ONE : 1;
+    int64_t spare = partial ? remaining * (SB_FLEX_ONE - (int)total) : total ? 0 : remaining;
     int64_t cursor = 0, previous = 0;
     for (int i = 0; i < count; ++i) {
         int value = tracks[i];
-        if (value > 0 && value < SB_GRID_PERCENT) {
+        sizes[i] *= scale;
+        if (partial && flexible_track(value)) sizes[i] = remaining * value;
+        else if (value > 0 && value < SB_GRID_PERCENT) {
             uint64_t rest;
             prefix += (unsigned)value;
             int64_t through = (int64_t)weighted_share(remaining, prefix, total, &rest);
             sizes[i] = through - previous;
             previous = through;
         }
-        int64_t start = cursor + (total ? 0 : grid_offset(align, remaining, count, i));
-        int64_t left = snap_edge(2 * start), right = snap_edge(2 * (start + sizes[i]));
+        int64_t start = cursor + grid_offset(align, spare, count, i);
+        int64_t left = snap_edge(2 * start / scale);
+        int64_t right = snap_edge(2 * (start + sizes[i]) / scale);
         if (right > INT_MAX) return error(l, "grid track overflow");
         axis->start[i] = (int)left;
-        axis->size[i] = basis < 0 && value >= SB_GRID_PERCENT ? -1 : (int)(right - left);
-        cursor += sizes[i] + gap;
+        axis->size[i] = basis < 0 && value >= 0 ? -1 : (int)(right - left);
+        cursor += sizes[i] + gap * scale;
     }
     return 0;
 }
 
 /* A fixed row keeps its specified height even if content overflows it. */
-static int finish_grid_row(flow *f, const sb_style *style, int height,
+static int finish_grid_row(flow *f, bool defer, int height,
                            flex_item *items, size_t count, int top, int natural_bottom, int *end,
                            grid_row **pending) {
     size_t i;
     if (height >= 0) {
         if (add(f->layout, top, height, end)) return -1;
     } else *end = natural_bottom;
-    if (f->child_height >= 0 || has_height(style->max_height, f->height_basis) ||
-        has_height(style->min_height, f->height_basis) ||
-        (style->row_gap_percent && style->row_gap)) {
+    if (defer) {
         grid_row *row = sb_alloc(&f->layout->arena, sizeof *row + count * sizeof *items);
         if (!row) return -1;
         row->top = top; row->end = *end; row->count = count; row->previous = *pending;
@@ -2438,10 +2448,85 @@ static int finish_grid_row(flow *f, const sb_style *style, int height,
     return 0;
 }
 
-static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
-                              size_t count, int natural, const grid_axis *rows) {
+/* For an auto-height grid use the largest measured contribution per fr.
+ * If a size constraint or implicit rows bound the available space, hold
+ * rows at their measured minimum when a proportional share is too small.
+ * There are at most eight explicit rows. */
+static int expand_grid_rows(flow *f, const sb_style *s, grid_row *pending, size_t count,
+                            int *bottom, int *offsets) {
+    int bases[SB_GRID_COLUMNS] = {0};
+    size_t index = count;
+    uint64_t numerator = 0, denominator = 1;
+    int natural = *bottom - f->y, fixed = natural;
+    for (grid_row *row = pending; row; row = row->previous) {
+        --index;
+        if (index >= s->grid_row_count || !flexible_track(s->grid_rows[index])) continue;
+        int size = row->end - row->top, weight = s->grid_rows[index];
+        bases[index] = size;
+        fixed -= size;
+        if (weight < SB_FLEX_ONE) weight = SB_FLEX_ONE;
+        if (ratio_order(size, weight, numerator, denominator) > 0) {
+            numerator = size;
+            denominator = weight;
+        }
+    }
+    /* Resolve the intrinsic height first, then size against that height.
+     * Retain 1/64px between passes. Rounding the container to whole pixels
+     * too early can change which rows reach their content minimum. */
+    uint64_t intrinsic = (uint64_t)fixed * 64;
+    for (int i = 0; i < s->grid_row_count; ++i) if (flexible_track(s->grid_rows[i])) {
+        uint64_t product = numerator * s->grid_rows[i];
+        uint64_t size = product / denominator * 64 + product % denominator * 64 / denominator;
+        uint64_t minimum = (uint64_t)bases[i] * 64;
+        intrinsic += size > minimum ? size : minimum;
+    }
+    uint64_t rounded = (intrinsic + 32) / 64;
     int height;
-    if (resolve_content_height(f, style, natural, &height)) return -1;
+    if (resolve_content_height(f, s, rounded > INT_MAX ? INT_MAX : (int)rounded, &height)) return -1;
+    if (rounded > INT_MAX && height == INT_MAX) return error(f->layout, "grid row overflow");
+    bool bounded = f->child_height >= 0 || (uint64_t)height != rounded;
+    uint64_t available = bounded ? (uint64_t)height * 64 : intrinsic;
+    unsigned frozen = 0;
+    for (;;) {
+        uint64_t taken = (uint64_t)fixed * 64;
+        numerator = available > taken ? available - taken : 0;
+        denominator = 0;
+        for (int i = 0; i < s->grid_row_count; ++i)
+            if (flexible_track(s->grid_rows[i]) && !(frozen & (1u << i)))
+                denominator += s->grid_rows[i];
+        if (denominator < SB_FLEX_ONE) denominator = SB_FLEX_ONE;
+        unsigned before = frozen;
+        for (int i = 0; i < s->grid_row_count; ++i) {
+            int weight = s->grid_rows[i];
+            if (!flexible_track(weight) || (frozen & (1u << i))) continue;
+            if (!weight || ratio_order(numerator, denominator, (uint64_t)bases[i] * 64, weight) < 0) {
+                fixed += bases[i];
+                frozen |= 1u << i;
+            }
+        }
+        if (before == frozen) break;
+    }
+    uint64_t prefix = 0, allocated = 0;
+    for (int i = 0; i < s->grid_row_count; ++i) {
+        offsets[i + 1] = offsets[i];
+        if (!flexible_track(s->grid_rows[i]) || (frozen & (1u << i))) continue;
+        prefix += s->grid_rows[i];
+        uint64_t rest, through = (weighted_share(numerator, prefix, denominator, &rest) + 32) / 64;
+        allocated += bases[i];
+        offsets[i + 1] = (int)(through - allocated);
+    }
+    if (!bounded) return add(f->layout, f->y, height, bottom);
+    return add(f->layout, *bottom, offsets[s->grid_row_count], bottom);
+}
+
+static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
+                              size_t count, int *bottom, const grid_axis *rows, bool measured) {
+    int offsets[SB_GRID_COLUMNS + 1] = {0};
+    int natural = *bottom - f->y;
+    if (measured && (expand_grid_rows(f, style, pending, count, bottom, offsets) ||
+                     add(f->layout, natural, offsets[style->grid_row_count], &natural))) return -1;
+    int height;
+    if (resolve_content_height(f, style, *bottom - f->y, &height)) return -1;
     int spare = height - natural, late_gap = 0;
     if (style->row_gap_percent && f->child_height < 0 && count > 1) {
         if (signed_coordinate(f->layout, (int64_t)height * style->row_gap / 100, &late_gap)) return -1;
@@ -2453,13 +2538,15 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
     for (grid_row *row = pending; row; row = row->previous) {
         --index;
         int end = row->end, offset = content_offset(style->align_content, spare, count, index, false);
-        /* Only implicit auto tracks can grow in this subset. */
+        if (index < fixed && add(f->layout, end, offsets[index + 1] - offsets[index], &end))
+            return -1;
+        /* Only implicit auto tracks take a share of stretch alignment. */
         if (style->align_content == SB_JUSTIFY_STRETCH && spare > 0 && index >= fixed) {
             offset = flex_proportion(spare, index - fixed, count - fixed);
             int through = flex_proportion(spare, index + 1 - fixed, count - fixed);
             if (add(f->layout, end, through - offset, &end)) return -1;
         }
-        int64_t shift = (int64_t)offset + (int64_t)index * late_gap;
+        int64_t shift = (int64_t)offset + (int64_t)index * late_gap + offsets[index < fixed ? index : fixed];
         /* Explicit rows retain fractional gaps even in an overflowing
          * grid. Negative free space may additionally shift the group. */
         if (rows) {
@@ -2749,9 +2836,16 @@ static int grid_children(flow *f, size_t node) {
                    sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br")) return 0;
         else if (n->style.position != SB_ABSOLUTE) ++children_count;
     }
-    const int32_t implicit = 1;
+    const int32_t implicit = SB_FLEX_ONE;
     bool explicit_rows = f->child_height >= 0 && style->grid_row_count &&
                          children_count <= columns * style->grid_row_count;
+    bool measured = false;
+    if (!explicit_rows)
+        for (i = 0; i < style->grid_row_count; ++i)
+            if (flexible_track(style->grid_rows[i])) measured = true;
+    bool defer = measured || f->child_height >= 0 || has_height(style->max_height, f->height_basis) ||
+                 has_height(style->min_height, f->height_basis) ||
+                 (style->row_gap_percent && style->row_gap);
     /* Explicit grids distribute the space left by exact gaps. At 150%
      * zoom a 5px gap consumes 7.5px before the edges are snapped. */
     int zoom = f->layout->zoom ? f->layout->zoom : 100;
@@ -2764,6 +2858,9 @@ static int grid_children(flow *f, size_t node) {
         grid_tracks(f->layout, style->grid_rows, style->grid_row_count, f->child_height,
                     row_spacing, explicit_rows ? style->align_content : SB_JUSTIFY_START, &y_axis))
         return -1;
+    if (measured)
+        for (i = 0; i < style->grid_row_count; ++i)
+            if (flexible_track(style->grid_rows[i])) y_axis.size[i] = -1;
     for (i = 0; i < columns; ++i)
         if (add(f->layout, f->x, x_axis.start[i], &x_axis.start[i])) return -1;
     int track_height = style->grid_row_count ? y_axis.size[0] : -1;
@@ -2777,7 +2874,7 @@ static int grid_children(flow *f, size_t node) {
         if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
         if (absolute_before(f, i)) return -1;
         if (col == columns) {
-            if (finish_grid_row(f, style, track_height, row, col, row_y, row_bottom, &end, &pending) ||
+            if (finish_grid_row(f, defer, track_height, row, col, row_y, row_bottom, &end, &pending) ||
                 add(f->layout, end, row_gap, &row_y)) return -1;
             ++row_index;
             track_height = row_index < style->grid_row_count ? y_axis.size[row_index] : -1;
@@ -2824,16 +2921,16 @@ static int grid_children(flow *f, size_t node) {
         ++col;
     }
     if (col) {
-        if (finish_grid_row(f, style, track_height, row, col, row_y, row_bottom, &end, &pending)) return -1;
+        if (finish_grid_row(f, defer, track_height, row, col, row_y, row_bottom, &end, &pending)) return -1;
         ++row_index; have_row = true;
     }
     while (row_index < style->grid_row_count) {
         if (have_row && add(f->layout, end, row_gap, &row_y)) return -1;
-        if (finish_grid_row(f, style, y_axis.size[row_index++], row, 0, row_y, row_y, &end, &pending)) return -1;
+        if (finish_grid_row(f, defer, y_axis.size[row_index++], row, 0, row_y, row_y, &end, &pending)) return -1;
         have_row = true;
     }
-    if (pending && position_grid_rows(f, style, pending, row_index, end - f->y,
-                                      explicit_rows ? &y_axis : NULL)) return -1;
+    if (pending && position_grid_rows(f, style, pending, row_index, &end,
+                                      explicit_rows ? &y_axis : NULL, measured)) return -1;
     f->y = have_row ? end : f->y;
     return 1;
 }
