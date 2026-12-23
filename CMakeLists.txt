@@ -70,8 +70,12 @@ if(SB_SCRIPT_ONLY OR BUILD_TESTING)
             "-Drunner=$<TARGET_FILE:sb-script>"
             "-Droot=${CMAKE_CURRENT_SOURCE_DIR}/third_party/test262/test/language/expressions"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_script_unary.cmake")
+        add_test(NAME script_radix_fixtures COMMAND ${CMAKE_COMMAND}
+            "-Drunner=$<TARGET_FILE:sb-script>"
+            "-Droot=${CMAKE_CURRENT_SOURCE_DIR}/third_party/test262/test/language/literals/numeric"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_script_radix.cmake")
         set_tests_properties(script script_unary script_functions script_cli script_tdz script_unary_fixtures
-            script_realm script_realm_units script_realm_example PROPERTIES TIMEOUT 30)
+            script_radix_fixtures script_realm script_realm_units script_realm_example PROPERTIES TIMEOUT 30)
     endif()
 endif()
 if(SB_SCRIPT_ONLY)

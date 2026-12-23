@@ -117,7 +117,6 @@ bool js_host_object(program *p, size_t host_id, size_t offset, js_value *out);
 void *js_new_host_payload(program *p, size_t bytes, size_t offset, js_value *out);
 void *js_host_payload(js_value base);
 js_string *js_create_string(program *p, size_t length, size_t offset);
-bool js_poll_cancel(js_state *s, size_t at);
 bool js_step(js_state *s, size_t at);
 void *js_reserve(program *p, size_t count, size_t stride, size_t offset);
 bool js_matches(const program *p, size_t offset, size_t length, const char *name);

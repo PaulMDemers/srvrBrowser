@@ -287,6 +287,50 @@ static void logical_assignments(void) {
     sb_script_result_dispose(&result);
 }
 
+static int cancel_prefixed_digits(void *context) {
+    unsigned *polls = context;
+    return ++*polls >= 4;
+}
+
+static void prefixed_integers(void) {
+    number("0x0;", 0); number("0XfF;", 255);
+    number("0b101010;", 42); number("0B111;", 7);
+    number("0o755;", 493); number("0O17;", 15);
+    number("0x0000002a;", 42);
+    number("0x1fffffffffffff;", 9007199254740991.0);
+    number("0o377777777777777777;", 9007199254740991.0);
+    number("0b11111111111111111111111111111111111111111111111111111;", 9007199254740991.0);
+    number("-0x10;", -16);
+    number("(0xff & 0b1010) | 0o20;", 26);
+    number("let x=0x80; x >>= 0b11; x;", 16);
+    number("+'  0Xff  ';", 255);
+    number("+'\\u00a00b101\\u2029';", 5);
+    number("+'0O17';", 15);
+    number("+'0x20000000000001';", 9007199254740992.0);
+    boolean("+'-0x10' !== +'-0x10';", 1);
+    boolean("+'+0b10' !== +'+0b10';", 1);
+    boolean("+'0o8' !== +'0o8';", 1);
+    boolean("+'0x' !== +'0x';", 1);
+    boolean("+'0b1 0' !== +'0b1 0';", 1);
+    const char *bad[] = {"0x;", "0b;", "0o;", "0b2;", "0b102;", "0o8;", "0o19;",
+                         "0xg;", "0x1g;", "0x1.0;", "0b_1;", "0x1_2;", "0o1n;",
+                         "0x20000000000000;", "0o400000000000000000;",
+                         "0b100000000000000000000000000000000000000000000000000000;"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    opts.tokens = 1;
+    const char *source = "0x10 + 0b1;";
+    assert(sb_script_run(source, strlen(source), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+    char zeros[1028]; zeros[0] = '0'; zeros[1] = 'x';
+    memset(zeros + 2, '0', 1024); zeros[1026] = ';'; zeros[1027] = 0;
+    unsigned polls = 0;
+    opts = sb_script_defaults(); opts.cancelled = cancel_prefixed_digits; opts.context = &polls;
+    assert(sb_script_run(zeros, strlen(zeros), &opts, &result) == SB_SCRIPT_CANCELLED &&
+           polls == 4 && result.offset > 2 && result.offset < 1026);
+    sb_script_result_dispose(&result);
+}
+
 static void bitwise_operators(void) {
     number("~0;", -1);
     number("~'2';", -3);
@@ -1036,7 +1080,7 @@ int main(void) {
     error_at("let a; a = missing;", SB_SCRIPT_REFERENCE, 11);
     const char *bad[] = {"1++2;", "let x = 1, y = 2;", "const x;", "x = 1;",
                          "let x = 1", "let f = function named(){};",
-                         "let x = ;", "1 == 1;", "1.5;", "0x10;", "9007199254740992;",
+                         "let x = ;", "1 == 1;", "1.5;", "9007199254740992;",
                          "let café = 1;", "/* unclosed", "let let = 1;"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         sb_script_status expected = !strcmp(bad[i], "x = 1;") ? SB_SCRIPT_REFERENCE : SB_SCRIPT_SYNTAX;
@@ -1067,6 +1111,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    prefixed_integers();
     bitwise_operators();
     exponentiation();
     do_while_loop();

@@ -248,15 +248,37 @@ bool js_next(js_state *s, js_token *out) {
         else out->kind = JS_NAME;
     } else if (digit(c)) {
         uint64_t value = c - '0';
-        while (p < length && digit((unsigned char)source[p])) {
-            unsigned d = (unsigned)(source[p] - '0');
-            if (c == '0') return js_fail(s, SB_SCRIPT_SYNTAX, start, "leading zero");
-            if (value > (UINT64_C(9007199254740991) - d) / 10)
-                return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
-            value = value * 10 + d;
-            ++p;
+        unsigned base = 10;
+        if (c == '0' && p < length) {
+            unsigned char prefix = (unsigned char)source[p];
+            if (prefix == 'x' || prefix == 'X') base = 16;
+            else if (prefix == 'o' || prefix == 'O') base = 8;
+            else if (prefix == 'b' || prefix == 'B') base = 2;
         }
-        if (p < length && (name_start((unsigned char)source[p]) || source[p] == '.'))
+        if (base != 10) {
+            ++p;
+            size_t first = p;
+            while (p < length) {
+                int d = hex((unsigned char)source[p]);
+                if (d < 0 || (unsigned)d >= base) break;
+                if ((p - first) % 64 == 0 && !js_poll_cancel(s, p)) return false;
+                if (value > (UINT64_C(9007199254740991) - (unsigned)d) / base)
+                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
+                value = value * base + (unsigned)d;
+                ++p;
+            }
+            if (p == first) return js_fail(s, SB_SCRIPT_SYNTAX, start, "missing radix digits");
+        } else {
+            while (p < length && digit((unsigned char)source[p])) {
+                unsigned d = (unsigned)(source[p] - '0');
+                if (c == '0') return js_fail(s, SB_SCRIPT_SYNTAX, start, "leading zero");
+                if (value > (UINT64_C(9007199254740991) - d) / 10)
+                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
+                value = value * 10 + d;
+                ++p;
+            }
+        }
+        if (p < length && (name_part((unsigned char)source[p]) || source[p] == '.'))
             return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid integer literal");
         out->kind = JS_NUMBER;
         out->number = (double)value;

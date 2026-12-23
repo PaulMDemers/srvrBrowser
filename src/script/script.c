@@ -96,7 +96,14 @@ static bool allocate_program(program *p) {
     for (;;) {
         js_token t;
         if (!js_poll_cancel(s, scan.cursor)) return false;
-        if (!js_next(&scan, &t) || t.kind == JS_EOF) break;
+        if (!js_next(&scan, &t)) {
+            /* Malformed input is diagnosed in source order by the compiler.
+             * Cancellation and host retirement must not be swallowed. */
+            if (scan.status == SB_SCRIPT_CANCELLED || scan.status == SB_SCRIPT_INVALID)
+                return js_fail(s, scan.status, ignored.offset, ignored.message);
+            break;
+        }
+        if (t.kind == JS_EOF) break;
         if (p->tokens == s->limits.tokens)
             return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "token limit exceeded");
         ++p->tokens;
