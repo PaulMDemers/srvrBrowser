@@ -14,7 +14,9 @@ typedef enum {
     JS_TYPEOF, JS_VOID, JS_ADD_ASSIGN, JS_SUB_ASSIGN, JS_MUL_ASSIGN,
     JS_DIV_ASSIGN, JS_REM_ASSIGN, JS_INCREMENT, JS_DECREMENT,
     JS_PRE_INCREMENT, JS_PRE_DECREMENT, JS_AND_ASSIGN, JS_OR_ASSIGN, JS_COALESCE_ASSIGN,
-    JS_POWER, JS_POWER_ASSIGN
+    JS_POWER, JS_POWER_ASSIGN, JS_BIT_NOT, JS_BIT_AND, JS_BIT_OR, JS_BIT_XOR,
+    JS_LSHIFT, JS_RSHIFT, JS_URSHIFT, JS_BIT_AND_ASSIGN, JS_BIT_OR_ASSIGN,
+    JS_BIT_XOR_ASSIGN, JS_LSHIFT_ASSIGN, JS_RSHIFT_ASSIGN, JS_URSHIFT_ASSIGN
 } js_token_kind;
 
 static inline js_token_kind js_logical_assignment(js_token_kind kind) {
@@ -34,6 +36,12 @@ static inline js_token_kind js_compound_operator(js_token_kind kind) {
         case JS_DIV_ASSIGN: return JS_SLASH;
         case JS_REM_ASSIGN: return JS_PERCENT;
         case JS_POWER_ASSIGN: return JS_POWER;
+        case JS_BIT_AND_ASSIGN: return JS_BIT_AND;
+        case JS_BIT_OR_ASSIGN: return JS_BIT_OR;
+        case JS_BIT_XOR_ASSIGN: return JS_BIT_XOR;
+        case JS_LSHIFT_ASSIGN: return JS_LSHIFT;
+        case JS_RSHIFT_ASSIGN: return JS_RSHIFT;
+        case JS_URSHIFT_ASSIGN: return JS_URSHIFT;
         default: return JS_EOF;
     }
 }

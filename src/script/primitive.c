@@ -61,6 +61,19 @@ static const char *type_name(sb_script_kind kind) {
     return "undefined";
 }
 
+/* ToUint32 reduces finite truncated values modulo 2^32 before converting,
+ * so no out-of-range floating-to-integer conversion or signed overflow occurs. */
+static uint32_t uint32_number(double n) {
+    if (!isfinite(n) || n == 0.0) return 0;
+    double r = fmod(trunc(n), 4294967296.0);
+    if (r < 0) r += 4294967296.0;
+    return (uint32_t)r;
+}
+
+static double signed_number(uint32_t bits) {
+    return bits < UINT32_C(0x80000000) ? (double)bits : (double)bits - 4294967296.0;
+}
+
 bool js_unary(program *p, const instruction *code, js_value operand, js_value *out) {
     switch (code->token) {
         case JS_TYPEOF:
@@ -71,14 +84,15 @@ bool js_unary(program *p, const instruction *code, js_value operand, js_value *o
         case JS_BANG:
             *out = boolean(!js_truthy(operand));
             return true;
-        case JS_PLUS: case JS_MINUS: {
+        case JS_PLUS: case JS_MINUS: case JS_BIT_NOT: {
             if (operand.kind == SB_SCRIPT_FUNCTION || operand.kind == SB_SCRIPT_OBJECT)
                 return js_fail(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported numeric conversion");
             double n;
             if (operand.kind == SB_SCRIPT_STRING) {
                 if (!js_string_number(p, operand.string, code->offset, &n)) return false;
             } else n = number(operand);
-            *out = numeric(code->token == JS_MINUS ? -n : n);
+            *out = numeric(code->token == JS_BIT_NOT ? signed_number(~uint32_number(n)) :
+                           code->token == JS_MINUS ? -n : n);
             return true;
         }
         default:
@@ -91,6 +105,17 @@ js_value js_binary(js_token_kind op, js_value left, js_value right) {
     if (op == JS_NE) return boolean(!equal(left, right));
     double a = number(left), b = number(right);
     switch (op) {
+        case JS_BIT_AND: return numeric(signed_number(uint32_number(a) & uint32_number(b)));
+        case JS_BIT_OR: return numeric(signed_number(uint32_number(a) | uint32_number(b)));
+        case JS_BIT_XOR: return numeric(signed_number(uint32_number(a) ^ uint32_number(b)));
+        case JS_LSHIFT: return numeric(signed_number(uint32_number(a) << (uint32_number(b) & 31u)));
+        case JS_URSHIFT: return numeric((double)(uint32_number(a) >> (uint32_number(b) & 31u)));
+        case JS_RSHIFT: {
+            uint32_t bits = uint32_number(a), count = uint32_number(b) & 31u;
+            uint32_t shifted = bits >> count;
+            if (count && (bits & UINT32_C(0x80000000))) shifted |= UINT32_MAX << (32u - count);
+            return numeric(signed_number(shifted));
+        }
         case JS_PLUS: return numeric(a + b);
         case JS_MINUS: return numeric(a - b);
         case JS_STAR: return numeric(a * b);

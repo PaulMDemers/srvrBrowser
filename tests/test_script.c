@@ -229,8 +229,6 @@ static void short_circuit(void) {
     const char *bad[] = {"null ?? 0 || 1;", "null ?? 0 && 1;", "0 || null ?? 1;",
                          "0 && null ?? 1;"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
-    error_at("1 & 2;", SB_SCRIPT_SYNTAX, 2);
-    error_at("1 | 2;", SB_SCRIPT_SYNTAX, 2);
     number("let i=0; while (i<4 && true) {i=i+1;} if (i===4 ? true : false) i; else 0;", 4);
     number("let x=0; while (x<4 ? 1 : 0) {x=x+1; 0 || x;} x;", 4);
     char nested[1400];
@@ -284,6 +282,44 @@ static void logical_assignments(void) {
     sb_script_result_dispose(&result);
     opts = sb_script_defaults();
     const char *source = "let a={x:0}; a.x ||= 2;";
+    opts.tokens = 3;
+    assert(sb_script_run(source, strlen(source), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+}
+
+static void bitwise_operators(void) {
+    number("~0;", -1);
+    number("~'2';", -3);
+    number("~Infinity;", -1);
+    number("4294967295 | 0;", -1);
+    number("4294967296 | 0;", 0);
+    number("2147483648 | 0;", -2147483648.0);
+    number("(-1) >>> 0;", 4294967295.0);
+    number("(-2147483648) >> 31;", -1);
+    number("1 << 31;", -2147483648.0);
+    number("1 << 32;", 1);
+    number("1 << -1;", -2147483648.0);
+    number("(-8) >> 2;", -2);
+    number("(-1) >>> 33;", 2147483647.0);
+    number("(0-3/2) | 0;", -1);
+    number("'7' & '3';", 3);
+    number("NaN ^ Infinity;", 0);
+    number("1 | 2 ^ 3 & 1;", 3);
+    number("1 + 2 << 2;", 12);
+    number("1 << 2 + 1;", 8);
+    number("1 | 2 === 2;", 1);
+    number("0 || 1 | 2;", 3);
+    number("1 && 2 | 4;", 6);
+    number("let x=15; x &= 6; x |= 8; x ^= 3; x;", 13);
+    number("let x=1; x <<= 31; x >>= 30; x >>>= 1; x;", 2147483647.0);
+    number("let a={x:3}; let n=0; function get(){n++; return a;} get().x <<= 2; n*100+a.x;", 112);
+    number("let a={x:7}; let b={x:2}; let old=a; a.x &= (a=b).x; old.x*10+b.x;", 22);
+    (void)run("const x=1; x |= 2;", SB_SCRIPT_TYPE);
+    (void)run("missing <<= 1;", SB_SCRIPT_REFERENCE);
+    (void)run("~2 ** 2;", SB_SCRIPT_SYNTAX);
+    (void)run("1 >>>> 2;", SB_SCRIPT_SYNTAX);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    const char *source = "let a={x:2}; a.x >>>= 1;";
     opts.tokens = 3;
     assert(sb_script_run(source, strlen(source), &opts, &result) == SB_SCRIPT_LIMIT);
     sb_script_result_dispose(&result);
@@ -1031,6 +1067,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    bitwise_operators();
     exponentiation();
     do_while_loop();
     classic_for();

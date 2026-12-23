@@ -31,16 +31,20 @@ static bool emit(program *p, instruction code) {
 }
 
 enum {
-    PREC_ASSIGN = 1, PREC_OR, PREC_AND, PREC_EQUAL, PREC_RELATIONAL,
-    PREC_ADD, PREC_MULTIPLY, PREC_POWER
+    PREC_ASSIGN = 1, PREC_OR, PREC_AND, PREC_BIT_OR, PREC_BIT_XOR, PREC_BIT_AND,
+    PREC_EQUAL, PREC_RELATIONAL, PREC_SHIFT, PREC_ADD, PREC_MULTIPLY, PREC_POWER
 };
 
 static int precedence(js_token_kind kind) {
     switch (kind) {
         case JS_OR: case JS_COALESCE: return PREC_OR;
         case JS_AND: return PREC_AND;
+        case JS_BIT_OR: return PREC_BIT_OR;
+        case JS_BIT_XOR: return PREC_BIT_XOR;
+        case JS_BIT_AND: return PREC_BIT_AND;
         case JS_EQ: case JS_NE: return PREC_EQUAL;
         case JS_LT: case JS_LE: case JS_GT: case JS_GE: return PREC_RELATIONAL;
+        case JS_LSHIFT: case JS_RSHIFT: case JS_URSHIFT: return PREC_SHIFT;
         case JS_PLUS: case JS_MINUS: return PREC_ADD;
         case JS_STAR: case JS_SLASH: case JS_PERCENT: return PREC_MULTIPLY;
         case JS_POWER: return PREC_POWER;
@@ -193,7 +197,7 @@ static bool expression(program *p, int minimum, size_t depth) {
                 !update_target(p, start, t, true)) return false;
             break;
         }
-        case JS_BANG: case JS_PLUS: case JS_MINUS: case JS_TYPEOF: case JS_VOID: {
+        case JS_BANG: case JS_BIT_NOT: case JS_PLUS: case JS_MINUS: case JS_TYPEOF: case JS_VOID: {
             size_t start = p->count;
             if (!next(p) || !expression(p, PREC_POWER + 1, depth + 1)) return false;
             /* Parentheses emit no instructions. Only a name on its own
@@ -253,7 +257,7 @@ static bool expression(program *p, int minimum, size_t depth) {
     js_token_kind logical = JS_EOF;
     while (precedence(p->current.kind) >= minimum) {
         js_token op = p->current;
-        if (op.kind == JS_POWER && (t.kind == JS_BANG || t.kind == JS_PLUS ||
+        if (op.kind == JS_POWER && (t.kind == JS_BANG || t.kind == JS_BIT_NOT || t.kind == JS_PLUS ||
             t.kind == JS_MINUS || t.kind == JS_TYPEOF || t.kind == JS_VOID))
             return syntax(p, "parenthesize unary exponentiation base");
         if (op.kind == JS_AND || op.kind == JS_OR || op.kind == JS_COALESCE) {
@@ -262,7 +266,7 @@ static bool expression(program *p, int minimum, size_t depth) {
             if (logical != JS_EOF && (logical == JS_COALESCE) != (op.kind == JS_COALESCE))
                 return syntax(p, "parenthesize mixed logical and coalescing operators");
             logical = op.kind;
-            int right = op.kind == JS_OR ? PREC_AND : PREC_EQUAL;
+            int right = op.kind == JS_OR ? PREC_AND : PREC_BIT_OR;
             size_t skip = p->count;
             if (!emit(p, (instruction){.op = SHORT_CIRCUIT, .token = op.kind, .offset = op.offset}) ||
                 !next(p) || !expression(p, right, depth + 1)) return false;

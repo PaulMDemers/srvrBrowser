@@ -155,7 +155,9 @@ bool js_string_binary(program *p, js_token_kind op, js_value a, js_value b,
     /* Two strings compare lexicographically. Other relational comparisons
      * and the remaining arithmetic operators use numeric conversion. The
      * caller still owns both operands while these temporary values change. */
-    if (a.kind != b.kind || op == JS_MINUS || op == JS_STAR || op == JS_SLASH || op == JS_PERCENT || op == JS_POWER) {
+    if (a.kind != b.kind || op == JS_MINUS || op == JS_STAR || op == JS_SLASH || op == JS_PERCENT || op == JS_POWER ||
+        op == JS_BIT_AND || op == JS_BIT_OR || op == JS_BIT_XOR ||
+        op == JS_LSHIFT || op == JS_RSHIFT || op == JS_URSHIFT) {
         if (a.kind == SB_SCRIPT_STRING) {
             if (!js_string_number(p, a.string, offset, &a.number)) return false;
             a.kind = SB_SCRIPT_NUMBER;

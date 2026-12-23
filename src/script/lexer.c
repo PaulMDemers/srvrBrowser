@@ -277,14 +277,18 @@ bool js_next(js_state *s, js_token *out) {
                     else out->kind = JS_COALESCE;
                 } else out->kind = JS_QUESTION;
                 break;
-            case '&': case '|':
-                if (p >= length || source[p] != (char)c)
-                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "unsupported operator");
-                ++p;
-                if (p < length && source[p] == '=') {
+            case '~': out->kind = JS_BIT_NOT; break;
+            case '&': case '|': case '^':
+                if (c != '^' && p < length && source[p] == (char)c) {
                     ++p;
-                    out->kind = c == '&' ? JS_AND_ASSIGN : JS_OR_ASSIGN;
-                } else out->kind = c == '&' ? JS_AND : JS_OR;
+                    if (p < length && source[p] == '=') {
+                        ++p;
+                        out->kind = c == '&' ? JS_AND_ASSIGN : JS_OR_ASSIGN;
+                    } else out->kind = c == '&' ? JS_AND : JS_OR;
+                } else if (p < length && source[p] == '=') {
+                    ++p;
+                    out->kind = c == '&' ? JS_BIT_AND_ASSIGN : c == '|' ? JS_BIT_OR_ASSIGN : JS_BIT_XOR_ASSIGN;
+                } else out->kind = c == '&' ? JS_BIT_AND : c == '|' ? JS_BIT_OR : JS_BIT_XOR;
                 break;
             case '+': case '-': case '*': case '/': case '%':
                 if (p < length && source[p] == (char)c && (c == '+' || c == '-')) {
@@ -310,7 +314,16 @@ bool js_next(js_state *s, js_token *out) {
                 } else out->kind = c == '=' ? JS_ASSIGN : JS_BANG;
                 break;
             case '<': case '>':
-                if (p < length && source[p] == '=') {
+                if (p < length && source[p] == (char)c) {
+                    ++p;
+                    bool unsigned_shift = c == '>' && p < length && source[p] == '>';
+                    if (unsigned_shift) ++p;
+                    bool assignment = p < length && source[p] == '=';
+                    if (assignment) ++p;
+                    out->kind = c == '<' ? (assignment ? JS_LSHIFT_ASSIGN : JS_LSHIFT)
+                        : unsigned_shift ? (assignment ? JS_URSHIFT_ASSIGN : JS_URSHIFT)
+                        : (assignment ? JS_RSHIFT_ASSIGN : JS_RSHIFT);
+                } else if (p < length && source[p] == '=') {
                     ++p;
                     out->kind = c == '<' ? JS_LE : JS_GE;
                 } else out->kind = c == '<' ? JS_LT : JS_GT;

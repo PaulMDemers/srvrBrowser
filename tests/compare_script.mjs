@@ -41,6 +41,31 @@ for (const base of ['-Infinity', '-2', '-1', '-0', '0', '1', '2', 'Infinity', 'N
         programs.push(`(${base}) ** (${exponent});`);
     }
 }
+// Integer conversion, count masking, signed and zero-filling shifts.
+for (const op of ['&', '|', '^', '<<', '>>', '>>>']) {
+    for (const value of ['0', '-0', '1', '-1', '2147483648', '4294967295',
+                         '4294967296', '9007199254740991', 'NaN', 'Infinity',
+                         '-Infinity', 'null', 'undefined', 'true', "'7'", "'-3.9'"]) {
+        for (const count of ['0', '1', '31', '32', '-1', 'NaN', "'3'"])
+            programs.push(`(${value}) ${op} (${count});`);
+    }
+    programs.push(`let a={x:7}; let n=0; function get(){n++; return a;} get().x ${op}= 2; n*100+a.x;`);
+}
+programs.push(
+    '~0;', "~'2';", '~Infinity;', '4294967295 | 0;', '1 << 31;',
+    '(-2147483648) >> 31;', '(-1) >>> 0;', '(-1) >>> 33;',
+    '1 | 2 ^ 3 & 1;', '1 + 2 << 2;', '1 << 2 + 1;',
+    '1 | 2 === 2;', '0 || 1 | 2;', '1 && 2 | 4;',
+    'null ?? 1 | 2;', '0 ?? 1 | 2;', 'false && 1 | 2;',
+    '1 | 2 && 0 ^ 3;', '1 + 2 << 1 < 7 & 3 ^ 1 | 4;',
+    'let x=2; let y=3; x <<= y += 1; x*10+y;',
+    'let x=7; x &= 2 | 4; x;',
+
+    'let x=15; x &= 6; x |= 8; x ^= 3; x;',
+    'let x=1; x <<= 31; x >>= 30; x >>>= 1; x;',
+    'let a={x:7}; let b={x:2}; let old=a; a.x &= (a=b).x; old.x*10+b.x;',
+    'const x=1; x |= 2;', 'missing <<= 1;', '~2 ** 2;', '1 >>>> 2;',
+);
 programs.push(
     '2 ** 3 ** 2;', '2 * 3 ** 2 + 1;', '2 ** -2;',
     '(-2) ** 3;', '(-2) ** 2;', 'let x=2; ++x ** 2;',
