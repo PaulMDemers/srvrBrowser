@@ -458,9 +458,10 @@ static void paragraph_alignment(sb_view *view) {
     assert(!n[2].style.text_indent && !n[2].style.text_indent_percent &&
            n[2].style.text_align_last == SB_ALIGN_CENTER);
     n[5].hint_align = SB_ALIGN_RIGHT + 1;
-    n[5].inline_css = "text-align:initial; text-indent:4px; text-indent:2.5px; text-indent:3ch";
+    n[5].inline_css = "text-align:initial; text-indent:4px; text-indent:2.5px;"
+                      "text-indent:2..5px; text-indent:3ch";
     assert(!sb_style_document(&doc));
-    assert(n[5].style.text_align == SB_ALIGN_LEFT && n[5].style.text_indent == 4 &&
+    assert(n[5].style.text_align == SB_ALIGN_LEFT && n[5].style.text_indent == 3 &&
            !n[5].style.text_indent_percent);
     n[5].inline_css = "text-indent:+1em; text-indent:-+1em; text-indent:++2rem;"
                       "text-indent:--2px; text-indent:+-3%; text-indent:++0";
@@ -793,8 +794,8 @@ static void minimum_sizes(sb_view *view) {
            n[5].style.min_width == (SB_WIDTH_CH | 200) && n[5].style.min_width_font == 40);
     n[2].inline_css = "font-size:40px; min-width:inherit; min-height:inherit";
     n[1].inline_css = "min-width:25%;min-height:7px;min-width:-1px;min-width:1001%;"
-                      "min-height:2ch;min-height:10%;min-height:2.5px";
-    assert(!sb_style_document(&doc) && n[1].style.min_width == -25 && n[1].style.min_height == 7 &&
+                      "min-height:2ch;min-height:10%;min-height:2.5px;min-height:2..5px";
+    assert(!sb_style_document(&doc) && n[1].style.min_width == -25 && n[1].style.min_height == 3 &&
            !n[2].style.min_width_font && !n[5].style.min_width_font);
     n[1].inline_css = "min-width:0ch; min-height:0em";
     assert(!sb_style_document(&doc) && n[1].style.min_width == INT_MIN && n[1].style.min_height == INT_MIN);
@@ -883,9 +884,9 @@ static void flex_components(sb_view *view) {
     assert(!sb_style_document(&doc) && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
            n[2].style.flex_basis == 10);
     n[2].inline_css = "flex:2 3 20px;flex:1 2px 3;flex:1 1 32768px;flex:1 2 -1%;"
-                      "flex-grow:32768;flex-shrink:-1;flex-basis:1.5px";
+                      "flex-grow:32768;flex-shrink:-1;flex-basis:1.5px;flex-basis:1..5px";
     assert(!sb_style_document(&doc) && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
-           n[2].style.flex_basis == 20);
+           n[2].style.flex_basis == 2);
     n[2].inline_css = "flex:2 3 20px;flex-grow:4 !important;flex:5 6 30px;"
                       "flex-basis:0% !important;flex:7 8 40px";
     assert(!sb_style_document(&doc) && n[2].style.flex == 4 && n[2].style.flex_shrink == 8 &&
@@ -998,10 +999,12 @@ int main(void) {
                       "padding:10px -1px 12px 13px !important; padding:1px auto !important;"
                       "padding:1px 2px 3px 4px 5px !important; padding:1px bogus !important;"
                       "padding-top:-1px !important; padding-right:auto !important;"
-                      "padding-bottom:1.5px !important; padding-left:2 !important";
+                      "padding-bottom:1..5px !important; padding-left:2 !important";
     assert(sb_style_document(&doc) == 0);
     assert(n[5].style.padding[0] == 5 && n[5].style.padding[1] == 6 &&
            n[5].style.padding[2] == 7 && n[5].style.padding[3] == 8);
+    n[5].inline_css = "padding-bottom:1.5px; padding-bottom:1..5px";
+    assert(sb_style_document(&doc) == 0 && n[5].style.padding[2] == 2);
     n[5].inline_css = "padding:4px !important; padding-left:3px;"
                       "padding-right:0 !important; padding:2px !important";
     assert(sb_style_document(&doc) == 0);
@@ -1237,7 +1240,7 @@ int main(void) {
         nodes[0].inline_css = "font-size:8px";
         nodes[1].inline_css = "font-size:96px";
         nodes[2].inline_css = "font-size:97px !important; font-size:7px !important;"
-                              "font-size:16.0px !important; font-size:-1em !important;"
+                              "font-size:16..0px !important; font-size:-1em !important;"
                               "font-size:1.em !important";
         nodes[3].inline_css = "font-size:0.01em";
         nodes[5].inline_css = "font-size:99999999999999999999%";
@@ -1245,6 +1248,10 @@ int main(void) {
         assert(nodes[0].style.font_size == 8 && nodes[1].style.font_size == 96);
         assert(nodes[2].style.font_size == 48 && nodes[3].style.font_size == 8);
         assert(nodes[5].style.font_size == 96);
+        nodes[2].inline_css = "font-size:16.0px !important";
+        assert(!sb_style_document(&fonts) && nodes[2].style.font_size == 16);
+        nodes[2].inline_css = "font-size:16.5px !important; font-size:16..5px !important";
+        assert(!sb_style_document(&fonts) && nodes[2].style.font_size == 17);
         nodes[0].inline_css = "font-size:150%";
         nodes[1].inline_css = "font-size:1.25em";
         nodes[2].inline_css = "font-size:12.5% !important";
@@ -1284,7 +1291,7 @@ int main(void) {
         nodes[6].text = "img {height:14px; max-height:30px; overflow:clip; object-fit:contain}"
                         ".card {height:20px !important; object-fit:cover}"
                         "img {height:25px; max-height:10%; overflow:visible; object-fit:scale-down}"
-                        "img {height:-1px; max-height:32768px; height:1.5px; height:100%;"
+                        "img {height:-1px; max-height:32768px; height:1..5px; height:100%;"
                         "max-height:auto; overflow:scroll; object-fit:none}";
         nodes[2].inline_css = "width:auto; height:auto; max-height:0; overflow:hidden";
         nodes[3].inline_css = "height:0px; max-height:none; object-fit:fill";
@@ -1299,6 +1306,9 @@ int main(void) {
                nodes[7].style.object_fit == SB_FIT_CONTAIN);
         assert(nodes[4].style.height == 0 && nodes[4].style.max_height == 0 &&
                !nodes[4].style.clip_overflow && nodes[4].style.object_fit == SB_FIT_FILL);
+        nodes[7].inline_css = "height:1.5px; height:1..5px";
+        assert(!sb_style_document(&images) && nodes[7].style.height == 2);
+        nodes[7].inline_css = "";
         nodes[2].inline_css = "height:auto !important; max-height:none; object-fit:fill !important";
         assert(sb_style_document(&images) == 0);
         assert(nodes[2].style.height == 0 && nodes[2].style.max_height == 0 &&
@@ -1486,12 +1496,15 @@ int main(void) {
         assert(nodes[1].style.display == SB_BLOCK && !nodes[1].style.flex_row);
         assert(nodes[2].style.display == SB_INLINE && nodes[4].style.display == SB_INLINE);
         nodes[1].inline_css = "display:flex; column-gap:0 !important; gap:22px;"
-                              "gap:1.5px !important; column-gap:-1px !important; gap:10px 20px";
+                              "gap:1..5px !important; column-gap:-1px !important; gap:10px 20px";
         nodes[2].inline_css = "flex:+7; flex:0; flex:-2; flex:1.5; flex:32768; flex:2 1 auto";
         assert(sb_style_for_viewport(&flexdoc, 600, 100) == 0);
         assert(nodes[1].style.flex_row && nodes[1].style.gap == 0);
         assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 2 &&
                nodes[2].style.flex_shrink == 1 && !nodes[2].style.flex_basis);
+        nodes[1].inline_css = "display:flex; gap:1.5px !important; gap:1..5px !important";
+        assert(!sb_style_for_viewport(&flexdoc, 600, 100) && nodes[1].style.gap == 2 &&
+               nodes[1].style.row_gap == 2);
         nodes[1].inline_css = "display:none; display:flex !important; display:block";
         nodes[2].inline_css = "flex:none !important; flex:5";
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);

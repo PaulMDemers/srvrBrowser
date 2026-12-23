@@ -1,5 +1,6 @@
 #include "core/internal.h"
 #include "css/positions.h"
+#include "css/absolute.h"
 #include "css/color.h"
 #include <ctype.h>
 #include <limits.h>
@@ -270,25 +271,28 @@ static int hex(char c) {
         return c - 'A' + 10;
     return -1;
 }
+/* Resolve on the existing integer grid, except for line-height which
+ * carries thousandths of a CSS pixel through the cascade. Check limits on
+ * the exact value first so rounding cannot admit an out-of-range token. */
+static int absolute_value(const char *s, int minimum, int maximum, int scale, int *out) {
+    int64_t num, den;
+    if (!sb_css_absolute(&s, maximum, &num, &den) || *s || num < minimum * den) return 0;
+    *out = (int)((num * scale + den / 2) / den);
+    return 1;
+}
 static int length_value(const char *s, int percent, int *out) {
+    if (*s == '+') ++s;
+    if (absolute_value(s, 0, 32767, 1, out)) return 1;
     int n = 0;
-    if (!isdigit((unsigned char)*s))
-        return 0;
+    if (!isdigit((unsigned char)*s)) return 0;
     while (isdigit((unsigned char)*s)) {
         int digit = *s++ - '0';
-        if (n > (32767 - digit) / 10)
-            return 0;
+        if (n > (1000 - digit) / 10) return 0;
         n = n * 10 + digit;
     }
-    if (percent && !strcmp(s, "%")) {
-        if (n > 1000)
-            return 0;
-        *out = n ? -n : INT_MIN;
-        return 1;
-    }
-    if (!eq_ascii(s, "px") && !(!*s && n == 0))
-        return 0;
-    *out = n;
+    if (percent && !strcmp(s, "%")) *out = n ? -n : INT_MIN;
+    else if (!*s && !n) *out = 0;
+    else return 0;
     return 1;
 }
 /* Declaration-only tag: offsets represent signed whole percentages and never
@@ -333,7 +337,6 @@ static int flex_factor(const char *s, int *out) {
 }
 static int flex_basis_value(const char *s, int *out) {
     if (eq_ascii(s, "auto")) { *out = 0; return 1; }
-    if (*s == '+') ++s;
     int n;
     if (!length_value(s, 1, &n)) return 0;
     if (n == INT_MIN) *out = INT_MIN + 1; /* 0% */
@@ -380,8 +383,8 @@ enum {
     FONT_VALUE_MASK = 0x0fffffff,
     FONT_MAX_FIXED = 100000000
 };
-static int font_value(const char *s, int allow_ch, int *out) {
-    int whole = 0, fraction = 0, digits = 0, places = 0, decimal = 0, unit;
+static int relative_value(const char *s, int allow_ch, int *out) {
+    int whole = 0, fraction = 0, digits = 0, places = 0, unit;
     if (*s == '+')
         ++s;
     while (isdigit((unsigned char)*s)) {
@@ -392,7 +395,6 @@ static int font_value(const char *s, int allow_ch, int *out) {
                                                                 : whole * 10 + digit;
     }
     if (*s == '.') {
-        decimal = 1;
         ++s;
         while (isdigit((unsigned char)*s)) {
             int digit = *s++ - '0';
@@ -406,12 +408,6 @@ static int font_value(const char *s, int allow_ch, int *out) {
     }
     if (!digits)
         return 0;
-    if (eq_ascii(s, "px")) {
-        if (decimal || whole < 8 || whole > 96)
-            return 0;
-        *out = whole;
-        return 1;
-    }
     if (!strcmp(s, "%"))
         unit = FONT_PERCENT;
     else if (eq_ascii(s, "em"))
@@ -446,7 +442,7 @@ static int indent_value(const char *s, int *out) {
         ++s;
         if (*s == '+' || *s == '-') return 0;
     }
-    if (font_value(s, 0, &n) &&
+    if (relative_value(s, 0, &n) &&
         ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
         *out = n * sign;
         return 1;
@@ -499,6 +495,11 @@ static int line_value(const char *s, int *out) {
     }
     if (*s == '+')
         ++s;
+    int absolute;
+    if (absolute_value(s, 0, 16384, 1000, &absolute)) {
+        *out = LINE_PX | absolute;
+        return 1;
+    }
     int whole = 0, fraction = 0, digits = 0, places = 0;
     while (isdigit((unsigned char)*s)) {
         int digit = *s++ - '0';
@@ -530,9 +531,6 @@ static int line_value(const char *s, int *out) {
     if (!*s) {
         unit = LINE_NUMBER;
         limit = 100000;
-    } else if (eq_ascii(s, "px")) {
-        unit = LINE_PX;
-        limit = 16384000;
     } else if (!strcmp(s, "%")) {
         unit = LINE_PERCENT;
         limit = 10000000;
@@ -938,7 +936,7 @@ static int value(int prop, const char *s, int *out) {
             if (*s == '+' || *s == '-') return 0;
         }
         if (prop != Z_INDEX) {
-            if (font_value(s, 0, &n) &&
+            if (relative_value(s, 0, &n) &&
                 ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
                 *out = n * sign;
                 return 1;
@@ -983,7 +981,7 @@ static int value(int prop, const char *s, int *out) {
         if (*s == '+' || *s == '-') return 0;
         int n;
         if (percent_value(s, 1, out)) return 1;
-        if (font_value(s, 0, &n) &&
+        if (relative_value(s, 0, &n) &&
             ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
             *out = n; return 1;
         }
@@ -1000,7 +998,7 @@ static int value(int prop, const char *s, int *out) {
             if (*s == '+' || *s == '-') return 0;
         }
         if (percent_value(s, sign, out)) return 1;
-        if (font_value(s, 0, &n) &&
+        if (relative_value(s, 0, &n) &&
             ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
             *out = sign * n;
             return 1;
@@ -1013,7 +1011,7 @@ static int value(int prop, const char *s, int *out) {
          prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT ||
          (prop >= PADDING_TOP && prop <= PADDING_LEFT))) {
         int relative;
-        if (font_value(s, prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH, &relative) &&
+        if (relative_value(s, prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH, &relative) &&
             ((relative & FONT_UNIT_MASK) == FONT_EM ||
              (relative & FONT_UNIT_MASK) == FONT_REM || (relative & SB_WIDTH_CH))) {
             *out = (relative == SB_WIDTH_CH) ? INT_MIN : relative;
@@ -1021,7 +1019,7 @@ static int value(int prop, const char *s, int *out) {
         }
     }
     if (prop == FONT_SIZE)
-        return font_value(s, 0, out);
+        return absolute_value(*s == '+' ? s + 1 : s, 8, 96, 1, out) || relative_value(s, 0, out);
     if (prop == LINE_HEIGHT)
         return line_value(s, out);
     if (!length_value(s, prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
@@ -1481,29 +1479,26 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return -1;
     return 0;
 }
-/* Tracks are positive fr or negative pixel lengths. Rows accept pixels only. */
+/* Positive fr weights and negative fixed pixel lengths share a track. */
 static int grid_track(const char **cursor, int row, int16_t *out) {
     const char *p = *cursor;
-    if (!isdigit((unsigned char)*p))
-        return 0;
+    if (*p == '+') ++p;
+    int64_t num, den;
     int n = 0;
-    while (isdigit((unsigned char)*p)) {
-        int digit = *p++ - '0';
-        if (n > (32767 - digit) / 10)
-            return 0;
-        n = n * 10 + digit;
+    if (sb_css_absolute(&p, 32767, &num, &den)) {
+        n = -(int)((num + den / 2) / den);
+    } else {
+        if (row) return 0;
+        while (isdigit((unsigned char)*p)) {
+            int digit = *p++ - '0';
+            if (n > (32767 - digit) / 10) return 0;
+            n = n * 10 + digit;
+        }
+        if (!css_word(&p, "fr")) return 0;
     }
-    if (!n || !p[0] || !p[1])
-        return 0;
-    int px = tolower((unsigned char)p[0]) == 'p' && tolower((unsigned char)p[1]) == 'x';
-    int fr = tolower((unsigned char)p[0]) == 'f' && tolower((unsigned char)p[1]) == 'r';
-    if (!px && (!fr || row))
-        return 0;
-    p += 2;
-    if (*p && !ws(*p) && *p != ')')
-        return 0;
+    if (!n || (*p && !ws(*p) && *p != ')')) return 0;
     *cursor = p;
-    *out = (int16_t)(px ? -n : n);
+    *out = (int16_t)n;
     return 1;
 }
 static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
@@ -1980,25 +1975,17 @@ static int media_feature(const char **cursor, int width, int zoom, int *matched)
     if (*p++ != ':')
         return 0;
     media_space(&p);
-    if (!isdigit((unsigned char)*p))
-        return 0;
-    int n = 0;
-    while (isdigit((unsigned char)*p)) {
-        int digit = *p++ - '0';
-        if (n > (INT_MAX - digit) / 10)
-            return 0;
-        n = n * 10 + digit;
-    }
-    if (tolower((unsigned char)p[0]) != 'p' || !p[1] || tolower((unsigned char)p[1]) != 'x')
-        return 0;
-    p += 2;
+    if (*p == '+') ++p;
+    int64_t num, den;
+    if (!sb_css_absolute(&p, INT_MAX, &num, &den)) return 0;
     media_space(&p);
-    if (*p++ != ')')
-        return 0;
-    int64_t viewport = (int64_t)width * 100, threshold = (int64_t)n * zoom;
-    *matched = width > 0 && (op > 0   ? viewport >= threshold
-                             : op < 0 ? viewport <= threshold
-                                      : viewport == threshold);
+    if (*p++ != ')' || zoom <= 0) return 0;
+    /* Compare whole parts first so only fractional remainders need
+     * cross-multiplication, even for a maximal viewport and zoom. */
+    int64_t viewport = (int64_t)width * 100;
+    int64_t delta = viewport / zoom - num / den;
+    if (!delta) delta = (viewport % zoom) * den - (num % den) * zoom;
+    *matched = width > 0 && (op > 0 ? delta >= 0 : op < 0 ? delta <= 0 : delta == 0);
     *cursor = p;
     return 1;
 }

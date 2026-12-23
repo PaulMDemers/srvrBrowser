@@ -91,7 +91,7 @@ add_library(srvr_browser_core STATIC src/core/view.c src/core/interaction.c src/
     src/core/accessibility.c src/core/ax_geometry.c src/core/ax_names.c
     src/core/selection.c src/core/grapheme.c src/core/ellipsis.c src/core/field.c src/core/field_geometry.c
     src/core/site.c src/core/url.c src/core/https_url.c src/core/bmp.c src/html/html.c src/html/xhtml.c
-    src/css/css.c src/css/positions.c src/css/named_color.c src/css/hue.c
+    src/css/css.c src/css/absolute.c src/css/positions.c src/css/named_color.c src/css/hue.c
     src/layout/layout.c src/layout/stacking.c)
 target_include_directories(srvr_browser_core PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -171,6 +171,11 @@ if(BUILD_TESTING)
     browser_test(filtered_nth srvr_browser_core)
     browser_test(has srvr_browser_core)
     browser_test(wpt_has srvr_browser_core ${CMAKE_CURRENT_SOURCE_DIR}/third_party/wpt/css/selectors)
+    browser_test(absolute srvr_browser_core)
+    browser_test(absolute_style srvr_browser_core)
+    browser_test(wpt_absolute srvr_browser_core
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wpt/css/css-values/absolute-length-units-001.html")
+    browser_test(absolute_paint srvr_browser_srvrui)
     browser_test(visibility srvr_browser_core)
     browser_test(visibility_flow srvr_browser_core)
     browser_test(logical srvr_browser_core)

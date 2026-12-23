@@ -69,6 +69,10 @@ struct pair {
      "css/selectors/nth-last-child-of-" name "-ref.html", \
      PASS, NULL, nth_lime_bands, 0, 0, bands, 0}
 static const pair cases[] = {
+    {"css/css-values/q-unit-case-insensitivity-001.html", "css/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
+    {"css/css-values/q-unit-case-insensitivity-002.html", "css/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     {"css/CSS2/visufx/visibility-descendants-002.html",
      "css/CSS2/visufx/visibility-descendants-002-ref.html",
      PASS, NULL, visibility_descendant, 0, 0, 0, 0},

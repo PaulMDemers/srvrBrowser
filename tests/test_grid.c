@@ -102,7 +102,8 @@ static void auto_width_checks(void) {
     assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 80));
     const sb_command *a = fill(v, by_id(v, "a"), 0xff), *b = fill(v, by_id(v, "b"), 0xff);
     const sb_command *c = fill(v, by_id(v, "c"), 0xff), *d = fill(v, by_id(v, "d"), 0xff);
-    assert(a->x == 25 && a->w == 29 && a->y == 18 && a->h == 24);
+    /* The 29px item centers at 25.5px in an 80px track. */
+    assert(a->x == 26 && a->w == 29 && a->y == 18 && a->h == 24);
     assert(b->x == 71 && b->w == 9);
     assert(c->x == 0 && c->w == 80 && c->h == 44);
     assert(d->x == 0 && d->w == 4);

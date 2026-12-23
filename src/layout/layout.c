@@ -1510,6 +1510,11 @@ static int flex_proportion(int amount, uint64_t prefix, uint64_t total) {
     if (remainder >= total / 2 + total % 2) ++quotient;
     return (int)quotient;
 }
+/* Snap a half-pixel center toward the greater physical coordinate.
+ * C division already rounds a negative half toward zero. */
+static int64_t centered_offset(int64_t spare) {
+    return spare / 2 + (spare > 0 && spare % 2);
+}
 /* Cumulative offsets distribute rounding error without changing the total. */
 static int justify_offset(sb_justify value, int spare, size_t count, size_t index) {
     uint64_t n = count, i = index;
@@ -1518,7 +1523,7 @@ static int justify_offset(sb_justify value, int spare, size_t count, size_t inde
     case SB_JUSTIFY_RIGHT:
     case SB_JUSTIFY_FLEX_END:
     case SB_JUSTIFY_END: return spare;
-    case SB_JUSTIFY_CENTER: return spare / 2;
+    case SB_JUSTIFY_CENTER: return (int)centered_offset(spare);
     case SB_JUSTIFY_BETWEEN:
         return count > 1 ? flex_proportion(spare, i, n - 1) : 0;
     case SB_JUSTIFY_AROUND:
@@ -1710,7 +1715,7 @@ static int align_row_item(flow *f, flex_item *item, int end) {
         if (spare > INT_MAX) return error(f->layout, "alignment overflow");
         return stretch_row_item(f->layout, &item->box, (int)spare);
     } else if (item->align == SB_ITEM_END || item->align == SB_ITEM_FLEX_END) delta = spare;
-    else if (item->align == SB_ITEM_CENTER) delta = spare / 2;
+    else if (item->align == SB_ITEM_CENTER) delta = centered_offset(spare);
     return delta ? translate_commands(f->layout, item->first, item->after, 0, delta) : 0;
 }
 /* Automatic text bases use the same metrics as fit-content. */
@@ -1850,10 +1855,12 @@ static sb_justify flex_distribution(sb_justify value, bool reverse) {
 
 /* Positional end and center can overflow. Space distribution falls back
  * to the line origin once there is no positive space left. */
-static int content_offset(sb_justify mode, int spare, size_t count, size_t index) {
+static int content_offset(sb_justify mode, int spare, size_t count, size_t index, bool reverse) {
+    if (mode == SB_JUSTIFY_CENTER)
+        return (int)(reverse ? -centered_offset(-(int64_t)spare) : centered_offset(spare));
     if (spare >= 0) return justify_offset(mode, spare, count, index);
     if (mode == SB_JUSTIFY_END || mode == SB_JUSTIFY_FLEX_END) return spare;
-    return mode == SB_JUSTIFY_CENTER ? spare / 2 : 0;
+    return 0;
 }
 
 static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int gap) {
@@ -1875,7 +1882,7 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
             if (n->style.margin[reverse ? 1 : 3] == SB_MARGIN_AUTO) ++margins_before;
             align = flex_proportion(spare, margins_before, line->auto_margins);
             if (n->style.margin[reverse ? 3 : 1] == SB_MARGIN_AUTO) ++margins_before;
-        } else align = content_offset(justify, spare, line->count, placed);
+        } else align = content_offset(justify, spare, line->count, placed, reverse);
         if (signed_coordinate(f->layout, (int64_t)item->extra + base, &available)) return -1;
         sb_layer *before = f->layout->layers;
         item->first = f->layout->count;
@@ -1923,7 +1930,7 @@ static int position_flex_lines(flow *f, const sb_style *style, flex_line *lines,
             int upto = flex_proportion(spare, index + 1, count);
             if (add(f->layout, size, upto - stretched, &size)) return -1;
             stretched = upto;
-        } else offset = content_offset(mode, spare, count, index);
+        } else offset = content_offset(mode, spare, count, index, style->wrap_reverse);
         int64_t shift = (int64_t)cursor + offset;
         if (style->wrap_reverse) shift = extent - shift - size;
         if (style->flex_column) {
@@ -2049,7 +2056,7 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
     size_t index = count, fixed = style->grid_row_count;
     for (grid_row *row = pending; row; row = row->previous) {
         --index;
-        int end = row->end, offset = content_offset(style->align_content, spare, count, index);
+        int end = row->end, offset = content_offset(style->align_content, spare, count, index, false);
         /* Only implicit auto tracks can grow in this subset. */
         if (style->align_content == SB_JUSTIFY_STRETCH && spare > 0 && index >= fixed) {
             offset = flex_proportion(spare, index - fixed, count - fixed);
@@ -2155,7 +2162,7 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
             if (s->margin[style->flex_reverse ? 2 : 0] == SB_MARGIN_AUTO) ++margins;
             offset = flex_proportion(spare, margins, line->auto_margins);
             if (s->margin[style->flex_reverse ? 0 : 2] == SB_MARGIN_AUTO) ++margins;
-        } else offset = content_offset(mode, spare, line->count, index);
+        } else offset = content_offset(mode, spare, line->count, index, style->flex_reverse);
         int64_t dy = (int64_t)cursor + offset;
         if (style->flex_reverse) dy = height - dy - advance;
 
@@ -2173,7 +2180,7 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
                    !s->max_width && extra > 0) {
             if (extra > INT_MAX) return error(f->layout, "column alignment overflow");
             if (stretch_column_item(f->layout, &item->box, (int)extra)) return -1;
-        } else if (item->align == SB_ITEM_CENTER) dx += extra / 2;
+        } else if (item->align == SB_ITEM_CENTER) dx += centered_offset(extra);
         else if (item->align == SB_ITEM_END ||
                  (item->align == SB_ITEM_FLEX_END && !style->wrap_reverse) ||
                  ((item->align == SB_ITEM_FLEX_START || item->align == SB_ITEM_STRETCH) &&
@@ -2373,7 +2380,7 @@ static int grid_children(flow *f, size_t node) {
                              justify == SB_ITEM_FLEX_END)) {
             int64_t dx = (int64_t)track_x[col] + track_width[col] - row[col].box.x -
                          row[col].box.width - margins[1];
-            if (justify == SB_ITEM_CENTER) dx /= 2;
+            if (justify == SB_ITEM_CENTER) dx = centered_offset(dx);
             if (dx && translate_commands(f->layout, first, f->layout->count, dx, 0)) return -1;
         }
         descendant_layer = before != f->layout->layers;
