@@ -20,8 +20,34 @@ static void compare(sb_view *soft, sb_view *hard, int width, int scale, int scro
     assert(!sb_srvrui_paint(soft, &left, area, scroll));
     assert(!sb_srvrui_paint(hard, &right, area, scroll));
     assert(!memcmp(a, b, bytes));
+    int ink = 0;
+    for (int y = 0; y < HEIGHT * scale; ++y)
+        for (int x = 0; x < width * scale; ++x)
+            if (a[y * stride + x] != 0xffffff) ++ink;
+    assert(ink > 0);
     free(a);
     free(b);
+}
+
+static void wbr_pixels(void) {
+    const char *actual = "<p><a href='#x'>WWWW<wbr>WWWW</a></p>";
+    const char *reference[] = {"<p><a href='#x'>WWWW<br>WWWW</a></p>",
+                               "<p><a href='#x'>WWWW<span>WWWW</span></a></p>"};
+    for (int wide = 0; wide < 2; ++wide) {
+        sb_view *a = sb_srvrui_create(NULL), *b = sb_srvrui_create(NULL);
+        assert(a && b && !sb_view_load_html(a, actual, strlen(actual)) &&
+               !sb_view_load_html(b, reference[wide], strlen(reference[wide])));
+        int single = a->measure(a->context, 16, "WWWW").width;
+        int width = wide ? 2 * single : single;
+        assert(!sb_view_layout(a, width) && !sb_view_layout(b, width));
+        assert(!strcmp(sb_view_text(a), "WWWWWWWW"));
+        assert(sb_view_height(a) == sb_view_height(b));
+        compare(a, b, width, 1, 0);
+        assert(!sb_view_select(a, 1, 7));
+        assert(!sb_view_select(b, 1, wide ? 7 : 8));
+        compare(a, b, width, 2, 0);
+        sb_view_destroy(a); sb_view_destroy(b);
+    }
 }
 
 static void sweep(const char *path) {
@@ -46,6 +72,7 @@ static void sweep(const char *path) {
 int main(int argc, char **argv) {
     assert(argc == 1 || (argc == 3 && !strcmp(argv[2], "--sweep")));
     if (argc == 3) sweep(argv[1]);
+    wbr_pixels();
     const char *word = "<p style='line-height:2;overflow-wrap:anywhere'>"
                        "<a href='#x'>WWWWWWWWWW</a></p>";
     const char *lines = "<p style='line-height:2'><a href='#x'>WWWW<br>WWWW<br>WW</a></p>";

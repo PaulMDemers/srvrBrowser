@@ -1081,6 +1081,14 @@ static int children(flow *f, size_t node) {
                 if (flush_word(f) || flush_line(f, false)) return -1;
                 f->pending_space = false;
             }
+        } else if (!strcmp(n->tag, "wbr") && n->style.display == SB_INLINE) {
+            /* End the current unbreakable run without adding a space. The
+             * next run wraps only if it does not fit on the current line. */
+            if (!n->style.pre) {
+                if (flush_word(f)) return -1;
+                reset_break_state(f);
+            }
+            if (((n->id && *n->id) || (n->name && *n->name)) && marker(f, i)) return -1;
         } else if (!strcmp(n->tag, "br")) {
             int above = 0, below = 0;
             if (flush_word(f)) return -1;

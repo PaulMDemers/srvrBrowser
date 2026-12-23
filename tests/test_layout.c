@@ -771,6 +771,60 @@ static void relative_position_checks(void) {
     assert(before == 1 && after == 1 && l.layers);
     sb_release(&l.arena); sb_view_destroy(v);
 }
+static void wbr_checks(void) {
+    const char *html = "<p><a href='#target'>abcd<wbr>efgh</a></p>";
+    sb_view *v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)));
+    for (int pass = 0; pass < 2; ++pass) {
+        assert(!sb_view_layout(v, pass ? 100 : 25));
+        assert(!strcmp(sb_view_text(v), "abcdefgh"));
+        assert(!sb_view_select(v, 0, 8));
+        size_t length;
+        const char *selected = sb_view_selection(v, &length);
+        assert(selected && length == 8 && !memcmp(selected, "abcdefgh", 8));
+        const sb_command *first = NULL, *second = NULL;
+        for (size_t i = 0; i < v->layout.count; ++i) {
+            const sb_command *c = &v->layout.commands[i];
+            if (c->op == SB_TEXT && !strcmp(c->text, "abcd")) first = c;
+            if (c->op == SB_TEXT && !strcmp(c->text, "efgh")) second = c;
+        }
+        assert(first && second && first->x == 0 && first->y == 0);
+        assert(second->x == (pass ? 20 : 0) && second->y == (pass ? 0 : 16));
+        assert(first->link && first->link == second->link);
+        assert(sb_view_link_at(v, first->x + 1, first->y + 1) == first->link);
+        assert(sb_view_link_at(v, second->x + 1, second->y + 1) == first->link);
+    }
+    sb_view_destroy(v);
+    const char *other[] = {"<p>abcd<wbr hidden>efgh</p>",
+                           "<p style='white-space:pre'>abcd<wbr>efgh</p>"};
+    for (size_t k = 0; k < sizeof(other) / sizeof(other[0]); ++k) {
+        v = sb_view_create(metrics, NULL, NULL);
+        assert(v && !sb_view_load_html(v, other[k], strlen(other[k])) && !sb_view_layout(v, 25));
+        assert(!strcmp(sb_view_text(v), "abcdefgh"));
+        assert(sb_view_text_y(v, 0) == sb_view_text_y(v, 4));
+        sb_view_destroy(v);
+    }
+    {
+        const char *input = "<p><a href='#x'><span>ab </span><wbr id=spot>"
+                            "<span>cd</span></a></p>";
+        v = sb_view_create(metrics, NULL, NULL);
+        assert(v && !sb_view_load_html(v, input, strlen(input)) && !sb_view_layout(v, 40));
+        assert(!strcmp(sb_view_text(v), "ab cd") && !sb_view_select(v, 0, 5));
+        size_t len;
+        const char *selection = sb_view_selection(v, &len);
+        assert(selection && len == 5 && !memcmp(selection, "ab cd", 5));
+        const sb_command *before = NULL, *after = NULL;
+        for (size_t i = 0; i < v->layout.count; ++i) {
+            const sb_command *c = &v->layout.commands[i];
+            if (c->op == SB_TEXT && !strcmp(c->text, "ab")) before = c;
+            if (c->op == SB_TEXT && !strcmp(c->text, "cd")) after = c;
+        }
+        assert(before && after && before->x == 0 && after->x == 15 && after->y == 0);
+        assert(sb_view_fragment_y(v, "#spot") == 0);
+        assert(sb_view_link_at(v, 1, 1) == sb_view_link_at(v, 16, 1));
+        sb_view_destroy(v);
+    }
+}
 static void overflow_checks(void) {
     sb_view *v = sb_view_create(metrics, NULL, NULL);
     sb_node n[2]; sb_document d = {0}; sb_layout l = {0};
@@ -909,6 +963,7 @@ static void percentage_image_position_checks(void) {
     assert(found == 1); sb_release(&l.arena); sb_view_destroy(v);
 }
 int main(void) {
+    wbr_checks();
     percentage_image_position_checks();
     percentage_padding_checks();
     asymmetric_padding_checks();
