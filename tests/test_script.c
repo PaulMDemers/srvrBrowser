@@ -1286,6 +1286,7 @@ int main(void) {
     assert(!strcmp(sb_script_status_name(SB_SCRIPT_LIMIT), "LimitError"));
     assert(!strcmp(sb_script_status_name(SB_SCRIPT_CANCELLED), "Cancelled"));
     assert(!strcmp(sb_script_status_name(SB_SCRIPT_INVALID), "InvalidArgument"));
+    assert(!strcmp(sb_script_status_name(SB_SCRIPT_INVALID_CHARACTER), "InvalidCharacterError"));
     number("const minutes = 12; let total = minutes * 2; total = total + 3; total;", 27);
     number("1 - 2 - 3;", -4);
     number("-0;", -0.0);

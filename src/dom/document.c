@@ -152,11 +152,24 @@ static bool string_result(program *p, const char *attribute, size_t index,
     return true;
 }
 
+#define CLASSLIST_BASE (SIZE_MAX / 2)
+
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
     if (payload) return dom_read_event(p, key, base, payload, out);
     size_t offset = key->offset, length = key->name.length;
     unsigned method = 0;
+    if (id >= CLASSLIST_BASE && id != SIZE_MAX) {
+        if (id - CLASSLIST_BASE >= document(p)->count)
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
+        if (js_matches(p, offset, length, "add")) method = DOM_CLASS_ADD;
+        else if (js_matches(p, offset, length, "remove")) method = DOM_CLASS_REMOVE;
+        else if (js_matches(p, offset, length, "contains")) method = DOM_CLASS_CONTAINS;
+        if (!method) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported classList property");
+        *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = method,
+                          .receiver = key->token == JS_LPAREN ? id : 0};
+        return true;
+    }
     if (id == 1 && js_matches(p, offset, length, "documentElement"))
         return js_host_object(p, 2, offset, out);
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
@@ -178,6 +191,11 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported document property");
     size_t index = id - 2;
     const sb_node *node = &document(p)->nodes[index];
+    if (node->tag && js_matches(p, offset, length, "classList")) {
+        if (index >= SIZE_MAX - CLASSLIST_BASE - 1)
+            return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many elements");
+        return js_host_object(p, CLASSLIST_BASE + index, offset, out);
+    }
     /* Reflect attribute presence even when the control is disabled. */
     if (node->tag && js_matches(p, offset, length, "readOnly") && !strcmp(node->tag, "input")) {
         *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = node->readonly};
@@ -352,6 +370,189 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
     return string_result(p, value, index, offset, out);
 }
 
+/* Token lists borrow the current class string until a complete replacement has
+ * been prepared. This keeps caught validation errors atomic. */
+typedef struct { const char *bytes; size_t length; bool keep; } class_token;
+
+static bool class_space(unsigned c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+static void free_replacement(program *p, replacement *r) {
+    p->live_bytes -= r->capacity;
+    free(r->bytes);
+    *r = (replacement){0};
+}
+
+static bool token_equal(program *p, const class_token *token, const char *bytes,
+                        size_t length, size_t offset, bool *equal) {
+    *equal = false;
+    if (token->length != length) return true;
+    for (size_t i = 0; i < length; ++i) {
+        if (!(i % 64) && !js_step(&p->s, offset)) return false;
+        if (token->bytes[i] != bytes[i]) return true;
+    }
+    *equal = true;
+    return true;
+}
+
+static bool class_method(program *p, js_value callee, const js_value *args, size_t argc,
+                         size_t offset, js_value *out) {
+    if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
+        callee.receiver - CLASSLIST_BASE >= document(p)->count)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
+    size_t index = callee.receiver - CLASSLIST_BASE;
+    dom_binding *dom = binding_for(p);
+    const sb_node *node = &document(p)->nodes[index];
+    if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
+    bool contains = callee.method == DOM_CLASS_CONTAINS;
+    if (contains && !argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing token");
+    size_t arguments = contains ? 1 : argc;
+    if (!contains && (!sb_class_update_target(document(p), index) ||
+                      (dom->target && dom->target != index)))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
+    if (arguments > SIZE_MAX / sizeof(replacement))
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many tokens");
+    replacement *values = arguments ? js_reserve(p, arguments, sizeof(*values), offset) : NULL;
+    if (arguments && !values) return false;
+    bool ok = false;
+    for (size_t a = 0; a < arguments; ++a) {
+        if (args[a].kind != SB_SCRIPT_STRING) {
+            js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a string token");
+            goto done;
+        }
+        const js_string *s = args[a].string;
+        if (!contains && !s->length) {
+            js_raise(&p->s, SB_SCRIPT_SYNTAX, offset, "empty token");
+            goto done;
+        }
+        for (size_t i = 0; i < s->length; ++i) {
+            if (!(i % 64) && !js_step(&p->s, offset)) goto done;
+            if (!contains && class_space(s->units[i])) {
+                js_raise(&p->s, SB_SCRIPT_INVALID_CHARACTER, offset, "whitespace in token");
+                goto done;
+            }
+        }
+        if (!copy_string(p, &values[a], s, offset)) goto done;
+    }
+    /* Polls above can invalidate a document; a successful poll preserves it. */
+    node = &document(p)->nodes[index];
+    const char *source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    bool present = (dom->target == index && dom->classes.bytes) || node->mutation_classes;
+    if (!present) for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (!js_step(&p->s, offset)) goto done;
+        if (!strcmp(a->name, "class")) { present = true; break; }
+    }
+    size_t count = 0, source_length = 0, starts = 0;
+    bool in_token = false;
+    while (source[source_length]) {
+        if (!(source_length % 64) && !js_step(&p->s, offset)) goto done;
+        bool space = class_space((unsigned char)source[source_length]);
+        if (!space && !in_token) ++starts;
+        in_token = !space;
+        ++source_length;
+    }
+    if (contains) {
+        size_t wanted = strlen(values[0].bytes), pos = 0;
+        bool found = false;
+        while (pos < source_length) {
+            while (pos < source_length && class_space((unsigned char)source[pos])) {
+                if (!(pos % 64) && !js_step(&p->s, offset)) goto done;
+                ++pos;
+            }
+            size_t start = pos;
+            while (pos < source_length && !class_space((unsigned char)source[pos])) {
+                if (!(pos % 64) && !js_step(&p->s, offset)) goto done;
+                ++pos;
+            }
+            if (pos == start) break;
+            class_token token = {source + start, pos - start, true};
+            if (!token_equal(p, &token, values[0].bytes, wanted, offset, &found)) goto done;
+            if (found) break;
+        }
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = found};
+        ok = true;
+        goto done;
+    }
+    if (starts > SIZE_MAX - arguments - 1) {
+        js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many class tokens");
+        goto done;
+    }
+    size_t capacity = starts + arguments + 1;
+    if (capacity > SIZE_MAX / sizeof(class_token)) {
+        js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many class tokens");
+        goto done;
+    }
+    class_token *tokens = js_reserve(p, capacity, sizeof(*tokens), offset);
+    if (!tokens) goto done;
+    size_t i = 0;
+    while (i < source_length) {
+        if (!js_step(&p->s, offset)) goto tokens_done;
+        while (i < source_length && class_space((unsigned char)source[i])) {
+            if (!(i % 64) && !js_step(&p->s, offset)) goto tokens_done;
+            ++i;
+        }
+        size_t start = i;
+        while (i < source_length && !class_space((unsigned char)source[i])) {
+            if (!(i % 64) && !js_step(&p->s, offset)) goto tokens_done;
+            ++i;
+        }
+        if (i == start) break;
+        bool duplicate = false;
+        for (size_t j = 0; j < count; ++j) {
+            if (!js_step(&p->s, offset) ||
+                !token_equal(p, &tokens[j], source + start, i - start, offset, &duplicate)) goto tokens_done;
+            if (duplicate) break;
+        }
+        if (!duplicate) tokens[count++] = (class_token){source + start, i - start, true};
+    }
+    for (size_t a = 0; a < arguments; ++a) {
+        size_t length = strlen(values[a].bytes), found = count;
+        for (size_t j = 0; j < count; ++j) {
+            bool equal;
+            if (!js_step(&p->s, offset) ||
+                !token_equal(p, &tokens[j], values[a].bytes, length, offset, &equal)) goto tokens_done;
+            if (equal) { found = j; break; }
+        }
+        if (callee.method == DOM_CLASS_REMOVE) {
+            if (found != count) tokens[found].keep = false;
+        } else if (found == count) tokens[count++] = (class_token){values[a].bytes, length, true};
+    }
+    size_t total = 0, kept = 0;
+    for (size_t j = 0; j < count; ++j) if (tokens[j].keep) {
+        if (tokens[j].length > SIZE_MAX - total - (kept != 0)) {
+            js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "class string too long");
+            goto tokens_done;
+        }
+        total += tokens[j].length + (kept++ != 0);
+    }
+    if (present || total) {
+        if (total == SIZE_MAX) { js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "class string too long"); goto tokens_done; }
+        replacement next = {js_reserve(p, 1, total + 1, offset), total + 1};
+        if (!next.bytes) goto tokens_done;
+        size_t pos = 0;
+        for (size_t j = 0; j < count; ++j) if (tokens[j].keep) {
+            if (pos) next.bytes[pos++] = ' ';
+            memcpy(next.bytes + pos, tokens[j].bytes, tokens[j].length);
+            pos += tokens[j].length;
+        }
+        next.bytes[pos] = 0;
+        free_replacement(p, &dom->classes);
+        dom->classes = next;
+        dom->target = index;
+    }
+    *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    ok = true;
+tokens_done:
+    p->live_bytes -= capacity * sizeof(*tokens);
+    free(tokens);
+done:
+    for (size_t a = 0; a < arguments; ++a) free_replacement(p, &values[a]);
+    p->live_bytes -= arguments * sizeof(*values);
+    free(values);
+    return ok;
+}
+
 /* Charge one script step per unit of selector work. A poll can replace or
  * destroy the view, so cleanup uses an independent scratch arena. */
 typedef struct {
@@ -411,6 +612,9 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
 
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
+    if (callee.method == DOM_CLASS_ADD || callee.method == DOM_CLASS_REMOVE ||
+        callee.method == DOM_CLASS_CONTAINS)
+        return class_method(p, callee, args, argc, offset, out);
     if (callee.method == DOM_PREVENT_DEFAULT) {
         dom_event *event = js_host_payload(callee);
         if (!event) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid event receiver");

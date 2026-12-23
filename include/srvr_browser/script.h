@@ -12,7 +12,8 @@ extern "C" {
 typedef enum {
     SB_SCRIPT_OK, SB_SCRIPT_SYNTAX, SB_SCRIPT_REFERENCE, SB_SCRIPT_TYPE,
     SB_SCRIPT_LIMIT, SB_SCRIPT_CANCELLED, SB_SCRIPT_INVALID,
-    SB_SCRIPT_UNCAUGHT /* Explicit throw with no enclosing handler. */
+    SB_SCRIPT_UNCAUGHT, /* Explicit throw with no enclosing handler. */
+    SB_SCRIPT_INVALID_CHARACTER /* DOM token contains ASCII whitespace. */
 } sb_script_status;
 
 typedef enum {

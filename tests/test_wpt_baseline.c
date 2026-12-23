@@ -11,6 +11,7 @@ typedef enum { PASS, FAIL, SKIP } result;
 typedef struct pair pair;
 static void solid_blocks(const pair *p, const uint32_t *reference, int height);
 static void green_square_with_ink(const pair *p, const uint32_t *reference, int height);
+static void grid_cyan_magenta(const pair *p, const uint32_t *reference, int height);
 static void black_text_without_red(const pair *p, const uint32_t *reference, int height);
 static void wrapped_rows(const pair *p, const uint32_t *reference, int height);
 static void gradient_ramp(const pair *p, const uint32_t *reference, int height);
@@ -74,6 +75,16 @@ struct pair {
     {"css/CSS2/zindex/z-index-" number ".xht", "css/CSS2/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/css-grid/grid-items/grid-item-percentage-size-in-positioned-grid-001.html",
+     "css/css-grid/grid-items/grid-item-percentage-size-in-positioned-grid-001-ref.html",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
+    {"css/css-grid/grid-items/grid-minimum-size-grid-items-010.html", "css/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
+    {"css/css-grid/grid-items/grid-minimum-size-grid-items-019.html", "css/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
+    {"css/css-grid/grid-definition/grid-item-grid-container-percentage-rows-001.html",
+     "css/css-grid/grid-definition/grid-item-grid-container-percentage-rows-001-ref.html",
+     PASS, NULL, grid_cyan_magenta, 0, 0, 0, 0},
     {"css/css-grid/grid-items/grid-item-containing-block-003.html", "css/reference/ref-filled-green-100px-square.xht",
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     {"css/css-grid/grid-items/grid-item-containing-block-004.html", "css/reference/ref-filled-green-100px-square.xht",
@@ -463,6 +474,28 @@ static void green_square_with_ink(const pair *p, const uint32_t *reference, int 
     for (int i = 0; i < WIDTH * height; ++i)
         if (reference[i] == 0x000000) ++ink;
     assert(ink > 0);
+}
+
+static void grid_cyan_magenta(const pair *p, const uint32_t *reference, int height) {
+    (void)p;
+    int left = -1, top = -1, cyan = 0, magenta = 0, ink = 0;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        uint32_t pixel = reference[i];
+        assert(pixel != 0xff0000);
+        if (pixel == 0x00ffff) {
+            if (left < 0) { left = i % WIDTH; top = i / WIDTH; }
+            ++cyan;
+        } else if (pixel == 0xff00ff) ++magenta;
+        else if (pixel == 0) ++ink;
+    }
+    assert(left >= 5 && top >= 5 && left + 205 <= WIDTH && top + 205 <= height);
+    assert(cyan == 20000 && magenta == 20000 && ink > 4100);
+    for (int y = -5; y < 205; ++y)
+        for (int x = -5; x < 205; ++x) {
+            uint32_t expected = x < 0 || x >= 200 || y < 0 || y >= 200 ? 0 :
+                                y < 100 ? 0x00ffff : 0xff00ff;
+            assert(reference[(top + y) * WIDTH + left + x] == expected);
+        }
 }
 
 static void black_text_without_red(const pair *p, const uint32_t *reference, int height) {

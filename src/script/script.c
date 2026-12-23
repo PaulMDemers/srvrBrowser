@@ -29,6 +29,7 @@ const char *sb_script_status_name(sb_script_status status) {
         case SB_SCRIPT_CANCELLED: return "Cancelled";
         case SB_SCRIPT_INVALID: return "InvalidArgument";
         case SB_SCRIPT_UNCAUGHT: return "UncaughtException";
+        case SB_SCRIPT_INVALID_CHARACTER: return "InvalidCharacterError";
     }
     return "Unknown";
 }

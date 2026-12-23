@@ -1,0 +1,103 @@
+#include <srvr_browser/script_dom.h>
+#include <assert.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+
+static sb_metrics measure(void *context, int size, const char *text) {
+    (void)context;
+    return (sb_metrics){(int)strlen(text) * 8, size, 4};
+}
+
+static void call(sb_script_realm *realm, const char *name, sb_script_status status, int boolean) {
+    sb_script_result result;
+    assert(sb_script_realm_call(realm, name, strlen(name), &result) == status);
+    if (boolean) assert(result.kind == SB_SCRIPT_BOOLEAN && result.number == 1);
+    sb_script_result_dispose(&result);
+}
+
+static void long_token(void) {
+    size_t n = 4096;
+    char *token = malloc(n + 1), *html = malloc(n + 64), *script = malloc(n + 128);
+    assert(token && html && script);
+    memset(token, 'x', n);
+    token[n] = 0;
+    snprintf(html, n + 64, "<div id=a class='%s'>A</div>", token);
+    snprintf(script, n + 128, "let a=document.getElementById('a');"
+             "function check(){return a.classList.contains('%s');}", token);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "check", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+    free(token); free(html); free(script);
+}
+
+int main(void) {
+    const char html[] = "<div id=a class='  Alpha Alpha beta&#9;'>A</div><div id=b>B</div>";
+    const char script[] =
+        "let a=document.getElementById('a'); let b=document.getElementById('b');"
+        "let list=a.classList;"
+        "function initial(){return list===a.classList && list!==b.classList && "
+        "list.contains('Alpha') && !list.contains('alpha') && !list.contains('') && !list.contains('a b');}"
+        "function add(){list.add('beta','new','new'); return a.className==='Alpha beta new' && "
+        "a.getAttribute('class')==='Alpha beta new' && list.contains('new');}"
+        "function added(){return list.contains('new') && a.className==='Alpha beta new';}"
+        "function atomic(){try{list.add('fresh','');}catch(e){if(e.name!=='SyntaxError')return false;}"
+        "try{list.add('fresh','bad token');}catch(e){return e.name==='InvalidCharacterError' && "
+        "!list.contains('fresh') && a.className==='Alpha beta new';}return false;}"
+        "function badEmpty(){list.add('');}"
+        "function badSpace(){list.remove('x\\ty');}"
+        "function remove(){list.remove('Alpha','new','new');return a.className==='beta';}"
+        "function missing(){b.classList.add();b.classList.remove();b.classList.remove('x');"
+        "return !b.hasAttribute('class');}"
+        "function named(){a.className='fromName';return list.contains('fromName') && !list.contains('beta');}"
+        "function listAfterName(){return list.contains('fromName') && a.className==='fromName';}"
+        "function listWrite(){list.add('fromList');return a.className==='fromName fromList';}"
+        "function classAfterList(){return a.className==='fromName fromList' && list.contains('fromList');}"
+        "function twoTargets(){list.add('pending');try{b.classList.add('forbidden');}"
+        "catch(e){return e.name==='TypeError' && list.contains('pending') && !b.hasAttribute('class');}return false;}"
+        "function pendingDone(){return list.contains('pending') && !b.hasAttribute('class');}"
+        "function empty(){b.classList.add('x');b.classList.remove('x');return b.hasAttribute('class') && b.className==='';}"
+        "function emptyDone(){return b.hasAttribute('class') && b.className==='';}"
+        "function detached(){let f=list.add;try{f('x');}catch(e){return e.name==='TypeError';}return false;}"
+        "function missingArg(){try{list.contains();}catch(e){return e.name==='TypeError';}return false;}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "initial", SB_SCRIPT_OK, 1);
+    call(realm, "detached", SB_SCRIPT_OK, 1);
+    call(realm, "missingArg", SB_SCRIPT_OK, 1);
+    call(realm, "add", SB_SCRIPT_OK, 1);
+    call(realm, "atomic", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "added", SB_SCRIPT_OK, 1);
+    call(realm, "badEmpty", SB_SCRIPT_SYNTAX, 0);
+    call(realm, "badSpace", SB_SCRIPT_INVALID_CHARACTER, 0);
+    call(realm, "remove", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "missing", SB_SCRIPT_OK, 1);
+    call(realm, "named", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "listAfterName", SB_SCRIPT_OK, 1);
+    call(realm, "listWrite", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "classAfterList", SB_SCRIPT_OK, 1);
+    call(realm, "twoTargets", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "pendingDone", SB_SCRIPT_OK, 1);
+    call(realm, "empty", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "emptyDone", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+    long_token();
+    return 0;
+}

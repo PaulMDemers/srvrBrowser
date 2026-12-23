@@ -2154,6 +2154,52 @@ int main(void) {
         nodes[1].inline_css = "grid-template-columns:minmax(1px,1fr);grid-template-columns:none";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid_count == 0 && nodes[1].style.grid_column_min[0] == 0);
+        nodes[1].inline_css =
+            "grid-template:repeat(2,minmax(10px,1fr))/25% 2fr;gap:7px;"
+            "grid:1fr/1fr/bogus;grid-template:2fr/invalid;"
+            "grid-template:invalid/3fr;grid:auto-flow 1fr/20px;";
+        nodes[2].inline_css = "grid-template:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 2 && nodes[1].style.grid_rows[0] == SB_FLEX_ONE &&
+               nodes[1].style.grid_row_min[0] == -10 && nodes[1].style.grid_row_min[1] == -10 &&
+               nodes[1].style.grid_count == 2 && nodes[1].style.grid_columns[0] == SB_GRID_PERCENT + 2500 &&
+               nodes[1].style.grid_columns[1] == 2 * SB_FLEX_ONE && nodes[1].style.gap == 7 &&
+               nodes[1].style.row_gap == 3);
+        assert(nodes[2].style.grid_row_count == 2 && nodes[2].style.grid_row_min[1] == -10 &&
+               nodes[2].style.grid_count == 2 && nodes[2].style.grid_columns[0] == SB_GRID_PERCENT + 2500);
+        nodes[2].inline_css = "grid-template-columns:inherit;grid-template-rows:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[2].style.grid_row_count == 2 && nodes[2].style.grid_row_min[0] == -10 &&
+               nodes[2].style.grid_count == 2 && nodes[2].style.grid_columns[1] == 2 * SB_FLEX_ONE);
+        nodes[1].inline_css = "grid-template-rows:3fr !important;grid:4fr/5fr;"
+                              "grid-template-columns:6fr !important;grid-template:7fr/8fr";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_rows[0] == 3 * SB_FLEX_ONE &&
+               nodes[1].style.grid_columns[0] == 6 * SB_FLEX_ONE);
+        nodes[1].inline_css = "grid-template-rows:3fr !important;gap:7px;grid:4fr/5fr";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_rows[0] == 3 * SB_FLEX_ONE &&
+               nodes[1].style.grid_columns[0] == 5 * SB_FLEX_ONE &&
+               nodes[1].style.gap == 7 && nodes[1].style.row_gap == 3);
+        nodes[1].inline_css = "grid-template-columns:3fr !important;grid-template:4fr/5fr";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_rows[0] == 4 * SB_FLEX_ONE &&
+               nodes[1].style.grid_columns[0] == 3 * SB_FLEX_ONE);
+        nodes[1].inline_css = "grid: none / 2fr";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 0 && nodes[1].style.grid_count == 1 &&
+               nodes[1].style.grid_columns[0] == 2 * SB_FLEX_ONE);
+        nodes[1].inline_css = "grid-template:1fr/none";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 1 && nodes[1].style.grid_rows[0] == SB_FLEX_ONE &&
+               nodes[1].style.grid_count == 0);
+        nodes[1].inline_css = "grid: none / 2fr;grid-template:1fr/none;grid-template:unset";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 0 && nodes[1].style.grid_row_count == 0);
+        nodes[1].inline_css = "grid:1fr/2fr;grid-template-columns:initial;grid-template-rows:unset";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 0 && nodes[1].style.grid_row_count == 0);
+        nodes[2].inline_css = "";
         nodes[1].inline_css = "display:grid; grid-template-columns:none !important; gap:0";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid && nodes[1].style.grid_count == 0 &&

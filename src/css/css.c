@@ -153,7 +153,8 @@ enum {
     FLEX_FLOW,
     FLEX_SHORTHAND,
     OBJECT_POSITION,
-    GAP_SHORTHAND
+    GAP_SHORTHAND,
+    GRID_SHORTHAND
 };
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -1163,6 +1164,8 @@ static int property(const char *s) {
                  {"gap", GAP_SHORTHAND},
                  {"row-gap", ROW_GAP},
                  {"column-gap", COLUMN_GAP},
+                 {"grid-template", GRID_SHORTHAND},
+                 {"grid", GRID_SHORTHAND},
                  {"grid-template-columns", GRID_COLUMNS},
                  {"grid-template-rows", GRID_ROWS},
                  {"flex", FLEX_SHORTHAND},
@@ -1680,8 +1683,8 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
     *out = n;
     return 1;
 }
-static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
-    int32_t tracks[2 * SB_GRID_COLUMNS] = {0};
+static int grid_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *out_count) {
+    memset(tracks, 0, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
     int32_t *minima = tracks + SB_GRID_COLUMNS;
     int count = 0;
     const char *p = text;
@@ -1746,7 +1749,36 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
         if (!count)
             return 0;
     }
+    *out_count = count;
+    return 1;
+}
+static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
+    int32_t tracks[2 * SB_GRID_COLUMNS];
+    int count;
+    if (eq_ascii(text, "inherit")) { memset(tracks, 0, sizeof(tracks)); count = -1; }
+    else if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) {
+        memset(tracks, 0, sizeof(tracks)); count = 0;
+    } else if (!grid_parse(text, tracks, &count)) return 0;
     return set_declaration(a, first, prop, count, imp, tracks);
+}
+static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp) {
+    int32_t rows[2 * SB_GRID_COLUMNS], columns[2 * SB_GRID_COLUMNS];
+    int row_count, column_count;
+    if (eq_ascii(text, "none") || eq_ascii(text, "initial") || eq_ascii(text, "unset") ||
+        eq_ascii(text, "inherit")) {
+        row_count = column_count = eq_ascii(text, "inherit") ? -1 : 0;
+        memset(rows, 0, sizeof(rows));
+        memset(columns, 0, sizeof(columns));
+    } else {
+        char *slash = delimiter(text, "/");
+        if (!*slash) return 0;
+        *slash++ = 0;
+        char *left = trim(text), *right = trim(slash);
+        if (!grid_parse(left, rows, &row_count) || !grid_parse(right, columns, &column_count)) return 0;
+    }
+    if (set_declaration(a, first, GRID_ROWS, row_count, imp, rows) ||
+        set_declaration(a, first, GRID_COLUMNS, column_count, imp, columns)) return -1;
+    return 0;
 }
 static decl *declarations(sb_arena *a, char *s, int *failed) {
     decl *first = NULL;
@@ -1778,6 +1810,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                  p == OBJECT_POSITION ||
                  p == GAP_SHORTHAND) &&
                 shorthand(a, &first, p, v, imp))
+                *failed = 1;
+            else if (p == GRID_SHORTHAND && grid_shorthand(a, &first, v, imp))
                 *failed = 1;
             else if ((p == GRID_COLUMNS || p == GRID_ROWS) && grid_value(a, &first, p, v, imp))
                 *failed = 1;
@@ -2850,14 +2884,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->gap = s->gap_percent ? d->value - BOX_PERCENT - BOX_PERCENT_OFFSET : d->value;
             break;
         case GRID_COLUMNS:
-            s->grid_count = (uint8_t)d->value;
-            memcpy(s->grid_columns, d->tracks, sizeof(s->grid_columns));
-            memcpy(s->grid_column_min, d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_column_min));
+            s->grid_count = d->value < 0 ? (parent ? parent->grid_count : 0) : (uint8_t)d->value;
+            memcpy(s->grid_columns, d->value < 0 && parent ? parent->grid_columns : d->tracks, sizeof(s->grid_columns));
+            memcpy(s->grid_column_min, d->value < 0 && parent ? parent->grid_column_min : d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_column_min));
             break;
         case GRID_ROWS:
-            s->grid_row_count = (uint8_t)d->value;
-            memcpy(s->grid_rows, d->tracks, sizeof(s->grid_rows));
-            memcpy(s->grid_row_min, d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_row_min));
+            s->grid_row_count = d->value < 0 ? (parent ? parent->grid_row_count : 0) : (uint8_t)d->value;
+            memcpy(s->grid_rows, d->value < 0 && parent ? parent->grid_rows : d->tracks, sizeof(s->grid_rows));
+            memcpy(s->grid_row_min, d->value < 0 && parent ? parent->grid_row_min : d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_row_min));
             break;
         case FLEX_GROW:
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;
