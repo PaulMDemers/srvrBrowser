@@ -1,0 +1,244 @@
+#ifndef SB_INTERNAL_H
+#define SB_INTERNAL_H
+#include <srvr_browser/view.h>
+#include <srvr_browser/accessibility.h>
+#include <stdbool.h>
+#include <limits.h>
+#include <string.h>
+
+typedef struct sb_chunk sb_chunk;
+typedef struct { sb_view *view; sb_chunk *chunks; } sb_arena;
+typedef enum { SB_INLINE, SB_BLOCK, SB_NONE } sb_display;
+typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER } sb_fit;
+typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
+typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
+typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT } sb_text_align;
+enum { SB_GRID_COLUMNS = 8 };
+typedef struct {
+    sb_display display;
+    bool flex_row, flex_auto_basis, grid;
+    uint8_t grid_count, grid_row_count;
+    int16_t grid_columns[SB_GRID_COLUMNS]; /* positive fr, negative fixed CSS px */
+    int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */
+    int row_gap;
+    int gap, flex; /* horizontal gap in CSS px, positive flex grow weight */
+    int font_size, padding;
+    sb_line_kind line_kind;
+    sb_text_align text_align;
+    int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
+    uint32_t color, background;
+    bool has_background;
+    bool pre, border_box, overflow_wrap;
+    /* 0 means auto/unconstrained, positive px, negative percent, INT_MIN zero. */
+    int width, max_width;
+    int height, max_height;
+    bool clip_overflow;
+    int8_t object_x, object_y; /* percentage points from the default 50% */
+    sb_fit object_fit;
+    int margin[4]; /* top, right, bottom, left, with -1 for auto */
+    int border;
+    uint32_t border_color;
+    sb_position position;
+    int inset[4]; /* top, right, bottom, left in signed CSS px */
+    unsigned inset_mask; /* bit set for a specified length, clear for auto */
+    int z_index;
+} sb_style;
+
+enum { SB_FIELD_CAPACITY = 1025 };
+typedef struct {
+    char data[SB_FIELD_CAPACITY];
+    size_t anchor, focus;
+    bool dirty, user_edited;
+    int min_length, max_length;
+} sb_field;
+
+enum { SB_OPTION_LIMIT = 32 };
+typedef struct {
+    const char *label, *value;
+    bool disabled;
+} sb_option;
+typedef struct {
+    size_t count, selected;
+    sb_option options[SB_OPTION_LIMIT];
+} sb_choice;
+
+/* Root is index zero. Child/sibling zero means none. Nodes in parent-first order.
+ * Lowercase tag (NULL for text nodes). Optional link and resource attributes are nullable.
+ * Text is on text nodes, including children of style and title elements. */
+typedef struct {
+    const char *tag, *text, *id, *classes, *inline_css;
+    const char *href, *name, *src, *alt, *rel, *sheet;
+    const char *type, *value, *label_for, *aria_label;
+    const char *action, *method, *enctype, *button;
+    size_t form;
+    bool form_override, required, novalidate, readonly;
+    size_t labeled_control;
+    bool checkbox, checked, disabled;
+    bool list_reversed, has_list_number;
+    int list_number;
+    sb_field *field;
+    sb_choice *choice;
+    bool selected, multiple;
+    const char *option_label, *select_size;
+    int image_width, image_height;
+    int hint_width, hint_height; /* img attributes, encoded like CSS pixel lengths */
+    uint32_t *pixels;
+    size_t parent, first, last, next;
+    size_t mutation_text_node; /* Stable detached text child when the value is empty. */
+    bool mutation_classes, mutation_text;
+    sb_style style;
+} sb_node;
+typedef struct {
+    sb_arena arena;
+    sb_node *nodes;
+    size_t count, capacity;
+    const char *title;
+    int has_media;
+} sb_document;
+
+typedef enum { SB_FILL, SB_TEXT, SB_PUSH_CLIP, SB_POP_CLIP, SB_MARKER, SB_IMAGE, SB_CHECKBOX, SB_FIELD, SB_CHOICE, SB_BUTTON } sb_op;
+static inline bool sb_control_op(sb_op op) {
+    return op == SB_CHECKBOX || op == SB_FIELD || op == SB_CHOICE || op == SB_BUTTON;
+}
+static inline bool sb_control_node(const sb_node *node) {
+    return node->checkbox || node->field || node->choice || node->button;
+}
+/* Borrow the committed value independently of submission eligibility. */
+const char *sb_control_value(const sb_node *node);
+int sb_form_invalid(const sb_view *v, size_t submitter);
+typedef struct {
+    sb_op op;
+    int x, y, w, h; /* logical document coordinates, text uses top-of-line */
+    uint32_t color;
+    int font_size;
+    bool fully_clipped; /* text outside all visible pixels of the document */
+    const char *text;
+    size_t node, link;
+    size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */
+} sb_command;
+typedef struct sb_layer {
+    size_t first, after, parent_clip;
+    int z;
+    struct sb_layer *next;
+} sb_layer;
+typedef struct { int x, y, w, h; } sb_ax_box;
+typedef struct {
+    sb_ax_role role;
+    const char *name;
+} sb_ax_entry;
+typedef struct {
+    sb_arena arena;
+    sb_ax_entry *entries;
+    sb_ax_box *boxes;
+    size_t *order;
+    size_t count;
+} sb_ax_index;
+int sb_ax_geometry(const sb_view *v, sb_ax_box *boxes);
+int sb_ax_names(const sb_view *v, const sb_ax_box *boxes, sb_ax_entry *entries, sb_arena *arena);
+
+typedef struct {
+    sb_arena arena;
+    sb_ax_index ax;
+    sb_command *commands;
+    size_t count, capacity;
+    sb_layer *layers;
+    size_t *paint_order;
+    int width, height, zoom;
+    size_t canvas_source; /* One-based node whose background paints the canvas. Zero means white. */
+    int *target_y, *interactive_y;
+    char *plain_text;
+    size_t text_length;
+    unsigned char *graphemes; /* Optional byte-indexed set of valid text boundaries. */
+} sb_layout;
+
+/* Keep logical text and keyboard traversal in document order. Only painting
+ * and point queries use the optional visual order. */
+static inline sb_command *sb_paint_at(const sb_layout *layout, size_t index) {
+    return &layout->commands[layout->paint_order ? layout->paint_order[index] : index];
+}
+
+/* Only absolute pixel lengths pass through this conversion. Percentage
+ * lengths resolve against the already scaled containing block. */
+static inline int sb_scaled(const sb_layout *layout, int pixels) {
+    if (pixels <= 0 || !layout->zoom || layout->zoom == 100) return pixels;
+    int64_t result = ((int64_t)pixels * layout->zoom + 50) / 100;
+    return result > INT_MAX ? INT_MAX : (int)result;
+}
+/* A non-owning reference to one committed document. Invalidate all
+ * references before releasing document storage, even if a new document
+ * uses the same node indices. The embedding layer owns each record. */
+typedef struct sb_document_ref {
+    sb_view *view;
+    struct sb_document_ref *next, **link;
+    bool busy;
+} sb_document_ref;
+void sb_document_attach(sb_view *view, sb_document_ref *ref);
+void sb_document_detach(sb_document_ref *ref);
+
+/* Optional renderer-owned allowance shared by every style pass of a
+ * request. A view with no budget retains the ordinary local behavior. */
+enum { SB_STYLE_POLL = 4096 };
+typedef struct {
+    size_t remaining, until_poll;
+    bool (*cancelled)(void *);
+    void *context;
+} sb_style_budget;
+
+struct sb_view {
+    sb_document_ref *references;
+    sb_limits limits;
+    sb_style_budget *style_budget;
+    size_t used, peak_used;
+    const char *error;
+    sb_measure_fn measure;
+    void *context;
+    /* Optional whole-run metrics for shaped text. -1/SIZE_MAX requests
+     * ordinary prefix measurement. No native toolkit types cross this seam. */
+    int (*run_advance)(int size, const char *text, size_t bytes);
+    size_t (*run_caret)(int size, const char *text, int x);
+    int (*boundaries)(const char *text, size_t length, unsigned char *boundaries);
+    sb_document doc;
+    sb_arena replacements;
+    sb_layout layout;
+    uint64_t parses; /* Successful commits, also the document generation. */
+    unsigned reflows;
+    size_t focused, pressed_button;
+    sb_event_fn event_fn;
+    void *event_context;
+    const sb_event *current_event; /* Borrowed only during the observer call. */
+    bool dispatching;
+    bool composing;
+    sb_field preview;
+    int field_scroll;
+    size_t anchor, focus;
+};
+
+/* All allocation is zeroed, naturally aligned and released with the arena.
+ * NULL on failure, view->error set. Strings are terminated by sb_copy. */
+void *sb_alloc(sb_arena *arena, size_t bytes);
+char *sb_copy(sb_arena *arena, const char *bytes, size_t length);
+void sb_release(sb_arena *arena);
+int sb_fail(sb_view *view, const char *static_message); /* returns -1 */
+sb_node *sb_add_node(sb_document *doc, size_t parent, const char *tag);
+sb_command *sb_emit(sb_layout *layout, sb_op op);
+int sb_parse(sb_document *doc, const unsigned char *bytes, size_t length);
+int sb_style_document(sb_document *doc);
+int sb_style_for_viewport(sb_document *doc, int width, int zoom);
+int sb_build_layout(sb_layout *layout, const sb_document *doc);
+int sb_order_layers(sb_layout *layout);
+int sb_index_interactions(sb_layout *layout, const sb_document *doc);
+/* Bounded single-line display label. Output may alias input; capacity <= 1025. */
+int sb_ellipsize(const char *text, char *out, size_t capacity, int size, int width,
+                 sb_measure_fn measure, void *context,
+                 int (*boundaries)(const char *, size_t, unsigned char *));
+int sb_text_advance(const sb_view *view, const sb_command *cmd, size_t bytes);
+size_t sb_run_caret(const sb_view *v, const sb_command *c, int64_t x);
+int sb_field_geometry(const sb_view *v, const sb_command *box, sb_command *run,
+                      int *anchor_x, int *focus_x);
+void sb_field_scroll(sb_view *v);
+void sb_field_input(sb_view *v);
+void sb_change_focus(sb_view *v, size_t target);
+int sb_decode_bmp(sb_document *doc, sb_node *node, const unsigned char *data, size_t length);
+int sb_commit_document(sb_view *view, sb_document *doc, int width);
+int sb_document_update(sb_view *view, size_t element, const char *classes, const char *text);
+#endif

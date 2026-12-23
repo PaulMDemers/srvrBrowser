@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+  <title>Exposure timer / Night Almanac</title>
+  <style>
+    body { background-color: #e5eae7; color: #20374a; padding: 36px; }
+    main { margin: 0 auto; max-width: 580px; background-color: #fffdf6; }
+    header { background-color: #172f48; color: #fffdf6; padding: 28px; }
+    header p { color: #ffcf83; font-size: 14px; }
+    h1 { font-size: 34px; margin-top: 7px; }
+    form { display: block; padding: 28px; }
+    #report { padding: 18px; margin-bottom: 20px; }
+    .idle { background-color: #e4ebe8; color: #214344; font-size: 40px; }
+    .count { background-color: #ffdd9e; color: #402c16; font-size: 40px; }
+    .done { background-color: #24624e; color: #ffffff; font-size: 40px; }
+    .warning { background-color: #f8ded1; color: #722f23; font-size: 23px; }
+    .help { color: #46605e; margin: 6px 0 20px; }
+    footer { padding: 18px; color: #3b545b; background-color: #d6e1df; font-size: 14px; }
+    @media (max-width: 540px) {
+      body { padding: 0; }
+      header, form, footer { padding: 18px; }
+      h1 { font-size: 27px; }
+      #report { padding: 12px; margin-bottom: 16px; }
+      .idle, .count, .done { font-size: 32px; }
+      .warning { font-size: 19px; }
+    }
+    @media (max-width: 235px) {
+      header, form, footer, #report { padding: 6px; }
+      body, footer, header p { font-size: 12px; }
+      h1, .idle, .count, .done, .warning { font-size: 17px; }
+    }
+  </style>
+  <script defer src="script-exposure.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p>NIGHT ALMANAC / FIELD TOOLS</p>
+      <h1>Exposure timer</h1>
+    </header>
+    <form id="exposure" method="post" action="/exposures">
+      <p id="report" class="idle">Scripts required</p>
+      <p><input id="shutter" name="time" value="5s" type="checkbox">
+        <label for="shutter">Start a five-second timer</label></p>
+      <p class="help">Uncheck to stop or reset.</p>
+      <button id="preview" type="submit">Preview record</button>
+    </form>
+    <footer>Offline preview. Nothing is sent or saved.</footer>
+  </main>
+</body>
+</html>

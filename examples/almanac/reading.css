@@ -1,0 +1,38 @@
+body { background-color: #edf0f3; color: #23324b; padding: 12px; }
+main { width: 100%; max-width: 620px; box-sizing: border-box; margin: 0 auto;
+       background-color: #ffffff; border: 1px solid #cad1db; padding: 16px; }
+header { background-color: #162c49; color: #ffffff; padding: 14px; }
+header > p { color: #ffc580; margin: 0 0 6px; }
+h2, h3 { color: #7c4527; margin: 18px 0 5px; }
+article p, section p { margin-bottom: 10px; }
+article, section.station p { line-height: 1.625; }
+article h2 { line-height: normal; }
+blockquote, pre { line-height: 1.5em; }
+blockquote, pre, aside { padding: 12px; margin: 14px 0; background-color: #edf3f9; }
+ol, ul { margin: 6px 0; }
+li { margin-bottom: 4px; line-height: 150%; }
+dt { color: #7c4527; margin-top: 12px; }
+dd { margin-left: 16px; }
+a { color: #125d88; }
+nav { margin-top: 18px; }
+nav a { color: #724024; }
+section.station { width: 94%; box-sizing: border-box; margin: 14px auto;
+                  border: 2px solid #348073; padding: 10px; }
+section.station > h2 { margin-top: 0; color: #19554b; }
+
+@media (max-width: 216px) {
+  body { padding: 4px; }
+  main { padding: 6px; }
+  header, blockquote, pre, aside, section.entry, section.station { padding: 6px; }
+  h1, h2, main header h1 { font-size: 18px; }
+  section.station { width: 100%; }
+  dd { margin-left: 8px; }
+}
+@media (max-width: 154px) {
+  body { padding: 3px; }
+  main { padding: 0; border: 0 solid #cad1db; }
+  header, blockquote, pre, aside, section.entry, section.station { padding: 4px; }
+  body, h1, h2, main header h1 { font-size: 14px; }
+  header > p, .entry .label { font-size: 12px; }
+  dd { margin-left: 4px; }
+}

@@ -1,0 +1,25 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/SrvrBrowserCore.cmake")
+set(SrvrBrowser_core_FOUND TRUE)
+set(SrvrBrowser_srvrui_FOUND FALSE)
+set(SrvrBrowser_coretext_FOUND FALSE)
+
+# The normal package includes the renderer. COMPONENTS core avoids even
+# looking up SrvrUI, so a custom host can supply its own text metrics.
+if(NOT SrvrBrowser_FIND_COMPONENTS OR "srvrui" IN_LIST SrvrBrowser_FIND_COMPONENTS
+   OR (@sb_has_coretext@ AND "coretext" IN_LIST SrvrBrowser_FIND_COMPONENTS))
+    if(NOT SrvrBrowser_FIND_COMPONENTS OR SrvrBrowser_FIND_REQUIRED_srvrui
+       OR SrvrBrowser_FIND_REQUIRED_coretext)
+        include(CMakeFindDependencyMacro)
+        find_dependency(SrvrUI CONFIG)
+    else()
+        find_package(SrvrUI CONFIG QUIET)
+    endif()
+    if(TARGET SrvrUI::srvrui)
+        include("${CMAKE_CURRENT_LIST_DIR}/SrvrBrowserRender.cmake")
+        set(SrvrBrowser_srvrui_FOUND TRUE)
+        set(SrvrBrowser_coretext_FOUND @sb_has_coretext@)
+    endif()
+endif()
+check_required_components(SrvrBrowser)

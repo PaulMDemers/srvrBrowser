@@ -1,0 +1,1673 @@
+#include "core/internal.h"
+
+#include <inttypes.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+
+/* A word is kept as styled fragments until its total width is known. This is
+ * necessary because a word may cross any number of inline element boundaries. */
+typedef struct fragment fragment;
+typedef struct inline_strut inline_strut;
+struct inline_strut {
+    inline_strut *parent;
+    size_t node;
+    int above, below;
+    bool has_explicit, cached;
+};
+typedef struct {
+    int width, height, edge, border;
+    int box_width, box_height, left, top;
+    bool checkbox, field, choice, button;
+} inline_image;
+struct fragment {
+    fragment *next;
+    char *text;
+    size_t node;
+    sb_metrics metrics;
+    int x;
+    int inline_above, inline_below;
+    inline_image *image;
+};
+typedef struct {
+    int x, y, width, height;
+    size_t fill, clip, border_first;
+} block_geometry;
+typedef struct positioned positioned;
+struct positioned {
+    size_t first, after;
+    block_geometry box;
+    const sb_style *style;
+    int static_x, static_y;
+    positioned *next;
+};
+typedef struct {
+    sb_layout *layout;
+    const sb_document *doc;
+    int x, width, y;
+    size_t block;
+    int strut_ascent, strut_descent;
+    fragment *line, *line_last, *word, *word_last;
+    int line_width, word_width, ascent, descent;
+    bool pending_space;
+    size_t space_node;
+    int space_above, space_below;
+    inline_strut *inline_top;
+    int previous_class;
+    bool join_pending, word_has_cjk;
+    int padding_x, padding_y, padding_width;
+    size_t clip;
+    positioned *absolute;
+} flow;
+
+static int error(sb_layout *l, const char *message) {
+    return sb_fail(l->arena.view, message);
+}
+static int add(sb_layout *l, int a, int b, int *out) {
+    int64_t v = (int64_t)a + b;
+    if (v < 0 || v > INT_MAX) return error(l, "layout coordinate overflow");
+    *out = (int)v;
+    return 0;
+}
+static int signed_coordinate(sb_layout *l, int64_t value, int *out) {
+    if (value < INT_MIN || value > INT_MAX)
+        return error(l, "layout coordinate overflow");
+    *out = (int)value;
+    return 0;
+}
+/* The fragment keeps its natural glyph metrics; these are its line-box
+ * contributions above and below the common baseline. */
+static int line_extents(sb_layout *l, const sb_style *style, const sb_metrics *metrics,
+                        int *above, int *below) {
+    int64_t natural = (int64_t)metrics->ascent + metrics->descent;
+    int64_t height = natural, leading, a, d;
+    if (style->line_kind != SB_LINE_NORMAL) {
+        int64_t scale, divisor;
+        if (style->line_height < 0) return error(l, "invalid line height");
+        if (style->line_kind == SB_LINE_NUMBER) {
+            scale = sb_scaled(l, style->font_size);
+            divisor = 1000;
+        } else if (style->line_kind == SB_LINE_LENGTH) {
+            scale = l->zoom ? l->zoom : 100;
+            divisor = 100000;
+        } else return error(l, "invalid line height");
+        if (scale < 0 || (scale && style->line_height > (INT64_MAX - divisor / 2) / scale))
+            return error(l, "line height overflow");
+        height = ((int64_t)style->line_height * scale + divisor / 2) / divisor;
+        if (height > INT_MAX) return error(l, "line height overflow");
+    }
+    leading = height - natural;
+    a = (int64_t)metrics->ascent + leading / 2;
+    d = (int64_t)metrics->descent + leading - leading / 2;
+    if (signed_coordinate(l, a, above) || signed_coordinate(l, d, below)) return -1;
+    return 0;
+}
+static int measure_effective(sb_layout *l, int size, const char *text, sb_metrics *m) {
+    *m = l->arena.view->measure(l->arena.view->context, size, text);
+    if (m->width < 0 || m->ascent < 0 || m->descent < 0 ||
+        (int64_t)m->ascent + m->descent > INT_MAX)
+        return error(l, "invalid text metrics");
+    return 0;
+}
+static int measure(sb_layout *l, int size, const char *text, sb_metrics *m) {
+    return measure_effective(l, sb_scaled(l, size), text, m);
+}
+/* Cache each inline ancestor's cumulative strut only when line-height is
+ * relevant. The stack lives across children(), while pending words snapshot it. */
+static int inline_extents(flow *f, inline_strut *s) {
+    sb_metrics m;
+    int above, below;
+    if (!s || s->cached) return 0;
+    if (inline_extents(f, s->parent) ||
+        measure(f->layout, f->doc->nodes[s->node].style.font_size, "", &m) ||
+        line_extents(f->layout, &f->doc->nodes[s->node].style, &m, &above, &below)) return -1;
+    if (s->parent) {
+        if (s->parent->above > above) above = s->parent->above;
+        if (s->parent->below > below) below = s->parent->below;
+    }
+    s->above = above; s->below = below; s->cached = true;
+    return 0;
+}
+static int snapshot_inline(flow *f, bool relevant, int *above, int *below) {
+    *above = f->strut_ascent; *below = f->strut_descent;
+    relevant = relevant || f->doc->nodes[f->block].style.line_kind != SB_LINE_NORMAL;
+    if (!f->inline_top || (!relevant && !f->inline_top->has_explicit)) return 0;
+    if (inline_extents(f, f->inline_top)) return -1;
+    if (f->inline_top->above > *above) *above = f->inline_top->above;
+    if (f->inline_top->below > *below) *below = f->inline_top->below;
+    return 0;
+}
+static void merge_inline(flow *f, int above, int below) {
+    if (above > f->ascent) f->ascent = above;
+    if (below > f->descent) f->descent = below;
+}
+/* A hard break contributes its own font strut as well as its ancestors. */
+static int break_extents(flow *f, size_t node, int *above, int *below) {
+    const sb_style *style = &f->doc->nodes[node].style;
+    int ia, id;
+    bool relevant = style->line_kind != SB_LINE_NORMAL ||
+                    f->doc->nodes[f->block].style.line_kind != SB_LINE_NORMAL ||
+                    (f->inline_top && f->inline_top->has_explicit);
+    *above = f->strut_ascent; *below = f->strut_descent;
+    if (!relevant) return 0;
+    sb_metrics m;
+    int a, d;
+    if (measure(f->layout, style->font_size, "", &m) ||
+        line_extents(f->layout, style, &m, &a, &d) ||
+        snapshot_inline(f, true, &ia, &id)) return -1;
+    if (a > *above) *above = a;
+    if (d > *below) *below = d;
+    if (ia > *above) *above = ia;
+    if (id > *below) *below = id;
+    return 0;
+}
+static int emit_rect(sb_layout *l, sb_op op, int x, int y, int w, int h,
+                     uint32_t color, size_t node) {
+    sb_command *c = sb_emit(l, op);
+    if (!c) return -1;
+    c->x = x; c->y = y; c->w = w; c->h = h;
+    c->color = color; c->node = node;
+    return 0;
+}
+static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offset) {
+    const sb_node *n = &f->doc->nodes[p->node];
+    int x, top, height, edge;
+    size_t ancestors[129], count = 0, i, parent = p->node;
+    if (add(f->layout, f->x, offset, &x) || add(f->layout, x, p->x, &x) ||
+        signed_coordinate(f->layout, (int64_t)line_y + ascent - p->metrics.ascent, &top) ||
+        add(f->layout, p->metrics.ascent, p->metrics.descent, &height) ||
+        add(f->layout, x, p->metrics.width, &edge) ||
+        signed_coordinate(f->layout, (int64_t)top + height, &edge)) return -1;
+    while (parent != f->block && parent != 0) {
+        const sb_node *a = &f->doc->nodes[parent];
+        if (a->tag && a->style.display == SB_INLINE && a->style.has_background &&
+            f->layout->canvas_source != parent + 1 && !(p->image && parent == p->node)) {
+            if (count == sizeof ancestors / sizeof ancestors[0])
+                return error(f->layout, "layout depth limit exceeded");
+            ancestors[count++] = parent;
+        }
+        parent = a->parent;
+    }
+    for (i = count; i > 0; --i) {
+        size_t index = ancestors[i - 1];
+        if (emit_rect(f->layout, SB_FILL, x, top, p->metrics.width, height,
+                      f->doc->nodes[index].style.background, index)) return -1;
+    }
+    if (p->image) {
+        int bx, by, ix, iy, right, bottom;
+        int b = p->image->border;
+        if (add(f->layout, x, p->image->left, &bx) ||
+            signed_coordinate(f->layout, (int64_t)top + p->image->top, &by) ||
+            add(f->layout, bx, p->image->edge, &ix) ||
+            signed_coordinate(f->layout, (int64_t)by + p->image->edge, &iy)) return -1;
+        if (n->style.has_background && f->layout->canvas_source != p->node + 1 &&
+            emit_rect(f->layout, SB_FILL, bx, by, p->image->box_width, p->image->box_height,
+                      n->style.background, p->node)) return -1;
+        if (b) {
+            if (add(f->layout, bx, p->image->box_width - b, &right) ||
+                signed_coordinate(f->layout, (int64_t)by + p->image->box_height - b, &bottom)) return -1;
+            if (emit_rect(f->layout, SB_FILL, bx, by, p->image->box_width, b, n->style.border_color, p->node) ||
+                emit_rect(f->layout, SB_FILL, right, by, b, p->image->box_height, n->style.border_color, p->node) ||
+                emit_rect(f->layout, SB_FILL, bx, bottom, p->image->box_width, b, n->style.border_color, p->node) ||
+                emit_rect(f->layout, SB_FILL, bx, by, b, p->image->box_height, n->style.border_color, p->node)) return -1;
+        }
+        if (p->image->field || p->image->choice || p->image->button) {
+            sb_op op = p->image->button ? SB_BUTTON : p->image->choice ? SB_CHOICE : SB_FIELD;
+            sb_command *c = sb_emit(f->layout, op);
+            if (!c) return -1;
+            c->x = ix; c->y = iy; c->w = p->image->width; c->h = p->image->height;
+            c->font_size = sb_scaled(f->layout, n->style.font_size); c->node = p->node;
+            return 0;
+        }
+        return emit_rect(f->layout, p->image->checkbox ? SB_CHECKBOX : SB_IMAGE,
+                         ix, iy, p->image->width, p->image->height, 0, p->node);
+    }
+    sb_command *c = sb_emit(f->layout, SB_TEXT);
+    if (!c) return -1;
+    c->x = x; c->y = top; c->w = p->metrics.width; c->h = height;
+    c->color = n->style.color; c->font_size = sb_scaled(f->layout, n->style.font_size);
+    c->text = p->text; c->node = p->node;
+    return 0;
+}
+static int flush_line(flow *f, bool force) {
+    int height, offset = 0;
+    fragment *p;
+    if (!f->line && !force) return 0;
+    if (add(f->layout, f->ascent, f->descent, &height)) return -1;
+    if (f->line_width < f->width) {
+        int spare = f->width - f->line_width;
+        int align = f->doc->nodes[f->block].style.text_align;
+        if (align == SB_ALIGN_CENTER) offset = spare / 2;
+        else if (align == SB_ALIGN_RIGHT) offset = spare;
+    }
+    for (p = f->line; p; p = p->next)
+        if (paint_fragment(f, p, f->y, f->ascent, offset)) return -1;
+    if (add(f->layout, f->y, height, &f->y)) return -1;
+    f->line = f->line_last = NULL;
+    f->line_width = 0;
+    f->ascent = f->strut_ascent; f->descent = f->strut_descent;
+    return 0;
+}
+static int new_fragment(flow *f, size_t node, const char *text, size_t len,
+                        bool snapshot, fragment **out) {
+    fragment *p = sb_alloc(&f->layout->arena, sizeof *p);
+    if (!p) return -1;
+    p->text = sb_copy(&f->layout->arena, text, len);
+    if (!p->text) return -1;
+    p->node = node;
+    if (measure(f->layout, f->doc->nodes[node].style.font_size, p->text, &p->metrics)) return -1;
+    if (snapshot && snapshot_inline(f, f->doc->nodes[node].style.line_kind != SB_LINE_NORMAL,
+                                    &p->inline_above, &p->inline_below)) return -1;
+    *out = p;
+    return 0;
+}
+static int append_line(flow *f, fragment *p) {
+    p->x = f->line_width;
+    if (add(f->layout, f->line_width, p->metrics.width, &f->line_width)) return -1;
+    int above = p->metrics.ascent, below = p->metrics.descent;
+    if (!p->image && line_extents(f->layout, &f->doc->nodes[p->node].style,
+                                  &p->metrics, &above, &below)) return -1;
+    if (above > f->ascent) f->ascent = above;
+    if (below > f->descent) f->descent = below;
+    merge_inline(f, p->inline_above, p->inline_below);
+    p->next = NULL;
+    if (f->line_last) f->line_last->next = p; else f->line = p;
+    f->line_last = p;
+    return 0;
+}
+/* All styled pieces of a word must opt in; ASCII uses the fast path. */
+static bool emergency_word(const flow *f, bool *ascii) {
+    *ascii = true;
+    for (const fragment *p = f->word; p; p = p->next) {
+        if (p->image || !p->text || !f->doc->nodes[p->node].style.overflow_wrap ||
+            f->doc->nodes[p->node].style.pre) return false;
+        for (const unsigned char *c = (const unsigned char *)p->text; *c; ++c) {
+            if (*c < 0x21 || *c == 0x7f) return false;
+            if (*c >= 0x80) *ascii = false;
+        }
+    }
+    return *ascii || f->layout->arena.view->boundaries != NULL;
+}
+static int prefix_metrics(flow *f, fragment *p, char *text, size_t length, sb_metrics *m) {
+    char saved = text[length];
+    text[length] = '\0';
+    int result = measure(f->layout, f->doc->nodes[p->node].style.font_size, text, m);
+    text[length] = saved;
+    return result;
+}
+/* Exponential search bounds work by the emitted prefix. An optional index
+ * maps probes to grapheme boundaries; ASCII probes directly in bytes. */
+static int fitting_prefix(flow *f, fragment *p, char *text, const uint32_t *offsets,
+                          size_t first, size_t last, size_t base, int available,
+                          size_t *chosen, sb_metrics *metrics) {
+    size_t good = first, probe = first + 1, bad = 0;
+    sb_metrics m;
+    while (probe <= last) {
+        size_t bytes = offsets ? (size_t)offsets[probe] - base : probe;
+        if (prefix_metrics(f, p, text, bytes, &m)) return -1;
+        if (m.width > available) { bad = probe; break; }
+        good = probe; *metrics = m;
+        if (probe == last) break;
+        size_t step = probe - first;
+        probe = step > (last - first) / 2 ? last : first + step * 2;
+    }
+    if (bad) {
+        size_t lo = good + 1, hi = bad - 1;
+        while (lo <= hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            size_t bytes = offsets ? (size_t)offsets[mid] - base : mid;
+            if (prefix_metrics(f, p, text, bytes, &m)) return -1;
+            if (m.width <= available) { good = mid; *metrics = m; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+    }
+    *chosen = good;
+    return 0;
+}
+static int emergency_flush(flow *f) {
+    fragment *p = f->word;
+    while (p) {
+        fragment *next = p->next;
+        char *text = p->text;
+        size_t remaining = strlen(text);
+        bool whole = true;
+        while (remaining) {
+            int available = f->line_width < f->width ? f->width - f->line_width : 0;
+            size_t count = 0;
+            sb_metrics m;
+            if (whole && p->metrics.width <= available) {
+                count = remaining; m = p->metrics;
+            } else if (fitting_prefix(f, p, text, NULL, 0, remaining, 0, available, &count, &m)) return -1;
+            if (!count && f->line) {
+                if (flush_line(f, false)) return -1;
+                continue;
+            }
+            if (!count) {
+                count = 1;
+                if (prefix_metrics(f, p, text, count, &m)) return -1;
+            }
+            fragment *piece;
+            if (count == remaining) {
+                piece = p;
+                piece->text = text;
+            } else {
+                piece = sb_alloc(&f->layout->arena, sizeof *piece);
+                if (!piece) return -1;
+                *piece = *p;
+                piece->text = sb_copy(&f->layout->arena, text, count);
+                if (!piece->text) return -1;
+            }
+            piece->metrics = m;
+            if (append_line(f, piece)) return -1;
+            text += count; remaining -= count; whole = false;
+            if (remaining && flush_line(f, false)) return -1;
+        }
+        p = next;
+    }
+    return 0;
+}
+typedef struct {
+    fragment *part;
+    size_t offset, length, position;
+} word_cursor;
+
+static void cursor_advance(word_cursor *c, size_t amount) {
+    c->offset += amount; c->position += amount;
+    if (c->offset == c->length) {
+        c->part = c->part->next;
+        c->offset = 0;
+        c->length = c->part ? strlen(c->part->text) : 0;
+    }
+}
+static int unicode_piece(flow *f, word_cursor *c, size_t length, const sb_metrics *m) {
+    fragment *piece = sb_alloc(&f->layout->arena, sizeof *piece);
+    if (!piece) return -1;
+    *piece = *c->part;
+    piece->text = sb_copy(&f->layout->arena, c->part->text + c->offset, length);
+    if (!piece->text) return -1;
+    piece->metrics = *m;
+    if (append_line(f, piece)) return -1;
+    cursor_advance(c, length);
+    return 0;
+}
+/* A grapheme may cross inline nodes. Measure its pieces before placing any,
+ * then move the entire cluster to the next line if necessary. */
+static int spanning_cluster(flow *f, word_cursor *cursor, size_t end) {
+    word_cursor scan = *cursor;
+    int64_t width = 0;
+    while (scan.position < end) {
+        size_t n = scan.length - scan.offset;
+        sb_metrics m;
+        if (n > end - scan.position) n = end - scan.position;
+        if (!n || prefix_metrics(f, scan.part, scan.part->text + scan.offset, n, &m)) return -1;
+        width += m.width;
+        if (width > INT_MAX) return error(f->layout, "layout coordinate overflow");
+        cursor_advance(&scan, n);
+    }
+    if (f->line && (int64_t)f->line_width + width > f->width && flush_line(f, false)) return -1;
+    while (cursor->position < end) {
+        size_t n = cursor->length - cursor->offset;
+        sb_metrics m;
+        if (n > end - cursor->position) n = end - cursor->position;
+        if (prefix_metrics(f, cursor->part, cursor->part->text + cursor->offset, n, &m) ||
+            unicode_piece(f, cursor, n, &m)) return -1;
+    }
+    return 0;
+}
+static int unicode_flush_scratch(flow *f, sb_arena *scratch) {
+    size_t length = 0, count = 0, index = 0;
+    for (fragment *p = f->word; p; p = p->next) {
+        size_t n = strlen(p->text);
+        if (n > UINT32_MAX - length) return error(f->layout, "word too large");
+        length += n;
+    }
+    if (length == SIZE_MAX) return error(f->layout, "word too large");
+    char *text = f->word->text;
+    if (f->word->next) {
+        text = sb_alloc(scratch, length + 1);
+        if (!text) return -1;
+        size_t at = 0;
+        for (fragment *p = f->word; p; p = p->next) {
+            size_t n = strlen(p->text);
+            memcpy(text + at, p->text, n); at += n;
+        }
+        text[length] = 0;
+    }
+    unsigned char *map = sb_alloc(scratch, length + 1);
+    if (!map) return -1;
+    if (f->layout->arena.view->boundaries(text, length, map) || !map[0] || !map[length])
+        return error(f->layout, "grapheme boundary calculation failed");
+    for (size_t i = 0; i <= length; ++i) {
+        if (!map[i]) continue;
+        if (i < length && ((unsigned char)text[i] & 0xc0) == 0x80)
+            return error(f->layout, "invalid grapheme boundary");
+        ++count;
+    }
+    if (count > SIZE_MAX / sizeof(uint32_t)) return error(f->layout, "word too large");
+    uint32_t *offsets = sb_alloc(scratch, count * sizeof *offsets);
+    if (!offsets) return -1;
+    for (size_t i = 0; i <= length; ++i) if (map[i]) offsets[index++] = (uint32_t)i;
+    word_cursor c = {f->word, 0, strlen(f->word->text), 0};
+    index = 0;
+    while (c.position < length) {
+        size_t end = c.position + (c.length - c.offset);
+        if (offsets[index + 1] > end) {
+            if (spanning_cluster(f, &c, offsets[index + 1])) return -1;
+            ++index;
+            continue;
+        }
+        size_t lo = index + 1, hi = count;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (offsets[mid] <= end) lo = mid + 1; else hi = mid;
+        }
+        size_t last = lo - 1, chosen;
+        int available = f->line_width < f->width ? f->width - f->line_width : 0;
+        sb_metrics m;
+        if (fitting_prefix(f, c.part, c.part->text + c.offset, offsets, index, last,
+                           c.position, available, &chosen, &m)) return -1;
+        if (chosen == index && f->line) {
+            if (flush_line(f, false)) return -1;
+            continue;
+        }
+        if (chosen == index) {
+            chosen = index + 1;
+            if (prefix_metrics(f, c.part, c.part->text + c.offset,
+                               (size_t)offsets[chosen] - c.position, &m)) return -1;
+        }
+        if (unicode_piece(f, &c, (size_t)offsets[chosen] - c.position, &m)) return -1;
+        index = chosen;
+        if (index < last && flush_line(f, false)) return -1;
+    }
+    return 0;
+}
+static int unicode_flush(flow *f) {
+    sb_arena scratch = {.view = f->layout->arena.view};
+    int result = unicode_flush_scratch(f, &scratch);
+    sb_release(&scratch);
+    return result;
+}
+static int flush_word(flow *f) {
+    fragment *space = NULL, *p, *next;
+    int64_t needed;
+    bool ascii;
+    if (!f->word) return 0;
+    if (f->pending_space && f->line &&
+        new_fragment(f, f->space_node, " ", 1, false, &space)) return -1;
+    if (space) {
+        space->inline_above = f->space_above; space->inline_below = f->space_below;
+    }
+    needed = (int64_t)f->line_width + (space ? space->metrics.width : 0) + f->word_width;
+    if (f->line && needed > f->width) {
+        if (flush_line(f, false)) return -1;
+        space = NULL;
+    }
+    if (space && append_line(f, space)) return -1;
+    if (f->word_width > f->width && emergency_word(f, &ascii)) {
+        if (ascii ? emergency_flush(f) : unicode_flush(f)) return -1;
+    } else {
+        for (p = f->word; p; p = next) {
+            next = p->next;
+            if (append_line(f, p)) return -1;
+        }
+    }
+    f->word = f->word_last = NULL; f->word_width = 0;
+    f->pending_space = false;
+    return 0;
+}
+static bool whitespace(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+/* A focused UAX #14 subset: LB9/LB8a keep marks and joiners with their
+ * bases, and LB13/LB14 protect closing/opening punctuation. The mark ranges
+ * use Unicode 16 general categories Mn, Mc and Me, plus emoji modifiers. */
+typedef struct { uint32_t first, last; } unicode_range;
+static const unicode_range combining_ranges[] = {
+#include "combining.inc"
+};
+static bool combining(uint32_t cp) {
+    size_t lo = 0, hi = sizeof combining_ranges / sizeof combining_ranges[0];
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (cp < combining_ranges[mid].first) hi = mid;
+        else if (cp > combining_ranges[mid].last) lo = mid + 1;
+        else return true;
+    }
+    return false;
+}
+/* The parser normalizes malformed UTF-8; tolerate a bad byte in direct callers. */
+static uint32_t next_codepoint(const char **text) {
+    const unsigned char *s = (const unsigned char *)*text;
+    uint32_t cp;
+    size_t n, i;
+    if (s[0] < 0x80) { ++*text; return s[0]; }
+    if (s[0] >= 0xc2 && s[0] <= 0xdf) { cp = s[0] & 0x1f; n = 2; }
+    else if (s[0] >= 0xe0 && s[0] <= 0xef) { cp = s[0] & 0x0f; n = 3; }
+    else if (s[0] >= 0xf0 && s[0] <= 0xf4) { cp = s[0] & 7; n = 4; }
+    else { ++*text; return 0xfffd; }
+    for (i = 1; i < n; ++i) {
+        if (!s[i] || (s[i] & 0xc0) != 0x80) { ++*text; return 0xfffd; }
+        cp = (cp << 6) | (s[i] & 0x3f);
+    }
+    *text += n;
+    return cp;
+}
+enum { BREAK_OTHER, BREAK_CJK, BREAK_OPEN, BREAK_CLOSE, BREAK_MARK, BREAK_JOIN };
+static int line_class(uint32_t cp) {
+    if (cp == 0x200d) return BREAK_JOIN;
+    if (combining(cp)) return BREAK_MARK;
+    switch (cp) {
+    case '(': case '[': case '{': case 0x2018: case 0x201c:
+    case 0x3008: case 0x300a: case 0x300c: case 0x300e: case 0x3010:
+    case 0x3014: case 0x3016: case 0x3018: case 0x301a: case 0xff08:
+    case 0xff3b: case 0xff5b: case 0xff5f: case 0xff62: return BREAK_OPEN;
+    case ')': case ']': case '}': case ',': case '.': case '!': case '?':
+    case 0x2019: case 0x201d: case 0x3001: case 0x3002: case 0x3009:
+    case 0x300b: case 0x300d: case 0x300f: case 0x3011: case 0x3015:
+    case 0x3017: case 0x3019: case 0x301b: case 0xff01: case 0xff09:
+    case 0xff0c: case 0xff0e: case 0xff1a: case 0xff1b: case 0xff1f:
+    case 0xff3d: case 0xff5d: case 0xff60: case 0xff63: case 0xff64:
+        return BREAK_CLOSE;
+    /* Small kana and the prolonged sound mark are nonstarters. */
+    case 0x3041: case 0x3043: case 0x3045: case 0x3047: case 0x3049:
+    case 0x3063: case 0x3083: case 0x3085: case 0x3087: case 0x308e:
+    case 0x3095: case 0x3096: case 0x30a1: case 0x30a3: case 0x30a5:
+    case 0x30a7: case 0x30a9: case 0x30c3: case 0x30e3: case 0x30e5:
+    case 0x30e7: case 0x30ee: case 0x30f5: case 0x30f6: case 0x30fc:
+        return BREAK_CLOSE;
+    default: break;
+    }
+    if ((cp >= 0x3400 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff) ||
+        (cp >= 0xff66 && cp <= 0xff9f) || (cp >= 0x1b000 && cp <= 0x1b16f) ||
+        (cp >= 0x20000 && cp <= 0x323af)) return BREAK_CJK;
+    return BREAK_OTHER;
+}
+static void reset_break_state(flow *f) {
+    f->previous_class = BREAK_OTHER;
+    f->join_pending = f->word_has_cjk = false;
+}
+static int append_word_piece(flow *f, size_t node, const char *start, size_t length) {
+    fragment *p;
+    if (!length) return 0;
+    if (new_fragment(f, node, start, length, true, &p) ||
+        add(f->layout, f->word_width, p->metrics.width, &f->word_width)) return -1;
+    if (f->word_last) f->word_last->next = p; else f->word = p;
+    f->word_last = p;
+    return 0;
+}
+static int pre_first_line_width(flow *f, size_t node, const char *s, int *width) {
+    int total = 0;
+    while (*s && *s != '\n') {
+        const char *start = s, *text;
+        sb_metrics m;
+        if (*s == '\t') { text = "        "; ++s; }
+        else {
+            while (*s && *s != '\n' && *s != '\t') ++s;
+            text = sb_copy(&f->layout->arena, start, (size_t)(s - start));
+            if (!text) return -1;
+        }
+        if (measure(f->layout, f->doc->nodes[node].style.font_size, text, &m) ||
+            add(f->layout, total, m.width, &total)) return -1;
+    }
+    *width = total;
+    return 0;
+}
+static int pre_content(flow *f, size_t node, const char *s) {
+    int break_above = 0, break_below = 0;
+    bool break_cached = false;
+    if (!*s) return 0;
+    if (flush_word(f)) return -1;
+    if (f->pending_space && f->line) {
+        fragment *space;
+        int next_width;
+        if (new_fragment(f, f->space_node, " ", 1, false, &space) ||
+            pre_first_line_width(f, node, s, &next_width)) return -1;
+        space->inline_above = f->space_above; space->inline_below = f->space_below;
+        if ((int64_t)f->line_width + space->metrics.width + next_width > f->width) {
+            if (flush_line(f, false)) return -1;
+        } else if (append_line(f, space)) return -1;
+    }
+    f->pending_space = false;
+    while (*s) {
+        fragment *p;
+        if (*s == '\n') {
+            if (!break_cached) {
+                if (break_extents(f, node, &break_above, &break_below)) return -1;
+                break_cached = true;
+            }
+            merge_inline(f, break_above, break_below);
+            if (flush_line(f, true)) return -1;
+            ++s;
+        } else if (*s == '\t') {
+            if (new_fragment(f, node, "        ", 8, true, &p) || append_line(f, p)) return -1;
+            ++s;
+        } else {
+            const char *start = s;
+            while (*s && *s != '\n' && *s != '\t') ++s;
+            if (new_fragment(f, node, start, (size_t)(s - start), true, &p) || append_line(f, p)) return -1;
+        }
+    }
+    return 0;
+}
+static int text_content(flow *f, size_t node, const char *s) {
+    if (f->doc->nodes[node].style.pre) {
+        reset_break_state(f);
+        return pre_content(f, node, s);
+    }
+    while (*s) {
+        if (whitespace((unsigned char)*s)) {
+            if (flush_word(f)) return -1;
+            reset_break_state(f);
+            if (!f->pending_space) {
+                f->space_node = node;
+                if (snapshot_inline(f, f->doc->nodes[node].style.line_kind != SB_LINE_NORMAL,
+                                    &f->space_above, &f->space_below)) return -1;
+            }
+            f->pending_space = true;
+            do { ++s; } while (whitespace((unsigned char)*s));
+        } else {
+            const char *start = s;
+            while (*s && !whitespace((unsigned char)*s)) {
+                const char *here = s;
+                int kind = line_class(next_codepoint(&s));
+                bool opportunity = kind != BREAK_MARK && kind != BREAK_JOIN &&
+                    !f->join_pending && f->previous_class != BREAK_OPEN &&
+                    kind != BREAK_CLOSE &&
+                    (f->previous_class == BREAK_CJK || kind == BREAK_CJK ||
+                     (f->previous_class == BREAK_CLOSE && f->word_has_cjk));
+                if (opportunity && (f->word || here > start)) {
+                    if (append_word_piece(f, node, start, (size_t)(here - start)) || flush_word(f)) return -1;
+                    start = here;
+                    f->word_has_cjk = false;
+                }
+                if (kind == BREAK_JOIN) f->join_pending = true;
+                else if (kind != BREAK_MARK) {
+                    f->previous_class = kind;
+                    f->join_pending = false;
+                    if (kind == BREAK_CJK) f->word_has_cjk = true;
+                }
+            }
+            if (append_word_piece(f, node, start, (size_t)(s - start))) return -1;
+        }
+    }
+    return 0;
+}
+/* Empty inline targets still need a document position without affecting flow. */
+static bool empty_inline(const sb_document *doc, size_t node) {
+    size_t i;
+    for (i = doc->nodes[node].first; i; i = doc->nodes[i].next) {
+        const sb_node *n = &doc->nodes[i];
+        const char *s;
+        if (n->style.display == SB_NONE) continue;
+        if (!n->tag) {
+            for (s = n->text; *s; ++s) if (!whitespace((unsigned char)*s)) return false;
+        } else if (sb_control_node(n) || !strcmp(n->tag, "br") || !strcmp(n->tag, "img") || n->style.display == SB_BLOCK ||
+                   !empty_inline(doc, i)) return false;
+    }
+    return true;
+}
+static int marker(flow *f, size_t node) {
+    int x;
+    sb_command *c;
+    if (add(f->layout, f->x, f->line_width, &x) ||
+        add(f->layout, x, f->word_width, &x)) return -1;
+    c = sb_emit(f->layout, SB_MARKER);
+    if (!c) return -1;
+    c->x = x; c->y = f->y; c->node = node;
+    return 0;
+}
+static int resolved_size(sb_layout *, int, int, int *);
+static int ratio_size(sb_layout *l, int value, int numerator, int denominator, int *out) {
+    int64_t result = ((int64_t)value * numerator + denominator / 2) / denominator;
+    if (result > INT_MAX) return error(l, "image dimensions overflow");
+    *out = (int)result;
+    return 0;
+}
+/* Width percentages resolve against the containing content width. Height
+ * percentages are not part of this subset. */
+static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *w, int *h) {
+    const sb_style *s = &n->style;
+    int edge, cap, width_cap = INT_MAX, width = s->width, height = s->height;
+    bool auto_w = width == 0, auto_h = height == 0;
+    if (add(l, sb_scaled(l, s->padding), sb_scaled(l, s->border), &edge) ||
+        (int64_t)edge * 2 > INT_MAX) return error(l, "image dimensions overflow");
+    if (auto_w) *w = sb_scaled(l, n->image_width);
+    else {
+        if (resolved_size(l, width, available, w)) return -1;
+        if (s->border_box) *w = *w > edge * 2 ? *w - edge * 2 : 0;
+    }
+    if (auto_h) *h = sb_scaled(l, n->image_height);
+    else {
+        if (height < 0 && height != INT_MIN) return error(l, "invalid image height");
+        *h = height == INT_MIN ? 0 : sb_scaled(l, height);
+        if (s->border_box) *h = *h > edge * 2 ? *h - edge * 2 : 0;
+    }
+    if (!auto_w && auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
+    if (auto_w && !auto_h && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
+    if (s->max_width) {
+        if (resolved_size(l, s->max_width, available, &cap)) return -1;
+        if (s->border_box) cap = cap > edge * 2 ? cap - edge * 2 : 0;
+        width_cap = cap;
+        if (*w > cap) {
+            *w = cap;
+            if (auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
+        }
+    }
+    if (s->max_height) {
+        if (s->max_height < 0 && s->max_height != INT_MIN) return error(l, "invalid image maximum height");
+        cap = s->max_height == INT_MIN ? 0 : sb_scaled(l, s->max_height);
+        if (s->border_box) cap = cap > edge * 2 ? cap - edge * 2 : 0;
+        if (*h > cap) {
+            *h = cap;
+            if (auto_w && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
+            if (*w > width_cap) *w = width_cap;
+        }
+    }
+    return 0;
+}
+static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, block_geometry *);
+static int scaled_inset(sb_layout *l, int value, int *result) {
+    int64_t zoom = l->zoom ? l->zoom : 100;
+    int64_t magnitude = value < 0 ? -(int64_t)value : value;
+    int64_t scaled = (magnitude * zoom + 50) / 100;
+    if (value < 0) scaled = -scaled;
+    if (scaled < INT_MIN || scaled > INT_MAX) return error(l, "position offset overflow");
+    *result = (int)scaled;
+    return 0;
+}
+static int translate_commands(sb_layout *l, size_t first, size_t after, int64_t dx, int64_t dy) {
+    size_t i;
+    for (i = first; i < after; ++i) {
+        const sb_command *c = &l->commands[i];
+        int64_t x, y;
+        if (c->op == SB_POP_CLIP) continue;
+        x = (int64_t)c->x + dx; y = (int64_t)c->y + dy;
+        if (x < INT_MIN || x > INT_MAX || y < INT_MIN || y > INT_MAX ||
+            x + c->w > INT_MAX || y + c->h > INT_MAX)
+            return error(l, "position coordinate overflow");
+    }
+    for (i = first; i < after; ++i) {
+        sb_command *c = &l->commands[i];
+        if (c->op == SB_POP_CLIP) continue;
+        c->x = (int)((int64_t)c->x + dx); c->y = (int)((int64_t)c->y + dy);
+    }
+    return 0;
+}
+static int record_layer(flow *f, const sb_style *style, size_t first) {
+    sb_layer *layer = sb_alloc(&f->layout->arena, sizeof *layer);
+    if (!layer) return -1;
+    layer->first = first; layer->after = f->layout->count; layer->parent_clip = f->clip;
+    layer->z = style->z_index; layer->next = f->layout->layers; f->layout->layers = layer;
+    return 0;
+}
+static int finish_relative(flow *f, const sb_style *style, size_t first) {
+    int value;
+    int64_t dx = 0, dy = 0;
+    if (style->inset_mask & 8u) {
+        if (scaled_inset(f->layout, style->inset[3], &value)) return -1;
+        dx = value;
+    } else if (style->inset_mask & 2u) {
+        if (scaled_inset(f->layout, style->inset[1], &value)) return -1;
+        dx = -(int64_t)value;
+    }
+    if (style->inset_mask & 1u) {
+        if (scaled_inset(f->layout, style->inset[0], &value)) return -1;
+        dy = value;
+    } else if (style->inset_mask & 4u) {
+        if (scaled_inset(f->layout, style->inset[2], &value)) return -1;
+        dy = -(int64_t)value;
+    }
+    if (translate_commands(f->layout, first, f->layout->count, dx, dy)) return -1;
+    return record_layer(f, style, first);
+}
+static int positioned_block(flow *f, size_t node, int x, int width, const char *marker_label, int gutter) {
+    const sb_style *s = &f->doc->nodes[node].style;
+    bool absolute = s->position == SB_ABSOLUTE;
+    size_t first = f->layout->count;
+    block_geometry box;
+    int bottom, initial_y = f->y, static_x = x, percentage_basis = width;
+    int left = 0, right = 0;
+    if (absolute) {
+        if ((s->inset_mask & 2u) && scaled_inset(f->layout, s->inset[1], &right)) return -1;
+        if ((s->inset_mask & 8u) && scaled_inset(f->layout, s->inset[3], &left)) return -1;
+        x = f->padding_x; width = percentage_basis = f->padding_width; initial_y = f->padding_y;
+        if (!s->width && (s->inset_mask & 10u) == 10u) {
+            int64_t available = (int64_t)width - left - right;
+            if (available > INT_MAX) return error(f->layout, "position width overflow");
+            width = available > 0 ? (int)available : 0;
+        }
+    }
+    if (block(f->layout, f->doc, node, x, width, initial_y, &bottom,
+              marker_label, gutter, percentage_basis, -1, -1, &box)) return -1;
+    if (!absolute) f->y = bottom;
+    if (absolute) {
+        positioned *p;
+        if (record_layer(f, s, first)) return -1;
+        p = sb_alloc(&f->layout->arena, sizeof *p);
+        if (!p) return -1;
+        p->first = first; p->after = f->layout->count; p->box = box;
+        p->style = s; p->static_x = static_x; p->static_y = f->y; p->next = f->absolute; f->absolute = p;
+    } else if (s->position == SB_RELATIVE && finish_relative(f, s, first)) return -1;
+    return 0;
+}
+static bool list_item(const sb_node *n) {
+    return n->tag && !strcmp(n->tag, "li") && n->style.display == SB_BLOCK;
+}
+static int ordered_label(sb_layout *layout, const sb_node *item, int64_t *number,
+                         int direction, char *label, size_t size) {
+    if (item->has_list_number) *number = item->list_number;
+    int n = snprintf(label, size, "%" PRId64 ".", *number);
+    if (n < 0 || (size_t)n >= size) return error(layout, "list number too large");
+    if ((direction > 0 && *number == INT64_MAX) ||
+        (direction < 0 && *number == INT64_MIN))
+        return error(layout, "list number overflow");
+    *number += direction;
+    return 0;
+}
+static int children(flow *f, size_t node) {
+    size_t i;
+    const sb_node *parent = &f->doc->nodes[node];
+    const char *parent_tag = parent->tag;
+    bool list = parent_tag && (!strcmp(parent_tag, "ul") || !strcmp(parent_tag, "ol"));
+    bool ordered = list && !strcmp(parent_tag, "ol");
+    int direction = ordered && parent->list_reversed ? -1 : 1;
+    int64_t start = 1, ordinal;
+    int minimum_gutter = sb_scaled(f->layout, 20);
+    int gap = sb_scaled(f->layout, 5);
+    int gutter = f->width < minimum_gutter ? f->width : minimum_gutter;
+    if (ordered) {
+        if (parent->has_list_number) start = parent->list_number;
+        else if (parent->list_reversed) {
+            start = 0;
+            for (i = parent->first; i; i = f->doc->nodes[i].next) {
+                if (list_item(&f->doc->nodes[i])) {
+                    if (start == INT64_MAX) return error(f->layout, "list too long");
+                    ++start;
+                }
+            }
+        }
+        ordinal = start;
+        for (i = parent->first; i; i = f->doc->nodes[i].next) {
+            const sb_node *item = &f->doc->nodes[i];
+            if (list_item(item)) {
+                char label[32]; sb_metrics m;
+                if (ordered_label(f->layout, item, &ordinal, direction, label, sizeof label) ||
+                    measure(f->layout, item->style.font_size, label, &m)) return -1;
+                if ((int64_t)m.width + gap > gutter) {
+                    int64_t needed = (int64_t)m.width + gap;
+                    gutter = needed > f->width ? f->width : (int)needed;
+                }
+            }
+        }
+    }
+    ordinal = start;
+    for (i = f->doc->nodes[node].first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        if (n->style.display == SB_NONE) continue;
+        if (!n->tag) {
+            if (text_content(f, i, n->text)) return -1;
+        } else if (sb_control_node(n)) {
+            int width, height;
+            fragment *p;
+            reset_break_state(f);
+            if (n->style.display == SB_BLOCK) {
+                if (flush_word(f) || flush_line(f, false)) return -1;
+                f->pending_space = false;
+            } else if (flush_word(f)) return -1;
+            if (n->checkbox) width = height = sb_scaled(f->layout, 18);
+            else {
+                sb_metrics m;
+                int padding = sb_scaled(f->layout, 6), cap;
+                if (n->style.width) {
+                    if (resolved_size(f->layout, n->style.width, f->width, &width)) return -1;
+                } else if (n->button) {
+                    char label[516];
+                    int horizontal = sb_scaled(f->layout, 12);
+                    int available = (int64_t)horizontal * 2 >= f->width ? 0 : f->width - horizontal * 2;
+                    if (sb_ellipsize(n->button, label, sizeof label,
+                                     sb_scaled(f->layout, n->style.font_size), available,
+                                     f->layout->arena.view->measure, f->layout->arena.view->context,
+                                     f->layout->arena.view->boundaries))
+                        return error(f->layout, "button caption measurement failed");
+                    if (measure(f->layout, n->style.font_size, label, &m)) return -1;
+                    if (strcmp(label, n->button)) width = f->width;
+                    else if (add(f->layout, m.width, horizontal, &width) ||
+                             add(f->layout, width, horizontal, &width)) return -1;
+                    if (width > f->width) width = f->width;
+                } else {
+                    width = sb_scaled(f->layout, 240);
+                    if (width > f->width) width = f->width;
+                }
+                if (n->style.max_width) {
+                    if (resolved_size(f->layout, n->style.max_width, f->width, &cap)) return -1;
+                    if (width > cap) width = cap;
+                }
+                if (measure(f->layout, n->style.font_size, "", &m) ||
+                    add(f->layout, m.ascent, m.descent, &height) ||
+                    add(f->layout, height, padding, &height) ||
+                    add(f->layout, height, padding, &height)) return -1;
+            }
+            p = sb_alloc(&f->layout->arena, sizeof *p);
+            if (!p) return -1;
+            p->image = sb_alloc(&f->layout->arena, sizeof *p->image);
+            if (!p->image) return -1;
+            p->node = i;
+            if (snapshot_inline(f, false, &p->inline_above, &p->inline_below)) return -1;
+            p->image->checkbox = n->checkbox; p->image->field = n->field != NULL; p->image->choice = n->choice != NULL; p->image->button = n->button != NULL;
+            p->image->width = p->image->box_width = width;
+            p->image->height = p->image->box_height = height;
+            p->metrics = (sb_metrics){width, height, 0};
+            f->word = f->word_last = p; f->word_width = width;
+            if (flush_word(f)) return -1;
+            if (n->style.display == SB_BLOCK) {
+                if (flush_line(f, false)) return -1;
+                f->pending_space = false;
+            }
+        } else if (!strcmp(n->tag, "img")) {
+            reset_break_state(f);
+            if (n->style.display == SB_BLOCK) {
+                if (flush_word(f) || flush_line(f, false)) return -1;
+                f->pending_space = false;
+            }
+            if (n->pixels && n->image_width > 0 && n->image_height > 0) {
+                if (n->style.display == SB_BLOCK) {
+                    if (positioned_block(f, i, f->x, f->width, NULL, 0)) return -1;
+                } else {
+                    int iw, ih, edge, bw, bh, outer_width, outer_height;
+                    int margin[4]; size_t side;
+                    fragment *p;
+                    if (flush_word(f) || image_dimensions(f->layout, n, f->width, &iw, &ih)) return -1;
+                    for (side = 0; side < 4; ++side) {
+                        if (n->style.margin[side] < -1) return error(f->layout, "invalid image margin");
+                        margin[side] = n->style.margin[side] < 0 ? 0 : sb_scaled(f->layout, n->style.margin[side]);
+                    }
+                    if (add(f->layout, sb_scaled(f->layout, n->style.padding),
+                            sb_scaled(f->layout, n->style.border), &edge) ||
+                        add(f->layout, edge, edge, &bw) || add(f->layout, iw, bw, &bw) ||
+                        add(f->layout, edge, edge, &bh) || add(f->layout, ih, bh, &bh) ||
+                        add(f->layout, bw, margin[3], &outer_width) ||
+                        add(f->layout, outer_width, margin[1], &outer_width) ||
+                        add(f->layout, bh, margin[0], &outer_height) ||
+                        add(f->layout, outer_height, margin[2], &outer_height)) return -1;
+                    p = sb_alloc(&f->layout->arena, sizeof *p);
+                    if (!p) return -1;
+                    p->node = i;
+                    if (snapshot_inline(f, false, &p->inline_above, &p->inline_below)) return -1;
+                    p->image = sb_alloc(&f->layout->arena, sizeof *p->image);
+                    if (!p->image) return -1;
+                    p->image->width = iw; p->image->height = ih; p->image->edge = edge;
+                    p->image->border = sb_scaled(f->layout, n->style.border);
+                    p->image->box_width = bw; p->image->box_height = bh;
+                    p->image->left = margin[3]; p->image->top = margin[0];
+                    p->metrics = (sb_metrics){outer_width, outer_height, 0};
+                    f->word = f->word_last = p; f->word_width = p->metrics.width;
+                    if (flush_word(f)) return -1;
+                }
+            } else if (n->alt && text_content(f, i, n->alt)) return -1;
+            reset_break_state(f);
+            if (n->style.display == SB_BLOCK) {
+                if (flush_word(f) || flush_line(f, false)) return -1;
+                f->pending_space = false;
+            }
+        } else if (!strcmp(n->tag, "br")) {
+            int above = 0, below = 0;
+            if (flush_word(f)) return -1;
+            if (((n->id && *n->id) || (n->name && *n->name)) && marker(f, i)) return -1;
+            if (break_extents(f, i, &above, &below)) return -1;
+            merge_inline(f, above, below);
+            if (flush_line(f, true)) return -1;
+            f->pending_space = false;
+            reset_break_state(f);
+        } else if (n->style.display == SB_BLOCK) {
+            if (flush_word(f) || flush_line(f, false)) return -1;
+            f->pending_space = false;
+            reset_break_state(f);
+            {
+                bool item = list && !strcmp(n->tag, "li");
+                int indent = item ? gutter : 0;
+                int item_x;
+                char label[32];
+                const char *mark = NULL;
+                if (item) {
+                    if (ordered) {
+                        if (ordered_label(f->layout, n, &ordinal, direction, label, sizeof label)) return -1;
+                        mark = label;
+                    } else mark = "-";
+                }
+                if (add(f->layout, f->x, indent, &item_x) ||
+                    positioned_block(f, i, item_x, f->width - indent, mark, indent)) return -1;
+            }
+        } else {
+            if (((n->id && *n->id) || (n->name && *n->name)) &&
+                empty_inline(f->doc, i) && marker(f, i)) return -1;
+            inline_strut state = {.parent = f->inline_top, .node = i};
+            state.has_explicit = n->style.line_kind != SB_LINE_NORMAL ||
+                                 (state.parent && state.parent->has_explicit);
+            f->inline_top = &state;
+            int result = children(f, i);
+            f->inline_top = state.parent;
+            if (result) return -1;
+        }
+    }
+    return 0;
+}
+static int resolved_size(sb_layout *l, int value, int available, int *out) {
+    int64_t size;
+    if (value == INT_MIN) size = 0;
+    else if (value < 0) size = (int64_t)available * -(int64_t)value / 100;
+    else size = sb_scaled(l, value);
+    if (size > INT_MAX) return error(l, "layout coordinate overflow");
+    *out = (int)size;
+    return 0;
+}
+typedef struct flex_item flex_item;
+struct flex_item {
+    block_geometry box;
+    int bottom;
+    bool stretch;
+    flex_item *next;
+};
+/* Round amount * prefix / total without overflowing 64-bit intermediates. */
+static int flex_proportion(int amount, uint64_t prefix, uint64_t total) {
+    uint64_t quotient = 0, remainder = 0;
+    unsigned bit;
+    if (!amount) return 0;
+    if (prefix <= (UINT64_MAX - total / 2) / (uint64_t)amount)
+        return (int)(((uint64_t)amount * prefix + total / 2) / total);
+    for (bit = 1u << 30; bit; bit >>= 1) {
+        quotient *= 2;
+        if (remainder >= total - remainder) { remainder -= total - remainder; ++quotient; }
+        else remainder += remainder;
+        if ((unsigned)amount & bit) {
+            if (remainder >= total - prefix) { remainder -= total - prefix; ++quotient; }
+            else remainder += prefix;
+        }
+    }
+    if (remainder >= total / 2 + total % 2) ++quotient;
+    return (int)quotient;
+}
+static int flex_item_sizes(flow *f, const sb_node *n, int *extra, int *base) {
+    const sb_style *s = &n->style;
+    int edge, margins, cap;
+    if (s->padding < 0 || s->border < 0 || s->margin[1] < -1 || s->margin[3] < -1)
+        return error(f->layout, "invalid flex item dimensions");
+    if (add(f->layout, sb_scaled(f->layout, s->padding), sb_scaled(f->layout, s->border), &edge) ||
+        add(f->layout, edge, edge, &edge) ||
+        add(f->layout, s->margin[1] < 0 ? 0 : sb_scaled(f->layout, s->margin[1]),
+            s->margin[3] < 0 ? 0 : sb_scaled(f->layout, s->margin[3]), &margins) ||
+        add(f->layout, edge, margins, extra)) return -1;
+    *base = 0;
+    if (s->flex > 0 && !s->flex_auto_basis) return 0;
+    if (!s->width) return 0;
+    if (resolved_size(f->layout, s->width, f->width, base)) return -1;
+    if (s->border_box) *base = *base > edge ? *base - edge : 0;
+    if (s->max_width) {
+        if (resolved_size(f->layout, s->max_width, f->width, &cap)) return -1;
+        if (s->border_box) cap = cap > edge ? cap - edge : 0;
+        if (*base > cap) *base = cap;
+    }
+    return 0;
+}
+/* Resolve content-box height for both ordinary blocks and flex cross sizes. */
+static int resolve_content_height(sb_layout *l, const sb_style *style, int edges,
+                                  int natural, int *out) {
+    int height = natural, cap;
+    if (style->height) {
+        if (style->height < 0 && style->height != INT_MIN) return error(l, "invalid block height");
+        height = style->height == INT_MIN ? 0 : sb_scaled(l, style->height);
+        if (style->border_box) height = height > edges ? height - edges : 0;
+    }
+    if (style->max_height) {
+        if (style->max_height < 0 && style->max_height != INT_MIN)
+            return error(l, "invalid block maximum height");
+        cap = style->max_height == INT_MIN ? 0 : sb_scaled(l, style->max_height);
+        if (style->border_box) cap = cap > edges ? cap - edges : 0;
+        if (height > cap) height = cap;
+    }
+    *out = height;
+    return 0;
+}
+static int stretch_row_item(sb_layout *l, const block_geometry *box, int delta) {
+    size_t b = box->border_first;
+    if (add(l, l->commands[box->clip].h, delta, &l->commands[box->clip].h)) return -1;
+    if (box->fill != SIZE_MAX && add(l, l->commands[box->fill].h, delta,
+                                     &l->commands[box->fill].h)) return -1;
+    if (b != SIZE_MAX &&
+        (add(l, l->commands[b + 1].h, delta, &l->commands[b + 1].h) ||
+         add(l, l->commands[b + 2].y, delta, &l->commands[b + 2].y) ||
+         add(l, l->commands[b + 3].h, delta, &l->commands[b + 3].h))) return -1;
+    return 0;
+}
+/* An auto basis needs intrinsic sizing unless the item has no visible content.
+ * Whitespace-only and hidden children have zero intrinsic width in this subset. */
+static bool zero_intrinsic_content(const sb_document *doc, size_t node) {
+    size_t i;
+    for (i = doc->nodes[node].first; i; i = doc->nodes[i].next) {
+        const sb_node *n = &doc->nodes[i];
+        const char *s;
+        if (n->style.display == SB_NONE) continue;
+        if (n->tag) return false;
+        for (s = n->text; *s; ++s) if (!whitespace((unsigned char)*s)) return false;
+    }
+    return true;
+}
+/* Return 0 for an unsupported row so its ordinary block flow remains intact. */
+static int flex_children(flow *f, size_t node) {
+    const sb_node *container = &f->doc->nodes[node];
+    size_t i, count = 0, placed = 0;
+    uint64_t weight = 0, fixed = 0, prefix = 0;
+    int gap = sb_scaled(f->layout, container->style.gap), remaining, x = f->x, row_bottom = f->y;
+    int allocated_before = 0;
+    flex_item *head = NULL, **tail = &head, *item;
+    if (container->style.gap < 0) return error(f->layout, "invalid flex gap");
+    if (container->tag && (!strcmp(container->tag, "ul") || !strcmp(container->tag, "ol"))) return 0;
+    for (i = container->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        const char *text;
+        int extra, base;
+        if (n->style.display == SB_NONE) continue;
+        if (!n->tag) {
+            for (text = n->text; *text; ++text) if (!whitespace((unsigned char)*text)) return 0;
+            continue;
+        }
+        if (n->style.display != SB_BLOCK || n->style.position != SB_STATIC ||
+            sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br") ||
+            n->style.flex < 0 || (!n->style.flex && !n->style.width) ||
+            (n->style.flex && n->style.max_width) ||
+            (n->style.flex && n->style.flex_auto_basis && !n->style.width &&
+             !zero_intrinsic_content(f->doc, i))) return 0;
+        if (flex_item_sizes(f, n, &extra, &base)) return -1;
+        if (fixed > UINT64_MAX - (uint64_t)extra - (uint64_t)base ||
+            weight > UINT64_MAX - (uint64_t)n->style.flex) return error(f->layout, "flex row too large");
+        fixed += (uint64_t)extra + (uint64_t)base;
+        weight += (uint64_t)n->style.flex;
+        ++count;
+    }
+    if (count > 1 && (uint64_t)gap > (UINT64_MAX - fixed) / (count - 1))
+        return error(f->layout, "flex row too large");
+    if (count > 1) fixed += (uint64_t)gap * (count - 1);
+    remaining = fixed >= (uint64_t)f->width ? 0 : f->width - (int)fixed;
+    for (i = container->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        int extra, base, available, bottom, part = -1;
+        block_geometry box;
+        sb_layer *before;
+        if (!n->tag || n->style.display == SB_NONE) continue;
+        if (placed && add(f->layout, x, gap, &x)) return -1;
+        ++placed;
+        if (flex_item_sizes(f, n, &extra, &base)) return -1;
+        if (n->style.flex) {
+            int allocated;
+            prefix += (uint64_t)n->style.flex;
+            allocated = flex_proportion(remaining, prefix, weight);
+            if (add(f->layout, base, allocated - allocated_before, &part)) return -1;
+            allocated_before = allocated;
+            base = part;
+        }
+        if (add(f->layout, extra, base, &available)) return -1;
+        item = sb_alloc(&f->layout->arena, sizeof *item);
+        if (!item) return -1;
+        before = f->layout->layers;
+        if (block(f->layout, f->doc, i, x, available, f->y, &bottom,
+                  NULL, 0, f->width, part, -1, &box)) return -1;
+        item->box = box; item->bottom = bottom;
+        item->stretch = !n->style.height && !n->style.max_height && before == f->layout->layers;
+        *tail = item; tail = &item->next;
+        if (bottom > row_bottom) row_bottom = bottom;
+        if (add(f->layout, x, available, &x)) return -1;
+    }
+    {
+        int cross_height = row_bottom - f->y;
+        int edge;
+        const sb_style *style = &container->style;
+        if (add(f->layout, sb_scaled(f->layout, style->padding),
+                sb_scaled(f->layout, style->border), &edge) || add(f->layout, edge, edge, &edge)) return -1;
+        if (resolve_content_height(f->layout, style, edge, cross_height, &cross_height)) return -1;
+        for (item = head; item; item = item->next) {
+            int target;
+            if (add(f->layout, f->y, cross_height, &target)) return -1;
+            if (item->stretch && item->bottom < target &&
+                stretch_row_item(f->layout, &item->box, target - item->bottom)) return -1;
+        }
+    }
+    f->y = row_bottom;
+    return 1;
+}
+/* A fixed row keeps its specified height even if content overflows it. */
+static int finish_grid_row(flow *f, const sb_style *style, size_t row_index,
+                           flex_item *items, size_t count, int top, int natural_bottom, int *end) {
+    size_t i;
+    if (row_index < style->grid_row_count) {
+        int value = -(int)style->grid_rows[row_index];
+        if (add(f->layout, top, sb_scaled(f->layout, value), end)) return -1;
+    } else *end = natural_bottom;
+    for (i = 0; i < count; ++i)
+        if (items[i].stretch && items[i].bottom < *end &&
+            stretch_row_item(f->layout, &items[i].box, *end - items[i].bottom)) return -1;
+    return 0;
+}
+/* Lay out a bounded explicit grid. Unsupported direct children keep their
+ * contents through the ordinary block-flow path instead. */
+static int grid_children(flow *f, size_t node) {
+    const sb_node *container = &f->doc->nodes[node];
+    const sb_style *style = &container->style;
+    size_t i, columns = style->grid_count ? style->grid_count : 1, col = 0, row_index = 0;
+    uint64_t total_fr = 0, prefix = 0;
+    int track_width[SB_GRID_COLUMNS], track_x[SB_GRID_COLUMNS];
+    int column_gap, row_gap, remaining, previous = 0, row_y = f->y, row_bottom = f->y, end = f->y;
+    int64_t fixed = 0;
+    bool have_row = false;
+    flex_item row[SB_GRID_COLUMNS] = {{0}};
+    if (columns > SB_GRID_COLUMNS || style->grid_row_count > SB_GRID_COLUMNS) return 0;
+    if (style->gap < 0 || style->row_gap < 0) return error(f->layout, "invalid grid gap");
+    column_gap = sb_scaled(f->layout, style->gap); row_gap = sb_scaled(f->layout, style->row_gap);
+    if (container->tag && (!strcmp(container->tag, "ul") || !strcmp(container->tag, "ol"))) return 0;
+    for (i = 0; i < columns; ++i) {
+        int value = style->grid_count ? style->grid_columns[i] : 1;
+        if (!value) return 0;
+        if (value > 0) total_fr += (unsigned)value;
+        else fixed += sb_scaled(f->layout, -value);
+    }
+    for (i = 0; i < style->grid_row_count; ++i) if (style->grid_rows[i] >= 0) return 0;
+    for (i = container->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        const char *s;
+        if (n->style.display == SB_NONE) continue;
+        if (!n->tag) {
+            for (s = n->text; *s; ++s) if (!whitespace((unsigned char)*s)) return 0;
+        } else if (n->style.display != SB_BLOCK || n->style.position == SB_ABSOLUTE ||
+                   sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br")) return 0;
+    }
+    fixed += (int64_t)column_gap * (int64_t)(columns - 1);
+    remaining = fixed >= f->width ? 0 : f->width - (int)fixed;
+    for (i = 0; i < columns; ++i) {
+        int value = style->grid_count ? style->grid_columns[i] : 1;
+        if (value < 0) track_width[i] = sb_scaled(f->layout, -value);
+        else {
+            int allocated;
+            prefix += (unsigned)value;
+            allocated = flex_proportion(remaining, prefix, total_fr);
+            track_width[i] = allocated - previous; previous = allocated;
+        }
+        if (!i) track_x[i] = f->x;
+        else if (add(f->layout, track_x[i - 1], track_width[i - 1], &track_x[i]) ||
+                 add(f->layout, track_x[i], column_gap, &track_x[i])) return -1;
+    }
+    for (i = container->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        sb_layer *before;
+        size_t first;
+        bool descendant_layer;
+        int bottom, forced_height = -1;
+        if (!n->tag || n->style.display == SB_NONE) continue;
+        if (col == columns) {
+            if (finish_grid_row(f, style, row_index++, row, col, row_y, row_bottom, &end) ||
+                add(f->layout, end, row_gap, &row_y)) return -1;
+            row_bottom = row_y; col = 0; have_row = true;
+        }
+        if (row_index < style->grid_row_count && !n->style.height) {
+            int track_height = sb_scaled(f->layout, -(int)style->grid_rows[row_index]);
+            int edge, margins;
+            if (n->style.padding < 0 || n->style.border < 0 ||
+                n->style.margin[0] < -1 || n->style.margin[2] < -1)
+                return error(f->layout, "invalid grid item dimensions");
+            if (add(f->layout, sb_scaled(f->layout, n->style.padding),
+                    sb_scaled(f->layout, n->style.border), &edge) ||
+                add(f->layout, edge, edge, &edge) ||
+                add(f->layout, n->style.margin[0] < 0 ? 0 : sb_scaled(f->layout, n->style.margin[0]),
+                    n->style.margin[2] < 0 ? 0 : sb_scaled(f->layout, n->style.margin[2]), &margins)) return -1;
+            forced_height = (int64_t)track_height > (int64_t)edge + margins ?
+                            (int)((int64_t)track_height - edge - margins) : 0;
+        }
+        before = f->layout->layers; first = f->layout->count;
+        if (block(f->layout, f->doc, i, track_x[col], track_width[col], row_y, &bottom,
+                  NULL, 0, track_width[col], -1, forced_height, &row[col].box)) return -1;
+        descendant_layer = before != f->layout->layers;
+        if (n->style.position == SB_RELATIVE && finish_relative(f, &n->style, first)) return -1;
+        row[col].bottom = bottom;
+        row[col].stretch = !n->style.height && !n->style.max_height && !descendant_layer &&
+                           n->style.position == SB_STATIC;
+        if (bottom > row_bottom) row_bottom = bottom;
+        ++col;
+    }
+    if (col) {
+        if (finish_grid_row(f, style, row_index++, row, col, row_y, row_bottom, &end)) return -1;
+        have_row = true;
+    }
+    while (row_index < style->grid_row_count) {
+        if (have_row && add(f->layout, end, row_gap, &row_y)) return -1;
+        if (finish_grid_row(f, style, row_index++, row, 0, row_y, row_y, &end)) return -1;
+        have_row = true;
+    }
+    f->y = have_row ? end : f->y;
+    return 1;
+}
+static int block(sb_layout *l, const sb_document *doc, size_t node,
+                 int x, int width, int y, int *bottom, const char *marker_label, int gutter,
+                 int percentage_basis, int forced_content_width, int forced_content_height,
+                 block_geometry *geometry) {
+    const sb_style *style = &doc->nodes[node].style;
+    int padding = sb_scaled(l, style->padding), border = sb_scaled(l, style->border);
+    int inner_x, inner_y, inner_width, outer_width, end, box_y, box_x;
+    int ml, mr, mt, mb, specified, max_width, edge, extra;
+    int image_width = 0, image_height = 0, content_height, clip_x, clip_y, clip_width;
+    bool replaced = doc->nodes[node].tag && !strcmp(doc->nodes[node].tag, "img") &&
+                    doc->nodes[node].pixels && doc->nodes[node].image_width > 0 &&
+                    doc->nodes[node].image_height > 0;
+    size_t fill = SIZE_MAX, clip, sides[4], marker_index = SIZE_MAX, i;
+    sb_metrics strut;
+    flow f = {0};
+    if (padding < 0 || border < 0) return error(l, "invalid box dimensions");
+    for (i = 0; i < 4; ++i)
+        if (style->margin[i] < -1) return error(l, "invalid block margin");
+    ml = style->margin[3] < 0 ? 0 : sb_scaled(l, style->margin[3]);
+    mr = style->margin[1] < 0 ? 0 : sb_scaled(l, style->margin[1]);
+    mt = style->margin[0] < 0 ? 0 : sb_scaled(l, style->margin[0]);
+    mb = style->margin[2] < 0 ? 0 : sb_scaled(l, style->margin[2]);
+    if (add(l, padding, border, &edge)) return -1;
+    if ((int64_t)edge * 2 > INT_MAX) return error(l, "layout coordinate overflow");
+    if (replaced) {
+        if (image_dimensions(l, &doc->nodes[node], percentage_basis, &image_width, &image_height)) return -1;
+        inner_width = image_width;
+    } else if (forced_content_width >= 0) {
+        inner_width = forced_content_width;
+    } else if (style->width) {
+        if (resolved_size(l, style->width, percentage_basis, &specified)) return -1;
+        inner_width = style->border_box ? (specified > edge * 2 ? specified - edge * 2 : 0) : specified;
+    } else {
+        int64_t remaining = (int64_t)width - ml - mr - (int64_t)edge * 2;
+        inner_width = remaining > 0 ? (int)remaining : 0;
+    }
+    if (!replaced && style->max_width) {
+        if (resolved_size(l, style->max_width, percentage_basis, &max_width)) return -1;
+        if (style->border_box) max_width = max_width > edge * 2 ? max_width - edge * 2 : 0;
+        if (inner_width > max_width) inner_width = max_width;
+    }
+    if (add(l, inner_width, edge * 2, &outer_width)) return -1;
+    extra = (int64_t)width - ml - mr - outer_width > 0 ? width - ml - mr - outer_width : 0;
+    if (style->margin[3] == -1 && style->margin[1] == -1) ml += extra / 2;
+    else if (style->margin[3] == -1) ml += extra;
+    if (add(l, x, ml, &box_x) || add(l, y, mt, &box_y) ||
+        add(l, box_x, outer_width, &specified) ||
+        add(l, box_x, edge, &inner_x) || add(l, box_y, edge, &inner_y)) return -1;
+    if (style->has_background && l->canvas_source != node + 1) {
+        fill = l->count;
+        if (emit_rect(l, SB_FILL, box_x, box_y, outer_width, 0, style->background, node)) return -1;
+    }
+    for (i = 0; i < 4 && border; ++i) {
+        sides[i] = l->count;
+        if (emit_rect(l, SB_FILL, box_x, box_y, 0, 0, style->border_color, node)) return -1;
+    }
+    if (marker_label) {
+        size_t n = strlen(marker_label);
+        sb_metrics marker_metrics;
+        sb_command *c;
+        const char *copy;
+        int offset, marker_x, marker_right;
+        int64_t available_offset;
+        if (measure(l, style->font_size, marker_label, &marker_metrics)) return -1;
+        copy = sb_copy(&l->arena, marker_label, n);
+        if (!copy) return -1;
+        available_offset = (int64_t)gutter - marker_metrics.width - sb_scaled(l, 5);
+        offset = available_offset > 0 ? (int)available_offset : 0;
+        if (add(l, x - gutter, offset, &marker_x) ||
+            add(l, marker_x, marker_metrics.width, &marker_right)) return -1;
+        marker_index = l->count;
+        c = sb_emit(l, SB_TEXT);
+        if (!c) return -1;
+        c->x = marker_x; c->y = inner_y;
+        c->w = marker_metrics.width; c->h = marker_metrics.ascent + marker_metrics.descent;
+        c->color = style->color; c->font_size = sb_scaled(l, style->font_size); c->node = node; c->text = copy;
+    }
+    clip_x = inner_x; clip_y = inner_y; clip_width = inner_width;
+    if (style->clip_overflow) {
+        if (add(l, box_x, border, &clip_x) || add(l, box_y, border, &clip_y) ||
+            add(l, inner_width, padding * 2, &clip_width)) return -1;
+    }
+    clip = l->count;
+    if (emit_rect(l, SB_PUSH_CLIP, clip_x, clip_y, clip_width, 0, 0, node)) return -1;
+    if (measure(l, style->font_size, "", &strut)) return -1;
+    f.layout = l; f.doc = doc; f.x = inner_x; f.width = inner_width; f.y = inner_y;
+    f.block = node; f.clip = clip;
+    if (add(l, box_x, border, &f.padding_x) || add(l, box_y, border, &f.padding_y) ||
+        add(l, inner_width, padding * 2, &f.padding_width)) return -1;
+    if (line_extents(l, style, &strut, &f.strut_ascent, &f.strut_descent)) return -1;
+    f.ascent = f.strut_ascent;
+    f.descent = f.strut_descent;
+    if (replaced) {
+        if (emit_rect(l, SB_IMAGE, inner_x, inner_y, image_width, image_height, 0, node) ||
+            add(l, inner_y, image_height, &f.y)) return -1;
+    } else {
+        int row = style->grid ? grid_children(&f, node) :
+                  style->flex_row ? flex_children(&f, node) : 0;
+        if (row < 0) return -1;
+        if (!row && (children(&f, node) || flush_word(&f) || flush_line(&f, false))) return -1;
+    }
+    if (marker_index != SIZE_MAX) {
+        int minimum;
+        if (add(l, f.strut_ascent, f.strut_descent, &minimum) ||
+            add(l, inner_y, minimum, &minimum)) return -1;
+        if (f.y < minimum) f.y = minimum;
+        /* Align the marker with the first descendant line, including a block
+         * such as <li><p> without creating an extra anonymous line. */
+        for (i = clip + 1; i < l->count; ++i) {
+            sb_command *item = &l->commands[i];
+            if (item->op == SB_TEXT || item->op == SB_IMAGE || sb_control_op(item->op)) {
+                sb_metrics fm, mm;
+                int64_t baseline, top;
+                if (measure(l, style->font_size, "", &mm)) return -1;
+                if (item->op == SB_IMAGE || sb_control_op(item->op)) baseline = (int64_t)item->y + item->h;
+                else {
+                    if (measure_effective(l, item->font_size, "", &fm)) return -1;
+                    baseline = (int64_t)item->y + fm.ascent;
+                }
+                top = baseline - mm.ascent;
+                if (signed_coordinate(l, top, &l->commands[marker_index].y)) return -1;
+                break;
+            }
+        }
+    }
+    content_height = f.y - inner_y;
+    if (!replaced && forced_content_height >= 0 && !style->height)
+        content_height = forced_content_height;
+    if (!replaced && resolve_content_height(l, style, edge * 2, content_height, &content_height)) return -1;
+    {
+        positioned *p;
+        int padding_height;
+        if (add(l, content_height, padding * 2, &padding_height)) return -1;
+        for (p = f.absolute; p; p = p->next) {
+            const sb_style *ps = p->style;
+            int top = 0, right = 0, bottom_offset = 0, left = 0;
+            int ml = ps->margin[3] < 0 ? 0 : sb_scaled(l, ps->margin[3]);
+            int mr = ps->margin[1] < 0 ? 0 : sb_scaled(l, ps->margin[1]);
+            int mt = ps->margin[0] < 0 ? 0 : sb_scaled(l, ps->margin[0]);
+            int mb = ps->margin[2] < 0 ? 0 : sb_scaled(l, ps->margin[2]);
+            int64_t dest_x = (int64_t)p->static_x + ml, dest_y = p->static_y;
+            if (((ps->inset_mask & 1u) && scaled_inset(l, ps->inset[0], &top)) ||
+                ((ps->inset_mask & 2u) && scaled_inset(l, ps->inset[1], &right)) ||
+                ((ps->inset_mask & 4u) && !(ps->inset_mask & 1u) &&
+                 scaled_inset(l, ps->inset[2], &bottom_offset)) ||
+                ((ps->inset_mask & 8u) && scaled_inset(l, ps->inset[3], &left))) return -1;
+            if ((ps->inset_mask & 10u) == 10u && ps->margin[3] == -1) {
+                int64_t free_space = (int64_t)f.padding_width - left - right - p->box.width - ml - mr;
+                if (free_space > 0) {
+                    int64_t added = ps->margin[1] == -1 ? free_space / 2 : free_space;
+                    if (added > INT_MAX - ml) return error(l, "position margin overflow");
+                    ml += (int)added;
+                }
+            }
+            if (ps->inset_mask & 8u) dest_x = (int64_t)f.padding_x + left + ml;
+            else if (ps->inset_mask & 2u) dest_x = (int64_t)f.padding_x + f.padding_width - right - mr - p->box.width;
+            if (ps->inset_mask & 1u) dest_y = (int64_t)f.padding_y + top + mt;
+            else if (ps->inset_mask & 4u) dest_y = (int64_t)f.padding_y + padding_height - bottom_offset - mb - p->box.height;
+            else dest_y += mt;
+            if (translate_commands(l, p->first, p->after, dest_x - p->box.x, dest_y - p->box.y)) return -1;
+        }
+    }
+    if (add(l, inner_y, content_height, &end) || add(l, end, edge, &end)) return -1;
+    if (style->clip_overflow) {
+        if (add(l, content_height, padding * 2, &l->commands[clip].h)) return -1;
+    } else l->commands[clip].h = content_height;
+    if (fill != SIZE_MAX) l->commands[fill].h = end - box_y;
+    if (border) {
+        sb_command *c;
+        int right, lower;
+        if (add(l, box_x, outer_width - border, &right) || add(l, end - border, 0, &lower)) return -1;
+        c = &l->commands[sides[0]]; c->w = outer_width; c->h = border;
+        c = &l->commands[sides[1]]; c->x = right; c->w = border; c->h = end - box_y;
+        c = &l->commands[sides[2]]; c->y = lower; c->w = outer_width; c->h = border;
+        c = &l->commands[sides[3]]; c->w = border; c->h = end - box_y;
+    }
+    if (!sb_emit(l, SB_POP_CLIP) || add(l, end, mb, bottom)) return -1;
+    if (geometry) *geometry = (block_geometry){.x = box_x, .y = box_y, .width = outer_width,
+        .height = end - box_y, .fill = fill, .clip = clip,
+        .border_first = border ? sides[0] : SIZE_MAX};
+    return 0;
+}
+/* Build selectable text from the DOM rather than visual lines. Soft wrapping
+ * never changes this stream; only structural and explicit breaks add newlines. */
+typedef struct {
+    sb_layout *layout;
+    const sb_document *doc;
+    char *bytes;
+    size_t length, capacity;
+    bool space, block_break, inline_item;
+} text_builder;
+static int text_reserve(text_builder *b, size_t extra) {
+    size_t needed, capacity;
+    char *next;
+    if (extra > SIZE_MAX - b->length - 1) return error(b->layout, "plain text too large");
+    needed = b->length + extra + 1;
+    if (needed <= b->capacity) return 0;
+    capacity = b->capacity ? b->capacity : 256;
+    while (capacity < needed) {
+        if (capacity > SIZE_MAX / 2) { capacity = needed; break; }
+        capacity *= 2;
+    }
+    next = sb_alloc(&b->layout->arena, capacity);
+    if (!next) return -1;
+    if (b->length) memcpy(next, b->bytes, b->length);
+    b->bytes = next; b->capacity = capacity; b->bytes[b->length] = 0;
+    return 0;
+}
+static int text_append(text_builder *b, const char *s, size_t n) {
+    if (text_reserve(b, n)) return -1;
+    memcpy(b->bytes + b->length, s, n);
+    b->length += n; b->bytes[b->length] = 0;
+    return 0;
+}
+static int text_begin(text_builder *b) {
+    if (b->block_break) {
+        if (b->length && b->bytes[b->length - 1] != '\n' && text_append(b, "\n", 1)) return -1;
+        b->space = false;
+        b->inline_item = false;
+    }
+    b->block_break = false;
+    return 0;
+}
+static int logical_text(text_builder *b, const char *s, bool pre) {
+    if (pre) {
+        if (!*s) return 0;
+        if (text_begin(b)) return -1;
+        if (b->space && b->inline_item) {
+            if (text_append(b, " ", 1)) return -1;
+        }
+        b->space = false;
+        while (*s) {
+            const char *start = s;
+            if (*s == '\t') {
+                if (text_append(b, "        ", 8)) return -1;
+                ++s;
+            } else {
+                while (*s && *s != '\t') ++s;
+                if (text_append(b, start, (size_t)(s - start))) return -1;
+            }
+        }
+        b->inline_item = b->length && b->bytes[b->length - 1] != '\n';
+        return 0;
+    }
+    while (*s) {
+        if (whitespace((unsigned char)*s)) {
+            b->space = true;
+            do { ++s; } while (whitespace((unsigned char)*s));
+        } else {
+            const char *start = s;
+            if (text_begin(b)) return -1;
+            if (b->space && b->inline_item)
+                if (text_append(b, " ", 1)) return -1;
+            b->space = false;
+            while (*s && !whitespace((unsigned char)*s)) ++s;
+            if (text_append(b, start, (size_t)(s - start))) return -1;
+            b->inline_item = true;
+        }
+    }
+    return 0;
+}
+static int logical_children(text_builder *b, size_t node) {
+    size_t i;
+    for (i = b->doc->nodes[node].first; i; i = b->doc->nodes[i].next) {
+        const sb_node *n = &b->doc->nodes[i];
+        bool block;
+        if (n->style.display == SB_NONE) continue;
+        if (!n->tag) {
+            if (logical_text(b, n->text, n->style.pre)) return -1;
+            continue;
+        }
+        if (!strcmp(n->tag, "br")) {
+            if (text_begin(b) || text_append(b, "\n", 1)) return -1;
+            b->space = false; b->inline_item = false;
+            continue;
+        }
+        block = n->style.display == SB_BLOCK;
+        if (block) { b->block_break = true; b->space = false; }
+        if (sb_control_node(n) || !strcmp(n->tag, "img")) {
+            if (sb_control_node(n) || (n->pixels && n->image_width > 0 && n->image_height > 0)) {
+                if (text_begin(b)) return -1;
+                if (b->space && b->inline_item && text_append(b, " ", 1)) return -1;
+                b->space = false;
+                b->inline_item = true;
+            } else if (n->alt && logical_text(b, n->alt, n->style.pre)) return -1;
+        } else if (logical_children(b, i)) return -1;
+        if (block) { b->block_break = true; b->space = false; }
+    }
+    return 0;
+}
+static int index_text(sb_layout *layout, const sb_document *doc) {
+    text_builder b = {0};
+    size_t i, cursor = 0;
+    b.layout = layout; b.doc = doc;
+    if (doc->nodes[0].style.display != SB_NONE && logical_children(&b, 0)) return -1;
+    if (text_reserve(&b, 0)) return -1;
+    layout->plain_text = b.bytes; layout->text_length = b.length;
+    for (i = 0; i < layout->count; ++i) {
+        sb_command *c = &layout->commands[i];
+        size_t len;
+        c->text_offset = SIZE_MAX;
+        if (c->op != SB_TEXT || !c->text ||
+            (doc->nodes[c->node].tag && !strcmp(doc->nodes[c->node].tag, "li"))) continue;
+        len = strlen(c->text);
+        while (cursor <= b.length && (len > b.length - cursor ||
+               memcmp(b.bytes + cursor, c->text, len))) {
+            if (cursor == b.length || (b.bytes[cursor] != ' ' && b.bytes[cursor] != '\n'))
+                return error(layout, "logical text does not match layout");
+            ++cursor;
+        }
+        if (cursor > b.length || len > b.length - cursor ||
+            memcmp(b.bytes + cursor, c->text, len))
+            return error(layout, "logical text does not match layout");
+        c->text_offset = cursor;
+        cursor += len;
+    }
+    return 0;
+}
+int sb_build_layout(sb_layout *layout, const sb_document *doc) {
+    int bottom = 0;
+    if (!layout || !doc || !doc->count || layout->width <= 0 || !layout->arena.view ||
+        !layout->arena.view->measure) return layout && layout->arena.view ?
+            error(layout, "invalid layout arguments") : -1;
+    if (doc->nodes[0].style.display != SB_NONE &&
+        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, NULL)) return -1;
+    layout->height = bottom;
+    return index_text(layout, doc);
+}

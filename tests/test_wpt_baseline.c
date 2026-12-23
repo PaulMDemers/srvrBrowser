@@ -1,0 +1,94 @@
+#include <srvr_browser/srvrui.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Only audited, self-contained rel=match pairs. See docs/implementation-plan.md
+ * for the pin, unsupported features and how to run without baseline checking. */
+enum { WIDTH = 800, HEIGHT = 600, PIXELS = WIDTH * HEIGHT };
+typedef enum { PASS, FAIL, SKIP } result;
+typedef struct {
+    const char *test, *reference;
+    result baseline;
+    const char *skip;
+    uint32_t left, right; /* Guard against a blank or incorrectly painted reference. */
+    int width, height;
+} pair;
+static const pair cases[] = {
+    {"css/css-flexbox/display-flex-001.htm", "css/css-flexbox/reference/align-content-001-ref.html",
+     PASS, NULL, 0x008000, 0x008000, 300, 100},
+    {"css/css-flexbox/flex-001.htm", "css/css-flexbox/reference/justify-content-001-ref.html",
+     PASS, NULL, 0x0000ff, 0xffa500, 300, 100},
+    {"css/css-grid/grid-definition/grid-repeat-integer-001.html",
+     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, 0x008000, 0x008000, 100, 100},
+    {"css/css-grid/grid-definition/grid-repeat-integer-002.html",
+     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, 0x008000, 0x008000, 100, 100},
+    {"css/css-grid/grid-definition/grid-repeat-integer-003.html",
+     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, 0x008000, 0x008000, 100, 100},
+    {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
+     SKIP, "XHTML reference requires XML and CDATA", 0, 0, 0, 0}
+};
+
+static void render(const char *root, const char *path, uint32_t *pixels) {
+    char filename[4096], bytes[65536];
+    int n = snprintf(filename, sizeof(filename), "%s/%s", root, path);
+    assert(n > 0 && (size_t)n < sizeof(filename));
+    FILE *fp = fopen(filename, "rb");
+    assert(fp);
+    size_t length = fread(bytes, 1, sizeof(bytes), fp);
+    assert(length && !ferror(fp) && feof(fp));
+    fclose(fp);
+    if (!pixels) return;
+    sb_view *v = sb_srvrui_create(NULL);
+    struct desk_canvas canvas;
+    assert(v && !sb_view_load_html(v, bytes, length) && !sb_view_layout(v, WIDTH));
+    assert(!desk_canvas_init(&canvas, pixels, WIDTH, HEIGHT, WIDTH));
+    assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
+    sb_view_destroy(v);
+}
+
+static result compare(const char *root, const pair *p) {
+    if (p->skip) {
+        render(root, p->test, NULL);
+        render(root, p->reference, NULL);
+        printf("SKIP %s (%s)\n", p->test, p->skip);
+        return SKIP;
+    }
+    uint32_t *actual = malloc(PIXELS * sizeof(*actual));
+    uint32_t *reference = malloc(PIXELS * sizeof(*reference));
+    assert(actual && reference);
+    render(root, p->test, actual);
+    render(root, p->reference, reference);
+    int start = -1, colored = 0, differences = 0;
+    for (int i = 0; i < PIXELS; ++i) {
+        if (actual[i] != reference[i]) ++differences;
+        assert(reference[i] != 0xff0000);
+        if (reference[i] == p->left || reference[i] == p->right) {
+            if (start < 0) start = i;
+            int x = i % WIDTH - start % WIDTH, y = i / WIDTH - start / WIDTH;
+            assert(x >= 0 && x < p->width && y >= 0 && y < p->height);
+            assert(reference[i] == (x < p->width / 2 ? p->left : p->right));
+            ++colored;
+        }
+    }
+    assert(colored == p->width * p->height);
+    free(reference);
+    free(actual);
+    printf("%s %s (%d different pixels)\n", differences ? "FAIL" : "PASS", p->test, differences);
+    return differences ? FAIL : PASS;
+}
+
+int main(int argc, char **argv) {
+    int baseline = argc == 3 && !strcmp(argv[2], "--check-baseline");
+    assert(argc == 2 || baseline);
+    int counts[3] = {0}, changed = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        result r = compare(argv[1], &cases[i]);
+        ++counts[r];
+        if (r != cases[i].baseline) ++changed;
+    }
+    printf("WPT subset: %d pass, %d fail, %d skip, %d changes from baseline\n",
+           counts[PASS], counts[FAIL], counts[SKIP], changed);
+    return (baseline ? changed : counts[FAIL]) ? EXIT_FAILURE : EXIT_SUCCESS;
+}

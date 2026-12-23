@@ -1,0 +1,1488 @@
+#include "core/internal.h"
+#include <ctype.h>
+#include <limits.h>
+#include <stdlib.h>
+
+/* Scratch strings and rules have a separate arena so styling does not retain
+ * the stylesheet twice. Selector and rule complexity are bounded below. */
+typedef struct decl {
+    int prop, value, important;
+    int16_t tracks[SB_GRID_COLUMNS];
+    struct decl *next;
+} decl;
+enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32 };
+typedef struct {
+    char kind;
+    const char *name;
+    size_t length;
+} term;
+typedef struct {
+    int first, count, direct;
+} compound;
+typedef struct {
+    compound parts[SELECTOR_PARTS];
+    term terms[SELECTOR_TERMS];
+    int part_count, term_count, specificity;
+} selector;
+typedef struct rule {
+    selector selector;
+    decl *decls;
+    struct rule *next;
+} rule;
+typedef struct {
+    int set, important, specificity;
+    size_t order;
+} rank;
+
+enum {
+    COLOR,
+    BACKGROUND,
+    DISPLAY,
+    ROW_GAP,
+    COLUMN_GAP,
+    GRID_COLUMNS,
+    GRID_ROWS,
+    FLEX,
+    PADDING,
+    FONT_SIZE,
+    LINE_HEIGHT,
+    WHITESPACE,
+    OVERFLOW_WRAP,
+    TEXT_ALIGN,
+    WIDTH,
+    MAX_WIDTH,
+    HEIGHT,
+    MAX_HEIGHT,
+    OVERFLOW,
+    OBJECT_FIT,
+    OBJECT_X,
+    OBJECT_Y,
+    POSITION,
+    INSET_TOP,
+    INSET_RIGHT,
+    INSET_BOTTOM,
+    INSET_LEFT,
+    Z_INDEX,
+    MARGIN_TOP,
+    MARGIN_RIGHT,
+    MARGIN_BOTTOM,
+    MARGIN_LEFT,
+    BOX_SIZING,
+    BORDER,
+    BORDER_COLOR,
+    PROPERTIES,
+    MARGIN_SHORTHAND,
+    BORDER_SHORTHAND,
+    OBJECT_POSITION,
+    GAP_SHORTHAND
+};
+enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, FLEX_AUTO_BASIS = 1 << 16 };
+enum { ALIGN_INHERIT = 3 };
+static int ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+static char *trim(char *s) {
+    char *e;
+    while (ws(*s))
+        s++;
+    e = s + strlen(s);
+    while (e > s && ws(e[-1]))
+        *--e = 0;
+    return s;
+}
+static int ident(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+           c == '-';
+}
+static int ident_start(const char *s, size_t left) {
+    if (!left || !ident(*s) || (*s >= '0' && *s <= '9'))
+        return 0;
+    if (*s == '-' && (left == 1 || (s[1] >= '0' && s[1] <= '9')))
+        return 0;
+    return 1;
+}
+static int eq_ascii(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char x = (unsigned char)*a++, y = (unsigned char)*b++;
+        if (tolower(x) != tolower(y))
+            return 0;
+    }
+    return !*a && !*b;
+}
+static int css_word(const char **cursor, const char *word) {
+    const char *p = *cursor, *w = word;
+    while (*w && *p && tolower((unsigned char)*p) == (unsigned char)*w) {
+        ++p;
+        ++w;
+    }
+    if (*w || ident(*p))
+        return 0;
+    *cursor = p;
+    return 1;
+}
+/* Replace comments without changing quoted strings or merging adjacent tokens.
+ */
+static void comments(char *s) {
+    char quote = 0;
+    size_t i = 0;
+    while (s[i]) {
+        if (quote) {
+            if (s[i] == '\\' && s[i + 1]) {
+                i += 2;
+                continue;
+            }
+            if (s[i] == quote)
+                quote = 0;
+            i++;
+        } else if (s[i] == '\'' || s[i] == '"') {
+            quote = s[i++];
+        } else if (s[i] == '/' && s[i + 1] == '*') {
+            s[i++] = ' ';
+            s[i++] = ' ';
+            while (s[i] && !(s[i] == '*' && s[i + 1] == '/'))
+                s[i++] = ' ';
+            if (s[i]) {
+                s[i++] = ' ';
+                s[i++] = ' ';
+            }
+        } else
+            i++;
+    }
+}
+/* Find a delimiter outside strings and nested parentheses/brackets. */
+static char *delimiter(char *s, const char *ends) {
+    int par = 0, bracket = 0, brace = 0;
+    char q = 0;
+    for (; *s; s++) {
+        if (q) {
+            if (*s == '\\' && s[1])
+                s++;
+            else if (*s == q)
+                q = 0;
+            continue;
+        }
+        if (*s == '\'' || *s == '"') {
+            q = *s;
+            continue;
+        }
+        if (!par && !bracket && !brace && strchr(ends, *s))
+            return s;
+        if (*s == '(')
+            par++;
+        else if (*s == ')' && par)
+            par--;
+        else if (*s == '[')
+            bracket++;
+        else if (*s == ']' && bracket)
+            bracket--;
+        else if (*s == '{')
+            brace++;
+        else if (*s == '}' && brace)
+            brace--;
+    }
+    return s;
+}
+static int hex(char c) {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+static int length_value(const char *s, int percent, int *out) {
+    int n = 0;
+    if (!isdigit((unsigned char)*s))
+        return 0;
+    while (isdigit((unsigned char)*s)) {
+        int digit = *s++ - '0';
+        if (n > (32767 - digit) / 10)
+            return 0;
+        n = n * 10 + digit;
+    }
+    if (percent && !strcmp(s, "%")) {
+        if (n > 1000)
+            return 0;
+        *out = n ? -n : INT_MIN;
+        return 1;
+    }
+    if (!eq_ascii(s, "px") && !(!*s && n == 0))
+        return 0;
+    *out = n;
+    return 1;
+}
+/* Relative sizes are encoded in hundredths so declarations remain
+ * context-independent until the cascade is applied. */
+enum {
+    FONT_PERCENT = 0x10000000,
+    FONT_EM = 0x20000000,
+    FONT_REM = 0x30000000,
+    FONT_UNIT_MASK = 0x30000000,
+    FONT_VALUE_MASK = 0x0fffffff,
+    FONT_MAX_FIXED = 100000000
+};
+static int font_value(const char *s, int *out) {
+    int whole = 0, fraction = 0, digits = 0, places = 0, decimal = 0, unit;
+    if (*s == '+')
+        ++s;
+    while (isdigit((unsigned char)*s)) {
+        int digit = *s++ - '0';
+        digits = 1;
+        if (whole < FONT_MAX_FIXED / 100)
+            whole = whole > (FONT_MAX_FIXED / 100 - digit) / 10 ? FONT_MAX_FIXED / 100
+                                                                : whole * 10 + digit;
+    }
+    if (*s == '.') {
+        decimal = 1;
+        ++s;
+        while (isdigit((unsigned char)*s)) {
+            int digit = *s++ - '0';
+            digits = 1;
+            if (places < 2)
+                fraction = fraction * 10 + digit;
+            ++places;
+        }
+        if (!places)
+            return 0;
+    }
+    if (!digits)
+        return 0;
+    if (eq_ascii(s, "px")) {
+        if (decimal || whole < 8 || whole > 96)
+            return 0;
+        *out = whole;
+        return 1;
+    }
+    if (!strcmp(s, "%"))
+        unit = FONT_PERCENT;
+    else if (eq_ascii(s, "em"))
+        unit = FONT_EM;
+    else if (eq_ascii(s, "rem"))
+        unit = FONT_REM;
+    else
+        return 0;
+    if (places == 1)
+        fraction *= 10;
+    if (whole >= FONT_MAX_FIXED / 100)
+        fraction = 0;
+    *out = unit | (whole * 100 + fraction);
+    return 1;
+}
+static int computed_font(int value, int parent, int root) {
+    int unit = value & FONT_UNIT_MASK;
+    int64_t scaled;
+    if (!unit)
+        return value;
+    scaled = (int64_t)(value & FONT_VALUE_MASK) * (unit == FONT_REM ? root : parent);
+    scaled = unit == FONT_PERCENT ? (scaled + 5000) / 10000 : (scaled + 50) / 100;
+    return scaled < 8 ? 8 : scaled > 96 ? 96 : (int)scaled;
+}
+/* Keep specified units until the winning font-size is known. Values use
+ * thousandths and fit below LINE_UNIT_MASK at the declared limits. */
+enum {
+    LINE_NORMAL = 0x10000000,
+    LINE_INHERIT = 0x20000000,
+    LINE_NUMBER = 0x30000000,
+    LINE_PX = 0x40000000,
+    LINE_PERCENT = 0x50000000,
+    LINE_EM = 0x60000000,
+    LINE_REM = 0x70000000,
+    LINE_UNIT_MASK = 0x70000000,
+    LINE_VALUE_MASK = 0x0fffffff
+};
+static int line_value(const char *s, int *out) {
+    if (eq_ascii(s, "normal")) {
+        *out = LINE_NORMAL;
+        return 1;
+    }
+    if (eq_ascii(s, "inherit")) {
+        *out = LINE_INHERIT;
+        return 1;
+    }
+    if (*s == '+')
+        ++s;
+    int whole = 0, fraction = 0, digits = 0, places = 0;
+    while (isdigit((unsigned char)*s)) {
+        int digit = *s++ - '0';
+        digits = 1;
+        if (whole > (16384 - digit) / 10)
+            return 0;
+        whole = whole * 10 + digit;
+    }
+    if (*s == '.') {
+        ++s;
+        while (isdigit((unsigned char)*s)) {
+            if (places == 3)
+                return 0;
+            fraction = fraction * 10 + (*s++ - '0');
+            ++places;
+            digits = 1;
+        }
+        if (!places)
+            return 0;
+    }
+    if (!digits)
+        return 0;
+    while (places < 3) {
+        fraction *= 10;
+        ++places;
+    }
+    int fixed = whole * 1000 + fraction;
+    int unit, limit;
+    if (!*s) {
+        unit = LINE_NUMBER;
+        limit = 100000;
+    } else if (eq_ascii(s, "px")) {
+        unit = LINE_PX;
+        limit = 16384000;
+    } else if (!strcmp(s, "%")) {
+        unit = LINE_PERCENT;
+        limit = 10000000;
+    } else if (eq_ascii(s, "em")) {
+        unit = LINE_EM;
+        limit = 100000;
+    } else if (eq_ascii(s, "rem")) {
+        unit = LINE_REM;
+        limit = 100000;
+    } else
+        return 0;
+    if (fixed > limit)
+        return 0;
+    *out = unit | fixed;
+    return 1;
+}
+static void computed_line(sb_style *style, int raw, int root_font) {
+    int unit = raw & LINE_UNIT_MASK;
+    int fixed = raw & LINE_VALUE_MASK;
+    if (unit == LINE_INHERIT)
+        return;
+    if (unit == LINE_NORMAL) {
+        style->line_kind = SB_LINE_NORMAL;
+        style->line_height = 0;
+    } else if (unit == LINE_NUMBER) {
+        style->line_kind = SB_LINE_NUMBER;
+        style->line_height = fixed;
+    } else {
+        int64_t length = fixed;
+        if (unit == LINE_PERCENT)
+            length = (length * style->font_size + 50) / 100;
+        else if (unit == LINE_EM)
+            length *= style->font_size;
+        else if (unit == LINE_REM)
+            length *= root_font;
+        style->line_kind = SB_LINE_LENGTH;
+        style->line_height = (int)length;
+    }
+}
+
+static int value(int prop, const char *s, int *out) {
+    if (prop == COLOR || prop == BACKGROUND || prop == BORDER_COLOR) {
+        static const struct {
+            const char *name;
+            int rgb;
+        } named[] = {{"black", 0x000000},  {"silver", 0xc0c0c0},  {"gray", 0x808080},
+                     {"white", 0xffffff},  {"maroon", 0x800000},  {"red", 0xff0000},
+                     {"purple", 0x800080}, {"fuchsia", 0xff00ff}, {"green", 0x008000},
+                     {"lime", 0x00ff00},   {"olive", 0x808000},   {"yellow", 0xffff00},
+                     {"navy", 0x000080},   {"blue", 0x0000ff},    {"teal", 0x008080},
+                     {"aqua", 0x00ffff},   {"orange", 0xffa500}};
+        for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i) {
+            if (eq_ascii(s, named[i].name)) {
+                *out = named[i].rgb;
+                return 1;
+            }
+        }
+        int n = 0;
+        if (strlen(s) != 7 || *s != '#')
+            return 0;
+        for (size_t i = 1; i < 7; ++i) {
+            int h = hex(s[i]);
+            if (h < 0)
+                return 0;
+            n = n * 16 + h;
+        }
+        *out = n;
+        return 1;
+    }
+    if (prop == DISPLAY) {
+        if (eq_ascii(s, "block"))
+            *out = SB_BLOCK;
+        else if (eq_ascii(s, "inline"))
+            *out = SB_INLINE;
+        else if (eq_ascii(s, "none"))
+            *out = SB_NONE;
+        else if (eq_ascii(s, "flex"))
+            *out = DISPLAY_FLEX;
+        else if (eq_ascii(s, "grid"))
+            *out = DISPLAY_GRID;
+        else
+            return 0;
+        return 1;
+    }
+    if (prop == FLEX) {
+        if (eq_ascii(s, "none")) {
+            *out = 0;
+            return 1;
+        }
+        if (*s == '+')
+            ++s;
+        if (!isdigit((unsigned char)*s))
+            return 0;
+        int n = 0;
+        while (isdigit((unsigned char)*s)) {
+            int digit = *s++ - '0';
+            if (n > (32767 - digit) / 10)
+                return 0;
+            n = n * 10 + digit;
+        }
+        if (!n)
+            return 0;
+        if (*s) {
+            if (!ws(*s))
+                return 0;
+            while (ws(*s))
+                ++s;
+            if (*s != '0' || !ws(s[1]))
+                return 0;
+            ++s;
+            while (ws(*s))
+                ++s;
+            if (!eq_ascii(s, "auto"))
+                return 0;
+            n |= FLEX_AUTO_BASIS;
+        }
+        *out = n;
+        return 1;
+    }
+    if (prop == WHITESPACE) {
+        if (eq_ascii(s, "pre"))
+            *out = 1;
+        else if (eq_ascii(s, "normal"))
+            *out = 0;
+        else
+            return 0;
+        return 1;
+    }
+    if (prop == OVERFLOW_WRAP) {
+        if (eq_ascii(s, "normal"))
+            *out = 0;
+        else if (eq_ascii(s, "anywhere") || eq_ascii(s, "break-word"))
+            *out = 1;
+        else if (eq_ascii(s, "inherit"))
+            *out = 2;
+        else
+            return 0;
+        return 1;
+    }
+    if (prop == TEXT_ALIGN) {
+        if (eq_ascii(s, "left") || eq_ascii(s, "start"))
+            *out = SB_ALIGN_LEFT;
+        else if (eq_ascii(s, "center"))
+            *out = SB_ALIGN_CENTER;
+        else if (eq_ascii(s, "right") || eq_ascii(s, "end"))
+            *out = SB_ALIGN_RIGHT;
+        else if (eq_ascii(s, "inherit"))
+            *out = ALIGN_INHERIT;
+        else
+            return 0;
+        return 1;
+    }
+    if (prop == BOX_SIZING) {
+        if (eq_ascii(s, "border-box"))
+            *out = 1;
+        else if (eq_ascii(s, "content-box"))
+            *out = 0;
+        else
+            return 0;
+        return 1;
+    }
+    if (prop == OVERFLOW) {
+        if (!eq_ascii(s, "clip") && !eq_ascii(s, "hidden"))
+            return 0;
+        *out = 1;
+        return 1;
+    }
+    if (prop == OBJECT_FIT) {
+        if (eq_ascii(s, "fill"))
+            *out = SB_FIT_FILL;
+        else if (eq_ascii(s, "contain"))
+            *out = SB_FIT_CONTAIN;
+        else if (eq_ascii(s, "cover"))
+            *out = SB_FIT_COVER;
+        else
+            return 0;
+        return 1;
+    }
+    if (prop == POSITION) {
+        if (eq_ascii(s, "static"))
+            *out = SB_STATIC;
+        else if (eq_ascii(s, "relative"))
+            *out = SB_RELATIVE;
+        else if (eq_ascii(s, "absolute"))
+            *out = SB_ABSOLUTE;
+        else
+            return 0;
+        return 1;
+    }
+    if ((prop >= INSET_TOP && prop <= INSET_LEFT) || prop == Z_INDEX) {
+        if (eq_ascii(s, "auto")) {
+            *out = prop == Z_INDEX ? 0 : INT_MIN;
+            return 1;
+        }
+        int sign = 1, n = 0;
+        if (*s == '+' || *s == '-') {
+            if (*s == '-')
+                sign = -1;
+            ++s;
+        }
+        if (prop != Z_INDEX) {
+            if (!length_value(s, 0, &n))
+                return 0;
+        } else {
+            if (!isdigit((unsigned char)*s))
+                return 0;
+            while (isdigit((unsigned char)*s)) {
+                int digit = *s++ - '0';
+                if (n > (32767 - digit) / 10)
+                    return 0;
+                n = n * 10 + digit;
+            }
+            if (*s)
+                return 0;
+        }
+        *out = n * sign;
+        return 1;
+    }
+    if (((prop == WIDTH || prop == HEIGHT) && eq_ascii(s, "auto")) ||
+        ((prop == MAX_WIDTH || prop == MAX_HEIGHT) && eq_ascii(s, "none"))) {
+        *out = 0;
+        return 1;
+    }
+    if (prop >= MARGIN_TOP && prop <= MARGIN_LEFT && eq_ascii(s, "auto")) {
+        *out = -1;
+        return 1;
+    }
+    if (prop == FONT_SIZE)
+        return font_value(s, out);
+    if (prop == LINE_HEIGHT)
+        return line_value(s, out);
+    if (!length_value(s, prop == WIDTH || prop == MAX_WIDTH, out))
+        return 0;
+    if ((prop == WIDTH || prop == MAX_WIDTH || prop == HEIGHT || prop == MAX_HEIGHT) && *out == 0)
+        *out = INT_MIN;
+    return 1;
+}
+static int property(const char *s) {
+    static const struct {
+        const char *name;
+        int prop;
+    } names[] = {{"color", COLOR},
+                 {"background-color", BACKGROUND},
+                 {"background", BACKGROUND},
+                 {"display", DISPLAY},
+                 {"gap", GAP_SHORTHAND},
+                 {"row-gap", ROW_GAP},
+                 {"column-gap", COLUMN_GAP},
+                 {"grid-template-columns", GRID_COLUMNS},
+                 {"grid-template-rows", GRID_ROWS},
+                 {"flex", FLEX},
+                 {"padding", PADDING},
+                 {"font-size", FONT_SIZE},
+                 {"line-height", LINE_HEIGHT},
+                 {"white-space", WHITESPACE},
+                 {"overflow-wrap", OVERFLOW_WRAP},
+                 {"word-wrap", OVERFLOW_WRAP},
+                 {"text-align", TEXT_ALIGN},
+                 {"width", WIDTH},
+                 {"max-width", MAX_WIDTH},
+                 {"height", HEIGHT},
+                 {"max-height", MAX_HEIGHT},
+                 {"overflow", OVERFLOW},
+                 {"object-fit", OBJECT_FIT},
+                 {"object-position", OBJECT_POSITION},
+                 {"position", POSITION},
+                 {"top", INSET_TOP},
+                 {"right", INSET_RIGHT},
+                 {"bottom", INSET_BOTTOM},
+                 {"left", INSET_LEFT},
+                 {"z-index", Z_INDEX},
+                 {"margin", MARGIN_SHORTHAND},
+                 {"margin-top", MARGIN_TOP},
+                 {"margin-right", MARGIN_RIGHT},
+                 {"margin-bottom", MARGIN_BOTTOM},
+                 {"margin-left", MARGIN_LEFT},
+                 {"box-sizing", BOX_SIZING},
+                 {"border", BORDER_SHORTHAND},
+                 {"border-color", BORDER_COLOR}};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        if (eq_ascii(s, names[i].name))
+            return names[i].prop;
+    return -1;
+}
+static int set_declaration(sb_arena *a, decl **first, int p, int n, int imp,
+                           const int16_t *tracks) {
+    decl **slot = first;
+    while (*slot && (*slot)->prop != p)
+        slot = &(*slot)->next;
+    if (*slot && (*slot)->important > imp)
+        return 0;
+    if (!*slot) {
+        *slot = sb_alloc(a, sizeof(**slot));
+        if (!*slot)
+            return -1;
+        (*slot)->prop = p;
+    }
+    (*slot)->value = n;
+    (*slot)->important = imp;
+    if (tracks)
+        memcpy((*slot)->tracks, tracks, sizeof((*slot)->tracks));
+    return 0;
+}
+/* Tokenize the supported shorthands before applying any component. */
+static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
+    char *tokens[5];
+    int count = 0, values[4];
+    while (*v) {
+        while (ws(*v))
+            ++v;
+        if (!*v)
+            break;
+        if (count == 5)
+            return 0;
+        tokens[count++] = v;
+        while (*v && !ws(*v))
+            ++v;
+        if (*v)
+            *v++ = 0;
+    }
+    if (p == GAP_SHORTHAND) {
+        if (count < 1 || count > 2 || !length_value(tokens[0], 0, &values[0]))
+            return 0;
+        values[1] = values[0];
+        if (count == 2 && !length_value(tokens[1], 0, &values[1]))
+            return 0;
+        if (set_declaration(a, first, ROW_GAP, values[0], imp, NULL) ||
+            set_declaration(a, first, COLUMN_GAP, values[1], imp, NULL))
+            return -1;
+        return 0;
+    }
+    if (p == OBJECT_POSITION) {
+        if (count == 1 && eq_ascii(tokens[0], "center")) {
+            values[0] = values[1] = 0;
+        } else {
+            if (count != 2)
+                return 0;
+            for (int i = 0; i < 2; ++i) {
+                const char *part = tokens[i];
+                if (eq_ascii(part, "center")) {
+                    values[i] = 0;
+                    continue;
+                }
+                if (!isdigit((unsigned char)*part))
+                    return 0;
+                int n = 0;
+                while (isdigit((unsigned char)*part)) {
+                    int digit = *part++ - '0';
+                    if (n > (100 - digit) / 10)
+                        return 0;
+                    n = n * 10 + digit;
+                }
+                if (strcmp(part, "%"))
+                    return 0;
+                values[i] = n - 50;
+            }
+        }
+        if (set_declaration(a, first, OBJECT_X, values[0], imp, NULL) ||
+            set_declaration(a, first, OBJECT_Y, values[1], imp, NULL))
+            return -1;
+        return 0;
+    }
+    if (p == MARGIN_SHORTHAND) {
+        if (!count || count > 4)
+            return 0;
+        for (int i = 0; i < count; ++i)
+            if (!value(MARGIN_TOP, tokens[i], &values[i]))
+                return 0;
+        if (count == 1)
+            values[1] = values[2] = values[3] = values[0];
+        else if (count == 2) {
+            values[2] = values[0];
+            values[3] = values[1];
+        } else if (count == 3)
+            values[3] = values[1];
+        for (int i = 0; i < 4; ++i)
+            if (set_declaration(a, first, MARGIN_TOP + i, values[i], imp, NULL))
+                return -1;
+        return 0;
+    }
+    int width = -1, color = -1, solid = 0;
+    if (count != 3)
+        return 0;
+    for (int i = 0; i < count; ++i) {
+        int n;
+        if (eq_ascii(tokens[i], "solid") && !solid)
+            solid = 1;
+        else if (width < 0 && length_value(tokens[i], 0, &n))
+            width = n;
+        else if (color < 0 && value(BORDER_COLOR, tokens[i], &n))
+            color = n;
+        else
+            return 0;
+    }
+    if (!solid || width < 0 || color < 0)
+        return 0;
+    if (set_declaration(a, first, BORDER, width, imp, NULL) ||
+        set_declaration(a, first, BORDER_COLOR, color, imp, NULL))
+        return -1;
+    return 0;
+}
+/* Tracks are positive fr or negative pixel lengths. Rows accept pixels only. */
+static int grid_track(const char **cursor, int row, int16_t *out) {
+    const char *p = *cursor;
+    if (!isdigit((unsigned char)*p))
+        return 0;
+    int n = 0;
+    while (isdigit((unsigned char)*p)) {
+        int digit = *p++ - '0';
+        if (n > (32767 - digit) / 10)
+            return 0;
+        n = n * 10 + digit;
+    }
+    if (!n || !p[0] || !p[1])
+        return 0;
+    int px = tolower((unsigned char)p[0]) == 'p' && tolower((unsigned char)p[1]) == 'x';
+    int fr = tolower((unsigned char)p[0]) == 'f' && tolower((unsigned char)p[1]) == 'r';
+    if (!px && (!fr || row))
+        return 0;
+    p += 2;
+    if (*p && !ws(*p) && *p != ')')
+        return 0;
+    *cursor = p;
+    *out = (int16_t)(px ? -n : n);
+    return 1;
+}
+static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
+    int16_t tracks[SB_GRID_COLUMNS] = {0};
+    int count = 0, row = prop == GRID_ROWS;
+    const char *p = text;
+    if (!eq_ascii(p, "none")) {
+        while (*p) {
+            const char *after_word = p;
+            if (css_word(&after_word, "repeat") && *after_word == '(') {
+                int16_t group[SB_GRID_COLUMNS];
+                int repeats = 0, group_count = 0;
+                p = after_word + 1;
+                while (ws(*p))
+                    ++p;
+                if (!isdigit((unsigned char)*p))
+                    return 0;
+                while (isdigit((unsigned char)*p)) {
+                    int digit = *p++ - '0';
+                    if (repeats > SB_GRID_COLUMNS)
+                        return 0;
+                    repeats = repeats * 10 + digit;
+                }
+                if (!repeats || repeats > SB_GRID_COLUMNS)
+                    return 0;
+                while (ws(*p))
+                    ++p;
+                if (*p++ != ',')
+                    return 0;
+                while (ws(*p))
+                    ++p;
+                for (;;) {
+                    if (group_count == SB_GRID_COLUMNS ||
+                        !grid_track(&p, row, &group[group_count++]))
+                        return 0;
+                    if (*p == ')')
+                        break;
+                    if (!ws(*p))
+                        return 0;
+                    while (ws(*p))
+                        ++p;
+                    if (*p == ')')
+                        break;
+                }
+                ++p;
+                if (repeats * group_count > SB_GRID_COLUMNS - count)
+                    return 0;
+                for (int i = 0; i < repeats; ++i)
+                    for (int j = 0; j < group_count; ++j)
+                        tracks[count++] = group[j];
+            } else {
+                if (count == SB_GRID_COLUMNS || !grid_track(&p, row, &tracks[count++]))
+                    return 0;
+            }
+            if (*p && !ws(*p))
+                return 0;
+            while (ws(*p))
+                ++p;
+        }
+        if (!count)
+            return 0;
+    }
+    return set_declaration(a, first, prop, count, imp, tracks);
+}
+static decl *declarations(sb_arena *a, char *s, int *failed) {
+    decl *first = NULL;
+    while (*s) {
+        char *end = delimiter(s, ";"), *colon, *v, *bang;
+        char sep = *end;
+        *end = 0;
+        colon = delimiter(s, ":");
+        if (*colon) {
+            *colon = 0;
+            int p = property(trim(s)), n, imp = 0;
+            v = trim(colon + 1);
+            bang = delimiter(v, "!");
+            if (*bang) {
+                *bang = 0;
+                if (eq_ascii(trim(bang + 1), "important"))
+                    imp = 1;
+                else
+                    p = -1;
+                v = trim(v);
+            }
+            if ((p == MARGIN_SHORTHAND || p == BORDER_SHORTHAND || p == OBJECT_POSITION ||
+                 p == GAP_SHORTHAND) &&
+                shorthand(a, &first, p, v, imp))
+                *failed = 1;
+            else if ((p == GRID_COLUMNS || p == GRID_ROWS) && grid_value(a, &first, p, v, imp))
+                *failed = 1;
+            else if (p >= 0 && p < PROPERTIES && p != GRID_COLUMNS && p != GRID_ROWS &&
+                     value(p, v, &n) && set_declaration(a, &first, p, n, imp, NULL))
+                *failed = 1;
+            if (*failed)
+                return first;
+        }
+        if (!sep)
+            break;
+        s = end + 1;
+    }
+    return first;
+}
+/* A selector is a bounded sequence of compounds, separated by space or >. */
+static int parse_selector(const char *s, size_t len, selector *out) {
+    size_t i = 0;
+    int ids = 0, classes = 0, types = 0, relation = 0;
+    memset(out, 0, sizeof(*out));
+    while (i < len && ws(s[i]))
+        ++i;
+    while (i < len) {
+        if (out->part_count == SELECTOR_PARTS)
+            return -1;
+        compound *part = &out->parts[out->part_count++];
+        part->first = out->term_count;
+        part->direct = relation;
+        int have_type = 0;
+        if (s[i] == '*') {
+            ++i;
+            have_type = 1;
+        } else if (ident_start(s + i, len - i)) {
+            size_t start = i++;
+            while (i < len && ident(s[i]))
+                ++i;
+            if (out->term_count == SELECTOR_TERMS)
+                return -1;
+            out->terms[out->term_count++] = (term){'t', s + start, i - start};
+            ++types;
+            have_type = 1;
+        }
+        while (i < len && (s[i] == '.' || s[i] == '#')) {
+            char kind = s[i++];
+            size_t start = i;
+            if (!ident_start(s + i, len - i))
+                return 0;
+            while (i < len && ident(s[i]))
+                ++i;
+            if (out->term_count == SELECTOR_TERMS)
+                return -1;
+            out->terms[out->term_count++] = (term){kind, s + start, i - start};
+            if (kind == '#')
+                ++ids;
+            else
+                ++classes;
+        }
+        part->count = out->term_count - part->first;
+        if (!have_type && !part->count)
+            return 0;
+        int spaced = 0;
+        while (i < len && ws(s[i])) {
+            ++i;
+            spaced = 1;
+        }
+        if (i == len)
+            break;
+        if (s[i] == '>') {
+            relation = 1;
+            ++i;
+            while (i < len && ws(s[i]))
+                ++i;
+            if (i == len)
+                return 0;
+        } else if (spaced)
+            relation = 0;
+        else
+            return 0;
+    }
+    if (!out->part_count)
+        return 0;
+    out->specificity = ids * 4225 + classes * 65 + types;
+    return 1;
+}
+/* CSS viewport width is compared without rounding, so 600 CSS px at 125%
+ * matches a 750 logical pixel viewport exactly. */
+static void media_space(const char **p) {
+    while (ws(**p))
+        ++*p;
+}
+static int media_feature(const char **cursor, int width, int zoom, int *matched) {
+    const char *p = *cursor;
+    if (*p++ != '(')
+        return 0;
+    media_space(&p);
+    int op;
+    if (css_word(&p, "min-width"))
+        op = 1;
+    else if (css_word(&p, "max-width"))
+        op = -1;
+    else if (css_word(&p, "width"))
+        op = 0;
+    else
+        return 0;
+    media_space(&p);
+    if (*p++ != ':')
+        return 0;
+    media_space(&p);
+    if (!isdigit((unsigned char)*p))
+        return 0;
+    int n = 0;
+    while (isdigit((unsigned char)*p)) {
+        int digit = *p++ - '0';
+        if (n > (INT_MAX - digit) / 10)
+            return 0;
+        n = n * 10 + digit;
+    }
+    if (tolower((unsigned char)p[0]) != 'p' || !p[1] || tolower((unsigned char)p[1]) != 'x')
+        return 0;
+    p += 2;
+    media_space(&p);
+    if (*p++ != ')')
+        return 0;
+    int64_t viewport = (int64_t)width * 100, threshold = (int64_t)n * zoom;
+    *matched = width > 0 && (op > 0   ? viewport >= threshold
+                             : op < 0 ? viewport <= threshold
+                                      : viewport == threshold);
+    *cursor = p;
+    return 1;
+}
+static int media_alternative(char *text, int width, int zoom) {
+    const char *p = text;
+    media_space(&p);
+    int matches = width > 0;
+    if (css_word(&p, "screen") || css_word(&p, "all")) {
+        media_space(&p);
+        if (!*p)
+            return matches;
+        if (!css_word(&p, "and") || *p == '(')
+            return 0;
+        media_space(&p);
+    }
+    for (;;) {
+        int ok;
+        if (!media_feature(&p, width, zoom, &ok))
+            return 0;
+        matches &= ok;
+        media_space(&p);
+        if (!*p)
+            return matches;
+        if (!css_word(&p, "and") || *p == '(')
+            return 0;
+        media_space(&p);
+    }
+}
+static int media_matches(char *text, int width, int zoom) {
+    int any = 0;
+    char *start = text;
+    for (;;) {
+        char *end = delimiter(start, ",");
+        char saved = *end;
+        *end = 0;
+        if (media_alternative(start, width, zoom))
+            any = 1;
+        if (!saved)
+            return any;
+        *end = saved;
+        start = end + 1;
+    }
+}
+static int parse_sheet(sb_document *doc, sb_arena *a, const char *text, rule ***tail, size_t *count,
+                       int width, int zoom) {
+    enum { MEDIA_DEPTH = 16 };
+    struct {
+        char *next;
+        int active;
+    } stack[MEDIA_DEPTH];
+    int depth = 0, active = 1;
+    char *s = sb_copy(a, text, strlen(text));
+    if (!s)
+        return -1;
+    comments(s);
+    for (;;) {
+        char *open = delimiter(s, "{;}");
+        char *close;
+        int failed = 0;
+        rule *r;
+        if (!*open) {
+            if (!depth)
+                break;
+            --depth;
+            s = stack[depth].next;
+            active = stack[depth].active;
+            continue;
+        }
+        if (*open != '{') {
+            s = open + 1;
+            continue;
+        }
+        if (*count >= doc->arena.view->limits.rules)
+            return sb_fail(doc->arena.view, "CSS rule limit exceeded");
+        ++*count;
+        *open = 0;
+        close = delimiter(open + 1, "}");
+        if (!*close)
+            break;
+        char *prelude = trim(s);
+        if (*prelude == '@') {
+            const char *rest = prelude + 1;
+            if (css_word(&rest, "media")) {
+                doc->has_media = 1;
+                int condition = media_matches((char *)rest, width, zoom);
+                if (depth == MEDIA_DEPTH)
+                    return sb_fail(doc->arena.view, "CSS media depth limit exceeded");
+                *close = 0;
+                stack[depth].next = close + 1;
+                stack[depth].active = active;
+                ++depth;
+                active = active && condition;
+                s = open + 1;
+            } else
+                s = close + 1;
+            continue;
+        }
+        /* Nested rules inside ordinary declarations are outside this subset. */
+        char *nested = delimiter(open + 1, "{}");
+        if (nested != close || !active) {
+            s = close + 1;
+            continue;
+        }
+        *close = 0;
+        selector selectors[SELECTOR_LIST];
+        int selector_count = 0, valid = 1;
+        char *start = prelude;
+        for (;;) {
+            char *end = delimiter(start, ",");
+            if (selector_count == SELECTOR_LIST)
+                return sb_fail(doc->arena.view, "CSS selector limit exceeded");
+            int parsed = parse_selector(start, (size_t)(end - start), &selectors[selector_count]);
+            if (parsed < 0)
+                return sb_fail(doc->arena.view, "CSS selector complexity exceeded");
+            if (!parsed)
+                valid = 0;
+            ++selector_count;
+            if (!*end)
+                break;
+            start = end + 1;
+        }
+        if (valid) {
+            decl *ds = declarations(a, open + 1, &failed);
+            if (failed)
+                return -1;
+            for (int j = 0; j < selector_count; ++j) {
+                r = sb_alloc(a, sizeof(*r));
+                if (!r)
+                    return -1;
+                r->selector = selectors[j];
+                r->decls = ds;
+                r->next = NULL;
+                **tail = r;
+                *tail = &r->next;
+            }
+        }
+        s = close + 1;
+    }
+    return 0;
+}
+/* A NULL budget is the existing, unlimited styling path. */
+static int style_charge(sb_view *view, sb_style_budget *budget) {
+    if (!budget->remaining)
+        return sb_fail(view, "CSS work limit exceeded");
+    --budget->remaining;
+    if (!budget->until_poll)
+        budget->until_poll = SB_STYLE_POLL;
+    if (--budget->until_poll == 0) {
+        budget->until_poll = SB_STYLE_POLL;
+        if (budget->cancelled && budget->cancelled(budget->context))
+            return sb_fail(view, "CSS matching cancelled");
+    }
+    return 0;
+}
+
+/* Count each started 64-byte comparison before reading that chunk. */
+static int term_equal(sb_view *view, sb_style_budget *budget, const char *actual,
+                      const term *expected, bool fold_case) {
+    if (!budget && !fold_case)
+        return !strncmp(actual, expected->name, expected->length) &&
+               actual[expected->length] == '\0';
+    size_t i = 0;
+    while (i < expected->length) {
+        if (budget && (i % 64) == 0 && style_charge(view, budget))
+            return -1;
+        unsigned char a = (unsigned char)actual[i];
+        unsigned char b = (unsigned char)expected->name[i];
+        if (!a || (fold_case ? tolower(a) != tolower(b) : a != b))
+            return 0;
+        ++i;
+    }
+    if (budget && (i % 64) == 0 && style_charge(view, budget))
+        return -1;
+    return actual[i] == '\0';
+}
+
+/* Class-list scanning and candidate comparisons have separate charges. */
+static int class_matches(sb_view *view, sb_style_budget *budget, const char *classes,
+                         const term *expected) {
+    const char *p = classes;
+    size_t scanned = 0;
+    int found = 0;
+    for (;;) {
+        if (budget && (scanned % 64) == 0 && style_charge(view, budget))
+            return -1;
+        if (!*p)
+            break;
+        if (ws(*p)) {
+            ++p;
+            ++scanned;
+            continue;
+        }
+        const char *start = p;
+        do {
+            ++p;
+            ++scanned;
+            if (budget && (scanned % 64) == 0 && style_charge(view, budget))
+                return -1;
+        } while (*p && !ws(*p));
+        size_t length = (size_t)(p - start);
+        if (length == expected->length) {
+            if (!budget) {
+                if (!strncmp(start, expected->name, length))
+                    found = 1;
+            } else {
+                size_t i = 0;
+                while (i < length) {
+                    if (style_charge(view, budget))
+                        return -1;
+                    size_t chunk = length - i < 64 ? length - i : 64;
+                    if (memcmp(start + i, expected->name + i, chunk))
+                        break;
+                    i += chunk;
+                }
+                if (i == length)
+                    found = 1;
+            }
+        }
+        if (!*p)
+            break;
+        /* This delimiter was already read; consume it without charging twice. */
+        ++p;
+        ++scanned;
+    }
+    return found;
+}
+
+static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
+                            const selector *sel, int part) {
+    if (!node->tag)
+        return 0;
+    compound c = sel->parts[part];
+    for (int i = c.first; i < c.first + c.count; ++i) {
+        if (budget && style_charge(view, budget))
+            return -1;
+        const term *t = &sel->terms[i];
+        int matched = t->kind == 't'   ? term_equal(view, budget, node->tag, t, true)
+                      : t->kind == '#' ? term_equal(view, budget, node->id, t, false)
+                                       : class_matches(view, budget, node->classes, t);
+        if (matched <= 0)
+            return matched;
+    }
+    return 1;
+}
+/* Track all possible ancestor paths at once, avoiding exponential backtracking. */
+static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *view,
+                   sb_style_budget *budget) {
+    const selector *sel = &r->selector;
+    uint32_t states = UINT32_C(1) << (sel->part_count - 1);
+    for (;;) {
+        uint32_t next = 0;
+        for (int i = 0; i < sel->part_count; ++i) {
+            if (budget && style_charge(view, budget))
+                return -1;
+            uint32_t bit = UINT32_C(1) << i;
+            if (!(states & bit))
+                continue;
+            int matched = compound_matches(view, budget, &doc->nodes[node], sel, i);
+            if (matched < 0)
+                return -1;
+            if (matched) {
+                if (!i)
+                    return 1;
+                next |= UINT32_C(1) << (i - 1);
+            }
+            /* A descendant relationship allows skipping this ancestor. */
+            if (i < sel->part_count - 1 && !sel->parts[i + 1].direct)
+                next |= bit;
+        }
+        if (!node || !next)
+            return 0;
+        node = doc->nodes[node].parent;
+        states = next;
+    }
+}
+static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
+                 int parent_font, int root_font, bool parent_wrap, sb_text_align parent_align,
+                 int *line_raw, sb_view *view,
+                 sb_style_budget *budget) {
+    for (; d; d = d->next) {
+        if (budget && style_charge(view, budget))
+            return -1;
+        rank *r = &ranks[d->prop];
+        size_t o = (*order)++;
+        if (r->set &&
+            (r->important > d->important ||
+             (r->important == d->important &&
+              (r->specificity > specificity || (r->specificity == specificity && r->order > o)))))
+            continue;
+        r->set = 1;
+        r->important = d->important;
+        r->specificity = specificity;
+        r->order = o;
+        switch (d->prop) {
+        case COLOR:
+            s->color = (uint32_t)d->value;
+            break;
+        case BACKGROUND:
+            s->background = (uint32_t)d->value;
+            s->has_background = true;
+            break;
+        case DISPLAY:
+            s->flex_row = d->value == DISPLAY_FLEX;
+            s->grid = d->value == DISPLAY_GRID;
+            s->display = s->flex_row || s->grid ? SB_BLOCK : (sb_display)d->value;
+            break;
+        case ROW_GAP:
+            s->row_gap = d->value;
+            break;
+        case COLUMN_GAP:
+            s->gap = d->value;
+            break;
+        case GRID_COLUMNS:
+            s->grid_count = (uint8_t)d->value;
+            memcpy(s->grid_columns, d->tracks, sizeof(d->tracks));
+            break;
+        case GRID_ROWS:
+            s->grid_row_count = (uint8_t)d->value;
+            memcpy(s->grid_rows, d->tracks, sizeof(d->tracks));
+            break;
+        case FLEX:
+            s->flex = d->value & ~FLEX_AUTO_BASIS;
+            s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
+            break;
+        case PADDING:
+            s->padding = d->value;
+            break;
+        case FONT_SIZE:
+            s->font_size = computed_font(d->value, parent_font, root_font);
+            break;
+        case LINE_HEIGHT:
+            *line_raw = d->value;
+            break;
+        case WHITESPACE:
+            s->pre = d->value != 0;
+            break;
+        case OVERFLOW_WRAP:
+            s->overflow_wrap = d->value == 2 ? parent_wrap : d->value != 0;
+            break;
+        case TEXT_ALIGN:
+            s->text_align = d->value == ALIGN_INHERIT ? parent_align : (sb_text_align)d->value;
+            break;
+        case WIDTH:
+            s->width = d->value;
+            break;
+        case MAX_WIDTH:
+            s->max_width = d->value;
+            break;
+        case HEIGHT:
+            s->height = d->value;
+            break;
+        case MAX_HEIGHT:
+            s->max_height = d->value;
+            break;
+        case OVERFLOW:
+            s->clip_overflow = d->value != 0;
+            break;
+        case OBJECT_FIT:
+            s->object_fit = (sb_fit)d->value;
+            break;
+        case OBJECT_X:
+            s->object_x = d->value;
+            break;
+        case OBJECT_Y:
+            s->object_y = d->value;
+            break;
+        case POSITION:
+            s->position = (sb_position)d->value;
+            break;
+        case INSET_TOP:
+        case INSET_RIGHT:
+        case INSET_BOTTOM:
+        case INSET_LEFT: {
+            unsigned side = (unsigned)(d->prop - INSET_TOP);
+            if (d->value == INT_MIN) {
+                s->inset_mask &= ~(1u << side);
+                s->inset[side] = 0;
+            } else {
+                s->inset_mask |= 1u << side;
+                s->inset[side] = d->value;
+            }
+            break;
+        }
+        case Z_INDEX:
+            s->z_index = d->value;
+            break;
+        case MARGIN_TOP:
+        case MARGIN_RIGHT:
+        case MARGIN_BOTTOM:
+        case MARGIN_LEFT:
+            s->margin[d->prop - MARGIN_TOP] = d->value;
+            break;
+        case BOX_SIZING:
+            s->border_box = d->value != 0;
+            break;
+        case BORDER:
+            s->border = d->value;
+            break;
+        case BORDER_COLOR:
+            s->border_color = (uint32_t)d->value;
+            break;
+        }
+    }
+    return 0;
+}
+int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
+    sb_view *view = doc->arena.view;
+    sb_style_budget *budget = view ? view->style_budget : NULL;
+    sb_arena scratch = {.view = view};
+    rule *rules = NULL, **tail = &rules, *r;
+    size_t i, count = 0;
+    int result = -1;
+    doc->has_media = 0;
+    for (i = 0; i < doc->count; i++) {
+        sb_node *n = &doc->nodes[i];
+        if (n->tag && !strcmp(n->tag, "link") && n->sheet &&
+            parse_sheet(doc, &scratch, n->sheet, &tail, &count, width, zoom) < 0)
+            goto done;
+        if (n->tag && !strcmp(n->tag, "style")) {
+            size_t child;
+            for (child = n->first; child; child = doc->nodes[child].next)
+                if (!doc->nodes[child].tag && parse_sheet(doc, &scratch, doc->nodes[child].text,
+                                                          &tail, &count, width, zoom) < 0)
+                    goto done;
+        }
+    }
+    for (i = 0; i < doc->count; i++) {
+        sb_node *n = &doc->nodes[i];
+        rank ranks[PROPERTIES] = {{0}};
+        size_t order = 0;
+        int line_raw = 0;
+        sb_style *s = &n->style;
+        int parent_font = i ? doc->nodes[n->parent].style.font_size : 16;
+        int root_font = i ? doc->nodes[0].style.font_size : 16;
+        bool parent_wrap = i && doc->nodes[n->parent].style.overflow_wrap;
+        sb_text_align parent_align = i ? doc->nodes[n->parent].style.text_align : SB_ALIGN_LEFT;
+        memset(s, 0, sizeof(*s));
+        s->display = SB_INLINE;
+        s->font_size = 16;
+        if (i) {
+            s->color = doc->nodes[n->parent].style.color;
+            s->font_size = doc->nodes[n->parent].style.font_size;
+            s->pre = doc->nodes[n->parent].style.pre;
+            s->overflow_wrap = parent_wrap;
+            s->text_align = parent_align;
+            s->line_kind = doc->nodes[n->parent].style.line_kind;
+            s->line_height = doc->nodes[n->parent].style.line_height;
+        }
+        if (n->tag) {
+            static const char *const blocks[] = {
+                "html",   "body", "div",   "p",          "h1",      "h2",         "h3",
+                "h4",     "h5",   "h6",    "pre",        "ul",      "ol",         "li",
+                "dl",     "dt",   "dd",    "main",       "article", "section",    "header",
+                "footer", "nav",  "aside", "blockquote", "figure",  "figcaption", "form"};
+            for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); ++b)
+                if (!strcmp(n->tag, blocks[b]))
+                    s->display = SB_BLOCK;
+            if (!strcmp(n->tag, "h1") || !strcmp(n->tag, "h2"))
+                s->font_size = 20;
+            if (!strcmp(n->tag, "h3") || !strcmp(n->tag, "h4") || !strcmp(n->tag, "h5") ||
+                !strcmp(n->tag, "h6"))
+                s->font_size = 16;
+            if (!strcmp(n->tag, "pre"))
+                s->pre = true;
+            if (!strcmp(n->tag, "img")) {
+                s->width = n->hint_width;
+                s->height = n->hint_height;
+            }
+            if (!strcmp(n->tag, "a") && n->href)
+                s->color = 0x1459aa;
+            for (r = rules; r; r = r->next) {
+                int matched = matches(doc, i, r, view, budget);
+                if (matched < 0)
+                    goto done;
+                if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
+                                     parent_font, root_font, parent_wrap, parent_align, &line_raw,
+                                     view, budget))
+                    goto done;
+            }
+            if (*n->inline_css) {
+                char *copy = sb_copy(&scratch, n->inline_css, strlen(n->inline_css));
+                decl *d;
+                int failed = 0;
+                if (!copy)
+                    goto done;
+                comments(copy);
+                d = declarations(&scratch, copy, &failed);
+                if (failed)
+                    goto done;
+                if (apply(s, ranks, d, INT_MAX, &order, parent_font, root_font, parent_wrap,
+                          parent_align, &line_raw, view, budget))
+                    goto done;
+            }
+            if (line_raw)
+                computed_line(s, line_raw, i ? root_font : s->font_size);
+            if ((s->position == SB_ABSOLUTE || (i && (doc->nodes[n->parent].style.flex_row ||
+                                                      doc->nodes[n->parent].style.grid))) &&
+                s->display != SB_NONE)
+                s->display = SB_BLOCK;
+            if (!strcmp(n->tag, "head") || !strcmp(n->tag, "title") || !strcmp(n->tag, "style") ||
+                !strcmp(n->tag, "script") || !strcmp(n->tag, "link") || !strcmp(n->tag, "meta") ||
+                !strcmp(n->tag, "base") || !strcmp(n->tag, "option") ||
+                (!strcmp(n->tag, "select") && !n->choice) ||
+                (!strcmp(n->tag, "input") && !n->checkbox && !n->field && !n->button))
+                s->display = SB_NONE;
+        }
+    }
+    result = 0;
+done:
+    sb_release(&scratch);
+    return result;
+}
+
+int sb_style_document(sb_document *doc) { return sb_style_for_viewport(doc, 0, 100); }

@@ -1,0 +1,57 @@
+<!doctype html>
+<title>Evening crossings</title>
+<style>
+  body { color:#1c3949; background-color:#dee8e9; line-height:1.45;
+         overflow-wrap:break-word; padding:16px; }
+  main { max-width:560px; margin:0 auto; background-color:#fffdf6; }
+  header { background-color:#16374d; color:#fffdf6; padding:22px; text-align:center; }
+  .route { color:#fec580; font-size:14px; }
+  h1 { font-size:32px; margin:6px 0; line-height:1.2; }
+  nav { background-color:#ffcf93; text-align:center; padding:10px; }
+  a { color:#164064; }
+  article { padding:22px; }
+  h2 { font-size:20px; margin:0 0 10px; }
+  .stop { display:grid; grid-template-columns:2fr 1fr; gap:8px;
+          margin:6px 0; padding:8px; background-color:#eaf2ef; }
+  .time { color:#924117; text-align:end; }
+  .note { margin:14px 0 0; }
+  aside { text-align:center; padding:18px; background-color:#cde5df; }
+  aside p { margin:8px 0; }
+  .check { background-color:#fffdf6; padding:9px; }
+  footer { text-align:right; padding:12px; }
+  @media (max-width:440px) {
+    body { padding:6px; }
+    header, article, aside { padding:12px; }
+    h1 { font-size:24px; }
+  }
+  @media (max-width:245px) {
+    .stop { grid-template-columns:1fr; gap:0; }
+    body, .stop, article, aside, header { padding:4px; }
+    body { font-size:12px; }
+    h1, h2 { font-size:16px; }
+  }
+</style>
+<main>
+  <header id="top">
+    <p class="route">SOUTH SOUND &middot; ROUTE&nbsp;04</p>
+    <h1>Evening crossings</h1>
+    <p>From West Pier to Lantern Island and back</p>
+  </header>
+  <nav><a href="#boarding">Boarding notes</a></nav>
+  <article>
+    <h2>Last round trip</h2>
+    <section class="stop"><p>West Pier</p><p class="time">18&colon;20</p></section>
+    <section class="stop"><p>Gull Point</p><p class="time">18:45</p></section>
+    <section class="stop"><p>Lantern Island</p><p class="time">19:10</p></section>
+    <section class="stop"><p>West Pier</p><p class="time">20:00</p></section>
+    <p class="note">Stay aboard for the return trip. From the upper deck,
+      look for the twin lights on the breakwater as the ferry turns for home.</p>
+  </article>
+  <aside id="boarding">
+    <h2>Before you board</h2>
+    <p>Meet at the blue gate ten minutes before departure.
+      Keep your ticket for the return crossing.</p>
+    <div class="check"><label><input type="checkbox" id="ticket"> Ticket packed</label></div>
+  </aside>
+  <footer><a href="#top">Back to departures</a></footer>
+</main>

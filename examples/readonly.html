@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+  <title>Night Almanac / Station report</title>
+  <style>
+    body { background-color:#e9eee9; color:#243c3a; }
+    header { background-color:#183a3c; color:#f7f4e9; padding:20px; }
+    h1 { margin:6px 0 2px; }
+    main { background-color:#f7f5ed; padding:20px; max-width:630px; margin:0 auto; }
+    .entry { margin:0 0 16px; }
+    .entry p { margin:0 0 6px; }
+    .tip { background-color:#d9e8db; padding:12px; margin:18px 0 0; }
+    #station, #observer { width:290px; max-width:100%; }
+    @media (max-width:500px) { header, main { padding:12px; } }
+    @media (max-width:205px) {
+      body { font-size:10px; }
+      header, main, .tip { padding:4px; }
+      h1 { font-size:12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p>NIGHT ALMANAC / FIELD NOTES</p>
+    <h1>Station report</h1>
+    <p>Copy the station ID or enter your name to preview a report.</p>
+  </header>
+  <main>
+    <form action="/report" method="post" id="report">
+      <div class="entry">
+        <p><label for="station">Station ID (read-only)</label></p>
+        <input id="station" name="station" value="Ridge-07" readonly>
+      </div>
+      <div class="entry">
+        <p><label for="observer">Observer (required)</label></p>
+        <input id="observer" name="observer" required>
+      </div>
+      <button id="send" type="submit">Preview report</button>
+    </form>
+    <div class="tip">Preview shows the size of your report. Nothing is sent or saved.</div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,489 @@
+#include "program.h"
+
+static bool next(program *p) {
+    return js_poll_cancel(&p->s, p->s.cursor) && js_next(&p->s, &p->current);
+}
+
+static bool syntax(program *p, const char *message) {
+    return js_fail(&p->s, SB_SCRIPT_SYNTAX, p->current.offset, message);
+}
+
+static bool emit(program *p, instruction code) {
+    if (p->count == p->capacity)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, code.offset, "instruction limit exceeded");
+    size_t inputs = 0, outputs = 0;
+    switch (code.op) {
+        case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
+        case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: inputs = 2; outputs = 1; break;
+        case UNARY: case READ_PROPERTY: case STORE_NAME: inputs = outputs = 1; break;
+        case INITIALIZE: case COMPLETE: case JUMP_FALSE: case SHORT_CIRCUIT: inputs = 1; break;
+        case CALL: inputs = code.argc + 1; outputs = 1; break;
+        case RETURN_VALUE: case THROW_VALUE: inputs = 1; break;
+        case ENTER_BLOCK: case LEAVE_SCOPES: case CLEAR_VALUE: case JUMP: case RETURN_VOID: break;
+    }
+    if (p->height < inputs)
+        return js_fail(&p->s, SB_SCRIPT_INVALID, code.offset, "invalid compiler stack height");
+    p->height = p->height - inputs + outputs;
+    if (p->height > p->stack_size) p->stack_size = p->height;
+    p->code[p->count++] = code;
+    return true;
+}
+
+enum {
+    PREC_ASSIGN = 1, PREC_OR, PREC_AND, PREC_EQUAL, PREC_RELATIONAL,
+    PREC_ADD, PREC_MULTIPLY, PREC_UNARY
+};
+
+static int precedence(js_token_kind kind) {
+    switch (kind) {
+        case JS_OR: case JS_COALESCE: return PREC_OR;
+        case JS_AND: return PREC_AND;
+        case JS_EQ: case JS_NE: return PREC_EQUAL;
+        case JS_LT: case JS_LE: case JS_GT: case JS_GE: return PREC_RELATIONAL;
+        case JS_PLUS: case JS_MINUS: return PREC_ADD;
+        case JS_STAR: case JS_SLASH: case JS_PERCENT: return PREC_MULTIPLY;
+        default: return 0;
+    }
+}
+
+static bool restricted_name(program *p, js_token t) {
+    return js_matches(p, t.offset, t.length, "eval") || js_matches(p, t.offset, t.length, "arguments");
+}
+
+static bool expression(program *p, int minimum, size_t depth);
+static bool function_body(program *p, size_t offset, size_t id, size_t depth);
+
+static bool property_name(program *p) {
+    return p->current.kind == JS_NAME &&
+           !js_matches(p, p->current.offset, p->current.length, "__proto__");
+}
+
+static bool object_literal(program *p, size_t depth) {
+    if (!emit(p, (instruction){.op = NEW_OBJECT, .offset = p->current.offset}) || !next(p))
+        return false;
+    while (p->current.kind != JS_RBRACE) {
+        if (!property_name(p)) return syntax(p, "expected supported property name");
+        js_token key = p->current;
+        if (!next(p)) return false;
+        if (p->current.kind != JS_COLON) return syntax(p, "expected colon");
+        if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
+            !emit(p, (instruction){.op = DEFINE_PROPERTY, .offset = key.offset,
+                                   .name = {.length = key.length}})) return false;
+        if (p->current.kind != JS_COMMA) break;
+        if (!next(p)) return false;
+    }
+    if (p->current.kind != JS_RBRACE) return syntax(p, "expected closing brace");
+    return next(p);
+}
+
+/* Both arms start at the height after popping the test. Only the selected
+ * arm runs, and each must leave one value for the enclosing expression. */
+static bool ternary(program *p, size_t depth) {
+    size_t on_false = p->count, result_height = p->height;
+    if (!emit(p, (instruction){.op = JUMP_FALSE, .offset = p->current.offset}) ||
+        !next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+    if (p->current.kind != JS_COLON) return syntax(p, "expected colon");
+    size_t end = p->count;
+    if (!emit(p, (instruction){.op = JUMP, .offset = p->current.offset})) return false;
+    p->code[on_false].target = p->count;
+    p->height = result_height - 1;
+    if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+    p->code[end].target = p->count;
+    return true;
+}
+
+/* The callee is already on the stack. Evaluate every argument in source
+ * order before the call instruction checks whether the value is callable. */
+static bool arguments(program *p, size_t depth) {
+    instruction call = {.op = CALL, .offset = p->current.offset, .argc = 0};
+    if (!next(p)) return false;
+    while (p->current.kind != JS_RPAREN) {
+        if (!expression(p, PREC_ASSIGN, depth + 1)) return false;
+        ++call.argc;
+        if (p->current.kind != JS_COMMA) break;
+        if (!next(p)) return false;
+    }
+    if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+    return emit(p, call) && next(p);
+}
+
+static bool expression(program *p, int minimum, size_t depth) {
+    js_token t = p->current;
+    if (depth > p->s.limits.depth)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, t.offset, "expression depth exceeded");
+    instruction code = {.op = PUSH, .offset = t.offset};
+    switch (t.kind) {
+        case JS_STRING: break; /* Decode after advancing the lexer. */
+        case JS_NUMBER: code.literal = (js_value){.kind = SB_SCRIPT_NUMBER, .number = t.number}; break;
+        case JS_NULL: code.literal = (js_value){.kind = SB_SCRIPT_NULL, .number = 0}; break;
+        case JS_TRUE: case JS_FALSE:
+            code.literal = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = t.kind == JS_TRUE};
+            break;
+        case JS_NAME:
+            if (!next(p)) return false;
+            code.name = (reference){.length = t.length, .scope = p->scope};
+            if (minimum == PREC_ASSIGN && p->current.kind == JS_ASSIGN) {
+                if (restricted_name(p, t))
+                    return js_fail(&p->s, SB_SCRIPT_SYNTAX, t.offset, "invalid assignment target");
+                if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+                code.op = STORE_NAME;
+                return emit(p, code);
+            }
+            code.op = READ_NAME;
+            break;
+        case JS_FUNCTION:
+            /* A non-global scope would require retaining its lexical cells. */
+            if (p->scope) return syntax(p, "function expression requires script scope");
+            if (!next(p)) return false;
+            if (p->current.kind != JS_LPAREN) return syntax(p, "expected anonymous function");
+            code.op = NEW_FUNCTION;
+            code.slot = p->function_count++;
+            if (!function_body(p, t.offset, code.slot, depth)) return false;
+            break;
+        case JS_LPAREN:
+            if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+            if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+            if (!next(p)) return false;
+            break;
+        case JS_LBRACE:
+            if (!object_literal(p, depth)) return false;
+            break;
+        case JS_BANG: case JS_PLUS: case JS_MINUS: case JS_TYPEOF: case JS_VOID: {
+            size_t start = p->count;
+            if (!next(p) || !expression(p, PREC_UNARY, depth + 1)) return false;
+            /* Parentheses emit no instructions. Only a name on its own
+             * permits a failed lookup, never a call, member or expression. */
+            if (t.kind == JS_TYPEOF && p->count == start + 1 && p->code[start].op == READ_NAME)
+                p->code[start].token = JS_TYPEOF;
+            code.op = UNARY;
+            code.token = t.kind;
+            break;
+        }
+        default: return js_fail(&p->s, SB_SCRIPT_SYNTAX, t.offset, "expected expression");
+    }
+    if (code.op == PUSH && t.kind != JS_LPAREN && t.kind != JS_LBRACE && !next(p)) return false;
+    if (t.kind == JS_STRING && !js_string_literal(p, t, &code.literal)) return false;
+    if (t.kind != JS_LPAREN && t.kind != JS_LBRACE && !emit(p, code)) {
+        if (t.kind == JS_STRING) js_release(p, code.literal);
+        return false;
+    }
+    while (p->current.kind == JS_LPAREN || p->current.kind == JS_DOT) {
+        if (p->current.kind == JS_LPAREN) {
+            if (!arguments(p, depth)) return false;
+        } else {
+            if (!next(p)) return false;
+            if (!property_name(p)) return syntax(p, "expected supported property name");
+            js_token key = p->current;
+            if (!next(p)) return false;
+            if (minimum == PREC_ASSIGN && p->current.kind == JS_ASSIGN) {
+                if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
+                    !emit(p, (instruction){.op = STORE_PROPERTY, .offset = key.offset,
+                                           .name = {.length = key.length}})) return false;
+                return true;
+            }
+            if (!emit(p, (instruction){.op = READ_PROPERTY, .offset = key.offset,
+                                       .token = p->current.kind, .name = {.length = key.length}})) return false;
+        }
+    }
+    js_token_kind logical = JS_EOF;
+    while (precedence(p->current.kind) >= minimum) {
+        js_token op = p->current;
+        if (op.kind == JS_AND || op.kind == JS_OR || op.kind == JS_COALESCE) {
+            /* Coalescing excludes both logical operators on either side
+             * unless parentheses start a fresh expression. */
+            if (logical != JS_EOF && (logical == JS_COALESCE) != (op.kind == JS_COALESCE))
+                return syntax(p, "parenthesize mixed logical and coalescing operators");
+            logical = op.kind;
+            int right = op.kind == JS_OR ? PREC_AND : PREC_EQUAL;
+            size_t skip = p->count;
+            if (!emit(p, (instruction){.op = SHORT_CIRCUIT, .token = op.kind, .offset = op.offset}) ||
+                !next(p) || !expression(p, right, depth + 1)) return false;
+            p->code[skip].target = p->count;
+            continue;
+        }
+        if (!next(p) || !expression(p, precedence(op.kind) + 1, depth + 1) ||
+            !emit(p, (instruction){.op = BINARY, .token = op.kind, .offset = op.offset}))
+            return false;
+    }
+    if (minimum == PREC_ASSIGN && p->current.kind == JS_QUESTION) return ternary(p, depth);
+    return true;
+}
+
+static bool bind_name(program *p, bool immutable, bool function, size_t *index) {
+    js_token name = p->current;
+    js_value ignored;
+    if (name.kind != JS_NAME || restricted_name(p, name) ||
+        (!p->scope && js_builtin(p, name.offset, name.length, &ignored)))
+        return syntax(p, "invalid binding name");
+    size_t slot = p->used, bucket = 0;
+    size_t existing;
+    if (slot >= p->slots)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, name.offset, "binding limit exceeded");
+    if (!js_lookup(p, name.offset, name.length, p->scope, false, &bucket, &existing)) return false;
+    if (existing) {
+        /* At script scope the last same-name function declaration wins.
+         * Lexical declarations and parameters never allow duplicates. */
+        if (!function || !p->bindings[existing - 1].function_declaration)
+            return syntax(p, "duplicate declaration");
+        *index = existing - 1;
+        return true;
+    }
+    *index = slot;
+    p->bindings[slot] = (binding){.offset = name.offset, .length = name.length,
+                                  .scope = p->scope, .next = p->buckets[bucket],
+                                  .immutable = immutable, .function_declaration = function};
+    if (p->compiling) p->bindings[slot].local = ++p->compiling->locals;
+    p->buckets[bucket] = ++p->used;
+    if (p->scope) {
+        instruction *entry = &p->code[p->scope - 1];
+        p->bindings[slot].sibling = entry->block.first;
+        entry->block.first = slot + 1;
+    }
+    return true;
+}
+
+static bool declaration(program *p, size_t depth) {
+    bool immutable = p->current.kind == JS_CONST;
+    size_t slot;
+    if (!next(p) || !bind_name(p, immutable, false, &slot)) return false;
+    js_token name = p->current;
+    if (!next(p)) return false;
+    if (p->current.kind == JS_ASSIGN) {
+        if (!next(p) || !expression(p, PREC_ASSIGN, depth)) return false;
+    } else {
+        if (immutable) return syntax(p, "missing constant initializer");
+        if (!emit(p, (instruction){.op = PUSH, .offset = name.offset,
+                                    .literal = {.kind = SB_SCRIPT_UNDEFINED, .number = 0}})) return false;
+    }
+    return emit(p, (instruction){.op = INITIALIZE, .offset = name.offset, .slot = slot});
+}
+
+static bool statement(program *p, size_t depth, bool allow_declaration);
+
+/* Start at the opening brace and leave the closing brace current so callers
+ * can patch control flow before advancing. The scope is already entered. */
+static bool block_body(program *p, size_t depth, size_t parent) {
+    if (!next(p)) return false;
+    while (p->current.kind != JS_RBRACE) {
+        if (p->current.kind == JS_EOF) return syntax(p, "expected closing brace");
+        if (!statement(p, depth + 1, true)) return false;
+    }
+    if (!emit(p, (instruction){.op = LEAVE_SCOPES, .offset = p->current.offset,
+                               .unwind = {p->scope, parent}})) return false;
+    p->scope = parent;
+    return true;
+}
+
+static bool block(program *p, size_t depth) {
+    size_t parent = p->scope;
+    if (!emit(p, (instruction){.op = ENTER_BLOCK, .offset = p->current.offset,
+                               .block = {.parent = parent}})) return false;
+    p->scope = p->count;
+    return block_body(p, depth, parent) && next(p);
+}
+
+/* The catch block's entry receives the thrown value as its only operand.
+ * Its binding shares the body scope, so a lexical redeclaration is rejected. */
+static bool try_catch(program *p, size_t depth) {
+    size_t offset = p->current.offset;
+    if (!next(p)) return false;
+    if (p->current.kind != JS_LBRACE) return syntax(p, "expected try block");
+    if (depth >= p->s.limits.depth)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, p->current.offset, "statement depth exceeded");
+    if (!emit(p, (instruction){.op = CLEAR_VALUE, .offset = offset})) return false;
+    size_t protected_entry = p->count;
+    if (!block(p, depth + 1)) return false;
+    if (p->current.kind != JS_CATCH) return syntax(p, "expected catch");
+    size_t skip = p->count;
+    if (!emit(p, (instruction){.op = JUMP, .offset = p->current.offset}) || !next(p)) return false;
+    if (p->current.kind != JS_LPAREN) return syntax(p, "expected catch parameter");
+    if (!next(p)) return false;
+    size_t parent = p->scope, handler = p->count;
+    if (!emit(p, (instruction){.op = ENTER_BLOCK, .offset = p->current.offset,
+                               .block = {.parent = parent}})) return false;
+    p->code[protected_entry].block.handler = handler;
+    p->scope = p->count;
+    size_t slot;
+    if (!bind_name(p, false, false, &slot)) return false;
+    size_t name_offset = p->current.offset;
+    if (!next(p)) return false;
+    if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+    if (!next(p)) return false;
+    if (p->current.kind != JS_LBRACE) return syntax(p, "expected catch block");
+    p->height = 1;
+    if (p->stack_size < p->height) p->stack_size = p->height;
+    if (!emit(p, (instruction){.op = INITIALIZE, .offset = name_offset, .slot = slot}) ||
+        !block_body(p, depth + 1, parent)) return false;
+    p->code[skip].target = p->count;
+    return next(p);
+}
+
+/* Both statements start with an undefined result. While jumps back to
+ * the test, preserving the last value from the body across iterations. */
+static bool conditional(program *p, size_t depth) {
+    js_token keyword = p->current;
+    if (!next(p)) return false;
+    if (p->current.kind != JS_LPAREN) return syntax(p, "expected opening parenthesis");
+    if (!emit(p, (instruction){.op = CLEAR_VALUE, .offset = keyword.offset})) return false;
+    size_t test = p->count;
+    if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+    if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+    size_t on_false = p->count;
+    if (!emit(p, (instruction){.op = JUMP_FALSE, .offset = keyword.offset, .target = 0}) || !next(p))
+        return false;
+    if (keyword.kind == JS_WHILE) {
+        loop_context outer = p->loop;
+        p->loop = (loop_context){.test = test, .scope = p->scope, .exits = on_false + 1};
+        if (!statement(p, depth + 1, false) ||
+            !emit(p, (instruction){.op = JUMP, .offset = keyword.offset, .target = test}))
+            return false;
+        /* The false branch and every break in this loop share an exit. */
+        while (p->loop.exits) {
+            instruction *jump = &p->code[p->loop.exits - 1];
+            p->loop.exits = jump->target;
+            jump->target = p->count;
+        }
+        p->loop = outer;
+        return true;
+    }
+    if (!statement(p, depth + 1, false)) return false;
+    if (p->current.kind == JS_ELSE) {
+        size_t skip_else = p->count;
+        if (!emit(p, (instruction){.op = JUMP, .offset = p->current.offset})) return false;
+        p->code[on_false].target = p->count;
+        if (!next(p) || !statement(p, depth + 1, false)) return false;
+        p->code[skip_else].target = p->count;
+        return true;
+    }
+    p->code[on_false].target = p->count;
+    return true;
+}
+
+static bool statement(program *p, size_t depth, bool allow_declaration) {
+    if (depth > p->s.limits.depth)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, p->current.offset, "statement depth exceeded");
+    switch (p->current.kind) {
+        case JS_SEMI: return next(p);
+        case JS_FUNCTION: return syntax(p, "function declaration requires script scope");
+        case JS_LBRACE: return block(p, depth);
+        case JS_IF: case JS_WHILE: return conditional(p, depth);
+        case JS_TRY: return try_catch(p, depth);
+        case JS_THROW: {
+            size_t offset = p->current.offset;
+            if (!next(p)) return false;
+            if (p->current.line_before) return syntax(p, "newline after throw");
+            if (!expression(p, PREC_ASSIGN, depth)) return false;
+            if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+            if (!emit(p, (instruction){.op = THROW_VALUE, .offset = offset})) return false;
+            break;
+        }
+        case JS_BREAK: case JS_CONTINUE: {
+            if (!p->loop.exits) return syntax(p, "loop control outside loop");
+            bool stop = p->current.kind == JS_BREAK;
+            size_t offset = p->current.offset;
+            if (!next(p)) return false;
+            if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+            /* A direct jump bypasses closing braces. Release just the
+             * scopes between this statement and the nearest loop. */
+            if (p->scope != p->loop.scope &&
+                !emit(p, (instruction){.op = LEAVE_SCOPES, .offset = offset,
+                                       .unwind = {p->scope, p->loop.scope}})) return false;
+            if (!emit(p, (instruction){.op = JUMP, .offset = offset,
+                                       .target = stop ? p->loop.exits : p->loop.test})) return false;
+            if (stop) p->loop.exits = p->count;
+            break;
+        }
+        case JS_RETURN: {
+            if (!p->compiling) return syntax(p, "return outside function");
+            size_t offset = p->current.offset;
+            if (!next(p)) return false;
+            bool value = p->current.kind != JS_SEMI;
+            if (value) {
+                if (p->current.line_before) return syntax(p, "expected semicolon after return");
+                if (!expression(p, PREC_ASSIGN, depth)) return false;
+                if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+            }
+            if (!emit(p, (instruction){.op = value ? RETURN_VALUE : RETURN_VOID, .offset = offset}))
+                return false;
+            break;
+        }
+        case JS_LET: case JS_CONST:
+            if (!allow_declaration) return syntax(p, "lexical declaration requires a block");
+            if (!declaration(p, depth)) return false;
+            if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+            break;
+        default:
+            if (!expression(p, PREC_ASSIGN, depth)) return false;
+            if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+            if (!emit(p, (instruction){.op = COMPLETE, .offset = p->current.offset})) return false;
+            break;
+    }
+    return next(p);
+}
+
+/* The caller consumes the function keyword and any declaration name.
+ * Jump over the body during script execution. Calls start inside its scope.
+ * A function in an argument list can have live outer operands, and a loop
+ * around the expression must never be a break target inside the body. */
+static bool function_body(program *p, size_t offset, size_t id, size_t depth) {
+    size_t skip = p->count;
+    if (!emit(p, (instruction){.op = JUMP, .offset = offset}) ||
+        !emit(p, (instruction){.op = ENTER_BLOCK, .offset = offset, .block = {0}})) return false;
+    p->scope = p->count;
+    routine *fn = p->compiling = &p->functions[id];
+    fn->start = p->count;
+    if (!next(p)) return false;
+    while (p->current.kind != JS_RPAREN) {
+        size_t parameter;
+        if (!bind_name(p, false, false, &parameter) || !next(p)) return false;
+        ++fn->parameters;
+        if (p->current.kind != JS_COMMA) break;
+        if (!next(p)) return false;
+    }
+    if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+    if (!next(p)) return false;
+    if (p->current.kind != JS_LBRACE) return syntax(p, "expected function body");
+    if (!next(p)) return false;
+    size_t script_stack = p->stack_size, script_height = p->height;
+    loop_context outer = p->loop;
+    p->loop = (loop_context){0};
+    p->height = p->stack_size = 0;
+    while (p->current.kind != JS_RBRACE) {
+        if (p->current.kind == JS_EOF) return syntax(p, "expected closing brace");
+        if (!statement(p, depth + 1, true)) return false;
+    }
+    if (!emit(p, (instruction){.op = RETURN_VOID, .offset = p->current.offset})) return false;
+    fn->stack_size = p->stack_size;
+    p->stack_size = script_stack;
+    p->height = script_height;
+    p->loop = outer;
+    p->code[skip].target = p->count;
+    p->scope = 0;
+    p->compiling = NULL;
+    return next(p);
+}
+
+static bool function_declaration(program *p) {
+    size_t offset = p->current.offset, slot;
+    if (!p->s.limits.depth)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "statement depth exceeded");
+    if (!next(p) || !bind_name(p, false, true, &slot) || !next(p)) return false;
+    if (p->current.kind != JS_LPAREN) return syntax(p, "expected parameter list");
+    size_t id = p->function_count++;
+    p->bindings[slot].global = (cell){.initialized = true,
+        .value = {.kind = SB_SCRIPT_FUNCTION, .function = id, .instance = 0}};
+    return function_body(p, offset, id, 1);
+}
+
+/* Validate even unreachable statements before executing any instructions. */
+bool js_compile(program *p) {
+    if (!next(p)) return false;
+    while (p->current.kind != JS_EOF) {
+        if (p->current.kind == JS_FUNCTION) {
+            if (!function_declaration(p)) return false;
+        } else if (!statement(p, 1, true)) return false;
+    }
+    if (p->stack_size)
+        p->root.stack = js_reserve(p, p->stack_size, sizeof(js_value), 0);
+    return !p->stack_size || p->root.stack;
+}

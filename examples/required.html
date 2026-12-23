@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+  <title>Night Almanac / Sky report</title>
+  <style>
+    body { background-color:#e9eee9; color:#243c3a; }
+    header { background-color:#183a3c; color:#f7f4e9; padding:20px; }
+    h1 { margin:6px 0 2px; }
+    main { background-color:#f7f5ed; padding:20px; max-width:630px; margin:0 auto; }
+    .entry { margin:0 0 16px; }
+    .entry p { margin:0 0 6px; }
+    .tip { background-color:#d9e8db; padding:12px; margin:18px 0 0; }
+    #place, #sky { width:290px; max-width:100%; }
+    @media (max-width:500px) { header, main { padding:12px; } }
+    @media (max-width:205px) {
+      body { font-size:10px; }
+      header, main, .tip { padding:4px; }
+      h1 { font-size:12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p>NIGHT ALMANAC / FIELD NOTES</p>
+    <h1>Sky report</h1>
+    <p>All three fields are required.</p>
+  </header>
+  <main>
+    <form action="/report" method="post" id="report">
+      <div class="entry">
+        <p><label for="place">Viewing spot</label></p>
+        <input id="place" name="place" required>
+      </div>
+      <div class="entry">
+        <p><label for="sky">Cloud cover</label></p>
+        <select id="sky" name="sky" required>
+          <option value="" selected>Choose the sky</option>
+          <option value="clear">Clear</option>
+          <option value="cloudy">Cloudy</option>
+        </select>
+      </div>
+      <div class="entry"><label><input id="confirm" type="checkbox" name="confirm" value="yes" required> I checked the sky</label></div>
+      <button id="send" type="submit" name="intent" value="preview">Preview report</button>
+    </form>
+    <div class="tip">Preview shows the size of your report. Nothing is sent or saved.</div>
+  </main>
+</body>
+</html>

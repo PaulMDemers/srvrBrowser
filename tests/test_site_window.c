@@ -1,0 +1,58 @@
+#include "site_window_helpers.h"
+
+int main(int argc, char **argv) {
+    assert(argc == 2 || argc == 3);
+    const char *dir = argc == 3 ? argv[2] : NULL;
+    viewer app;
+    assert(!viewer_open_site(&app, argv[1], "index.html", 2));
+    assert(!strcmp(SDL_GetWindowTitle(app.window), "Still / Field Journal"));
+    assert(!app.navigation[0].enabled && !app.navigation[1].enabled && app.navigation[2].enabled);
+    assert(!*sb_site_message(app.site));
+    const sb_command *image = find(app.view, SB_IMAGE, NULL);
+    assert(image && image->w == 216 && image->h == 88);
+    capture(&app, dir, "site");
+    resize(&app, 320, 280);
+    SDL_Event e = {0};
+    e.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+    e.window.windowID = SDL_GetWindowID(app.window);
+    assert(!viewer_dispatch(&app, &e));
+    key(&app, SDL_SCANCODE_TAB, 0);
+    const sb_command *link = find(app.view, SB_TEXT, "long");
+    assert(link && link->link && sb_view_focused_link(app.view) == link->link);
+    int original = app.viewport.vertical.offset;
+    assert(original > 0);
+    capture(&app, dir, "site-narrow");
+    click(&app, link->x + 1, app.page.frame.y + link->y - original + 1);
+    assert(!strcmp(sb_site_path(app.site), "notes/field notes.html"));
+    assert(!strcmp(SDL_GetWindowTitle(app.window), "The Long Way Around / Still"));
+    assert(app.navigation[0].enabled && !app.navigation[1].enabled);
+    capture(&app, dir, "article");
+    key(&app, SDL_SCANCODE_TAB, 0);
+    key(&app, SDL_SCANCODE_TAB, 0);
+    key(&app, SDL_SCANCODE_RETURN, 0);
+    assert(!strcmp(sb_site_path(app.site), "notes/light.html"));
+    assert(strstr(sb_site_message(app.site), "Image"));
+    assert(!find(app.view, SB_IMAGE, NULL) && find(app.view, SB_TEXT, "shadow"));
+    key(&app, SDL_SCANCODE_END, 0);
+    int last = app.viewport.vertical.offset;
+    assert(last > 0);
+    capture(&app, dir, "missing-image");
+    click(&app, 20, 22);
+    assert(!strcmp(sb_site_path(app.site), "notes/field notes.html"));
+    assert(app.navigation[0].enabled && app.navigation[1].enabled);
+    click(&app, 58, 22);
+    assert(!strcmp(sb_site_path(app.site), "notes/light.html") && app.viewport.vertical.offset == last);
+    unsigned parses = app.view->parses;
+    click(&app, 112, 22);
+    assert(app.view->parses == parses + 1 && app.viewport.vertical.offset == last);
+    key(&app, SDL_SCANCODE_LEFTBRACKET, SDL_KMOD_GUI);
+    key(&app, SDL_SCANCODE_LEFT, SDL_KMOD_ALT);
+    assert(!strcmp(sb_site_path(app.site), "index.html") && app.viewport.vertical.offset == original);
+    assert(!app.navigation[0].enabled && app.navigation[1].enabled);
+    key(&app, SDL_SCANCODE_RIGHTBRACKET, SDL_KMOD_GUI);
+    assert(!strcmp(sb_site_path(app.site), "notes/field notes.html"));
+    resize(&app, 550, 380);
+    capture(&app, dir, "article-medium");
+    viewer_close(&app);
+    return 0;
+}

@@ -1,0 +1,218 @@
+#include "core/internal.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static sb_metrics measure(void *context, int size, const char *text) {
+    (void)context;
+    return (sb_metrics){(int)strlen(text) * 5, size, 4};
+}
+static size_t by_id(const sb_view *v, const char *id) {
+    for (size_t i = 0; i < v->doc.count; ++i)
+        if (!strcmp(v->doc.nodes[i].id, id))
+            return i;
+    assert(!"missing node");
+    return 0;
+}
+static const sb_command *fill(const sb_view *v, size_t node, uint32_t color) {
+    for (size_t i = 0; i < v->layout.count; ++i) {
+        const sb_command *c = &v->layout.commands[i];
+        if (c->op == SB_FILL && c->node == node && c->color == color)
+            return c;
+    }
+    assert(!"missing background");
+    return NULL;
+}
+static const sb_command *link_text(const sb_view *v, size_t link) {
+    for (size_t i = 0; i < v->layout.count; ++i) {
+        const sb_command *c = &v->layout.commands[i];
+        if (c->op == SB_TEXT && c->link == link && c->w && c->h)
+            return c;
+    }
+    assert(!"missing link text");
+    return NULL;
+}
+int main(void) {
+    const char *html = "<style>#grid{display:grid;grid-template-columns:1fr 2fr;gap:5px 10px;"
+                       "padding:10px;border:2px solid #010101}"
+                       ".item{margin:1px;padding:2px;border:1px solid #111111}"
+                       "#a{background-color:#a00000}#b{background-color:#00b000}"
+                       "#c{background-color:#0000c0}#d{background-color:#d0d000}"
+                       "#e{background-color:#e000e0}#hidden{display:none}"
+                       "@media (max-width:200px){#grid{display:block}}</style>"
+                       "<div id=grid> \n <div id=a class=item><a id=first href='#a'>Alpha</a></div>"
+                       "<div id=hidden>hidden</div>"
+                       " <div id=b class=item><a id=second href='#b'>Beta</a><br>b2<br>b3</div>"
+                       "<div id=c class=item><span>Charlie</span><br>c2</div>"
+                       "<div id=d class=item>Delta</div><div id=e class=item>Echo</div></div>"
+                       "<p id=after>After</p>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    size_t grid, a, b, c, d, e, first, second, after, old_used;
+    const sb_command *fa, *fb, *fc, *fd, *fe, *ca, *cb;
+    const char *text, *ta, *tb, *tc, *td, *te;
+    sb_command *old_commands;
+    sb_limits limits;
+    int old_height;
+    unsigned parses, reflows;
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 301));
+    grid = by_id(v, "grid");
+    a = by_id(v, "a");
+    b = by_id(v, "b");
+    c = by_id(v, "c");
+    d = by_id(v, "d");
+    e = by_id(v, "e");
+    first = by_id(v, "first");
+    second = by_id(v, "second");
+    after = by_id(v, "after");
+    assert(v->doc.nodes[grid].style.grid && v->doc.nodes[grid].style.grid_count == 2);
+    assert(v->doc.nodes[grid].style.grid_columns[0] == 1 &&
+           v->doc.nodes[grid].style.grid_columns[1] == 2);
+    assert(v->doc.nodes[grid].style.row_gap == 5 && v->doc.nodes[grid].style.gap == 10);
+    fa = fill(v, a, 0xa00000);
+    fb = fill(v, b, 0x00b000);
+    fc = fill(v, c, 0x0000c0);
+    fd = fill(v, d, 0xd0d000);
+    fe = fill(v, e, 0xe000e0);
+    /* Parent content 277, minus 10 gap = 267; tracks are 89 and 178.
+     * Each background excludes its 1px margins but includes border/padding. */
+    assert(fa->x == 13 && fa->w == 87 && fb->x == 112 && fb->w == 176);
+    assert(fc->x == fa->x && fc->w == fa->w && fd->x == fb->x && fd->w == fb->w);
+    assert(fe->x == fa->x && fe->w == fa->w);
+    assert(fa->y == fb->y && fa->h == fb->h && fb->h >= 3 * 20 + 6);
+    assert(fc->y == fa->y + fa->h + 7 && fc->y == fd->y && fc->h == fd->h);
+    assert(fe->y == fc->y + fc->h + 7);
+    assert(v->layout.target_y[after] >= fe->y + fe->h + 1);
+    ca = link_text(v, first);
+    cb = link_text(v, second);
+    assert(sb_view_link_at(v, ca->x, ca->y) == first);
+    assert(sb_view_link_at(v, cb->x, cb->y) == second);
+    assert(sb_view_focus_next(v, 0) == first && sb_view_focus_next(v, 0) == second);
+    text = sb_view_text(v);
+    ta = strstr(text, "Alpha");
+    tb = strstr(text, "Beta");
+    tc = strstr(text, "Charlie");
+    td = strstr(text, "Delta");
+    te = strstr(text, "Echo");
+    assert(ta && tb && tc && td && te && ta < tb && tb < tc && tc < td && td < te);
+    assert(!strstr(text, "hidden") && sb_view_find(v, "Charlie", 0));
+    parses = v->parses;
+    assert(!sb_view_layout(v, 450) && !sb_view_set_zoom(v, 150));
+    fa = fill(v, a, 0xa00000);
+    fb = fill(v, b, 0x00b000);
+    fc = fill(v, c, 0x0000c0);
+    /* Content 414, scaled column gap 15 -> tracks 133 and 266. */
+    assert(fa->x == 20 && fa->w == 129 && fb->x == 168 && fb->w == 262);
+    assert(fc->y == fa->y + fa->h + 12); /* margins 2+2 plus scaled row gap 8 */
+    assert(!sb_view_layout(v, 301) && v->doc.nodes[grid].style.grid);
+    assert(!sb_view_layout(v, 300) && !v->doc.nodes[grid].style.grid);
+    fa = fill(v, a, 0xa00000);
+    fb = fill(v, b, 0x00b000);
+    fc = fill(v, c, 0x0000c0);
+    assert(fb->y >= fa->y + fa->h && fc->y >= fb->y + fb->h);
+    assert(!sb_view_set_zoom(v, 100) && v->doc.nodes[grid].style.grid);
+    assert(v->parses == parses);
+    old_commands = v->layout.commands;
+    old_used = v->used;
+    old_height = v->layout.height;
+    reflows = v->reflows;
+    limits = v->limits;
+    v->limits.commands = 0;
+    assert(sb_view_layout(v, 250) == -1);
+    assert(v->layout.commands == old_commands && v->layout.width == 300 &&
+           v->layout.height == old_height && v->used == old_used && v->reflows == reflows);
+    assert(v->doc.nodes[grid].style.grid && v->parses == parses);
+    v->limits = limits;
+    assert(!sb_view_layout(v, 250));
+    sb_view_destroy(v);
+    {
+        const char *fallback = "<div style='display:grid;grid-template-columns:1fr 2fr'>nonwhite"
+                               "<div id=x style='background-color:#123456'>X</div>"
+                               "<div id=y style='background-color:#654321'>Y</div></div>";
+        v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, fallback, strlen(fallback)) && !sb_view_layout(v, 100));
+        fa = fill(v, by_id(v, "x"), 0x123456);
+        fb = fill(v, by_id(v, "y"), 0x654321);
+        assert(fa->y >= 20 && fb->y >= fa->y + fa->h);
+        text = sb_view_text(v);
+        ta = strstr(text, "nonwhite");
+        tb = strstr(text, "X");
+        tc = strstr(text, "Y");
+        assert(ta && tb && tc && ta < tb && tb < tc);
+        sb_view_destroy(v);
+    }
+    {
+        const char *mixed = "<div id=grid style='display:grid;grid-template-columns:30px 1fr;"
+                            "grid-template-rows:25px;gap:3px 5px'>"
+                            "<div id=a style='background-color:#a00000'></div>"
+                            "<div id=b style='background-color:#00b000'>B</div>"
+                            "<div id=c style='background-color:#0000c0'>C<br>C2</div>"
+                            "<div id=d style='background-color:#d0d000'></div></div>";
+        v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, mixed, strlen(mixed)) && !sb_view_layout(v, 100));
+        grid = by_id(v, "grid");
+        a = by_id(v, "a");
+        b = by_id(v, "b");
+        c = by_id(v, "c");
+        d = by_id(v, "d");
+        assert(v->doc.nodes[grid].style.grid_columns[0] == -30 &&
+               v->doc.nodes[grid].style.grid_columns[1] == 1);
+        assert(v->doc.nodes[grid].style.grid_row_count == 1 &&
+               v->doc.nodes[grid].style.grid_rows[0] == -25);
+        fa = fill(v, a, 0xa00000);
+        fb = fill(v, b, 0x00b000);
+        fc = fill(v, c, 0x0000c0);
+        fd = fill(v, d, 0xd0d000);
+        assert(fa->x == 0 && fa->w == 30 && fb->x == 35 && fb->w == 65);
+        assert(fa->y == 0 && fb->y == 0 && fa->h == 25 && fb->h == 25);
+        assert(fc->x == 0 && fd->x == 35 && fc->y == 28 && fd->y == 28);
+        assert(fc->h == 40 && fd->h == 40);
+        sb_view_destroy(v);
+    }
+    {
+        const char *fixed_clip =
+            "<div style='display:grid;grid-template-rows:20px 40px;row-gap:8px'>"
+            "<section id=clip style='overflow:clip;margin:1px;border:1px solid #111111;"
+            "background-color:#a00000'><a id=linked "
+            "href='#target'>One<br>Two<br>Three</a></section>"
+            "<div id=secondrow style='background-color:#00b000'>Later</div></div>";
+        size_t clip, linked, secondrow;
+        const sb_command *one = NULL, *three = NULL;
+        int found_clip = 0, borders = 0;
+        v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, fixed_clip, strlen(fixed_clip)) &&
+               !sb_view_layout(v, 100));
+        clip = by_id(v, "clip");
+        linked = by_id(v, "linked");
+        secondrow = by_id(v, "secondrow");
+        fa = fill(v, clip, 0xa00000);
+        fb = fill(v, secondrow, 0x00b000);
+        assert(fa->y == 1 && fa->h == 18 && fb->y == 28 && fb->h == 40);
+        for (size_t i = 0; i < v->layout.count; i++) {
+            const sb_command *cmd = &v->layout.commands[i];
+            if (cmd->op == SB_TEXT && cmd->text && !strcmp(cmd->text, "One"))
+                one = cmd;
+            if (cmd->op == SB_TEXT && cmd->text && !strcmp(cmd->text, "Three"))
+                three = cmd;
+            if (cmd->op == SB_FILL) {
+                assert((int64_t)cmd->y + cmd->h <= 20 || cmd->y >= 28);
+                if (cmd->node == clip && cmd->color == 0x111111) {
+                    assert(cmd->y >= 1 && (int64_t)cmd->y + cmd->h <= 19);
+                    borders++;
+                }
+            }
+            if (cmd->op == SB_PUSH_CLIP && cmd->node == clip) {
+                assert(cmd->y >= 1 && (int64_t)cmd->y + cmd->h <= 19);
+                found_clip = 1;
+            }
+        }
+        assert(found_clip && borders == 4 && one && three);
+        assert(!one->fully_clipped && three->fully_clipped);
+        assert(sb_view_find(v, "One", 0) && !sb_view_find(v, "Three", 0));
+        assert(sb_view_link_at(v, one->x, one->y) == linked);
+        assert(sb_view_link_at(v, three->x, three->y) != linked);
+        assert(strstr(sb_view_text(v), "Three"));
+        sb_view_destroy(v);
+    }
+    puts("grid layout checks passed");
+    return 0;
+}

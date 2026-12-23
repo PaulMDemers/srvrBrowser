@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+  <title>Night Almanac / Observation Log</title>
+  <style>
+    body { background-color:#e9eee9; color:#243c3a; }
+    header { background-color:#183a3c; color:#f7f4e9; padding:22px; }
+    h1 { margin:8px 0 2px; }
+    main { background-color:#f7f5ed; padding:22px; max-width:630px; margin:0 auto; }
+    form { display:block; }
+    .entry { margin:0 0 18px; }
+    .entry p { margin:0 0 6px; }
+    .note { color:#476860; }
+    .tip { background-color:#d9e8db; padding:12px; }
+    #sight { width:100%; }
+    @media (max-width:500px) { header, main { padding:12px; } }
+    @media (max-width:205px) {
+      body { font-size:10px; }
+      header, main, .tip { padding:4px; }
+      h1 { font-size:12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p>NIGHT ALMANAC / FIELD NOTES</p>
+    <h1>Observation log</h1>
+    <p>Record one thing you saw in the night sky.</p>
+  </header>
+  <main>
+    <form>
+      <div class="entry">
+        <p><label for="place">Where were you?</label></p>
+        <input id="place" name="place" value="Cedar Point">
+      </div>
+      <div class="entry">
+        <p><label for="sight">What caught your eye?</label></p>
+        <input type="text" id="sight" name="sight">
+      </div>
+      <div class="entry note">
+        <p><label for="book">Logbook</label></p>
+        <input disabled id="book" value="Winter field notes">
+      </div>
+    </form>
+    <div class="tip">These notes stay on this page. Reloading clears your edits.</div>
+  </main>
+</body>
+</html>

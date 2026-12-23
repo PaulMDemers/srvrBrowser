@@ -1,0 +1,737 @@
+#include "core/internal.h"
+#include <assert.h>
+#include <limits.h>
+#include <stdio.h>
+
+static void node(sb_node *n, const char *tag, size_t parent) {
+    memset(n, 0, sizeof(*n));
+    n->tag = tag;
+    n->text = "";
+    n->id = "";
+    n->classes = "";
+    n->inline_css = "";
+    n->parent = parent;
+}
+static void overflow_wrap(sb_view *view) {
+    sb_node nodes[7];
+    sb_document doc = {0};
+    doc.arena.view = view;
+    doc.nodes = nodes;
+    doc.count = 7;
+    node(&nodes[0], "html", 0);
+    node(&nodes[1], "body", 0);
+    node(&nodes[2], "p", 1);
+    node(&nodes[3], "span", 2);
+    node(&nodes[4], NULL, 3);
+    node(&nodes[5], "style", 0);
+    node(&nodes[6], NULL, 5);
+    nodes[5].first = 6;
+    assert(!sb_style_document(&doc));
+    assert(!nodes[0].style.overflow_wrap && !nodes[4].style.overflow_wrap);
+
+    nodes[6].text = "body {overflow-wrap:anywhere} p {word-wrap:normal}"
+                    "p {overflow-wrap:inherit} span {word-wrap:break-word}"
+                    "@media (max-width:600px) {body {word-wrap:normal}}";
+    assert(!sb_style_for_viewport(&doc, 800, 100));
+    assert(nodes[1].style.overflow_wrap && nodes[2].style.overflow_wrap &&
+           nodes[3].style.overflow_wrap && nodes[4].style.overflow_wrap);
+    assert(!sb_style_for_viewport(&doc, 600, 100));
+    assert(!nodes[1].style.overflow_wrap && !nodes[2].style.overflow_wrap &&
+           nodes[3].style.overflow_wrap && nodes[4].style.overflow_wrap);
+
+    nodes[2].inline_css = "word-wrap:break-word; overflow-wrap:normal";
+    nodes[3].inline_css = "overflow-wrap:anywhere; word-wrap:inherit";
+    assert(!sb_style_for_viewport(&doc, 800, 100));
+    assert(!nodes[2].style.overflow_wrap && !nodes[3].style.overflow_wrap &&
+           !nodes[4].style.overflow_wrap);
+    nodes[2].inline_css = "overflow-wrap:normal; word-wrap:AnYwHeRe";
+    nodes[3].inline_css = "word-wrap:normal !important; overflow-wrap:break-word;"
+                          "overflow-wrap:anywhere extra !important; word-wrap:initial !important";
+    assert(!sb_style_for_viewport(&doc, 800, 100));
+    assert(nodes[2].style.overflow_wrap && !nodes[3].style.overflow_wrap);
+    nodes[3].inline_css = "overflow-wrap:normal; word-wrap:inherit !important;"
+                          "overflow-wrap:normal";
+    assert(!sb_style_for_viewport(&doc, 800, 100));
+    assert(nodes[3].style.overflow_wrap && nodes[4].style.overflow_wrap);
+    nodes[1].inline_css = "overflow-wrap:normal !important";
+    nodes[2].inline_css = "word-wrap:inherit";
+    assert(!sb_style_for_viewport(&doc, 800, 100));
+    assert(!nodes[1].style.overflow_wrap && !nodes[2].style.overflow_wrap &&
+           !nodes[3].style.overflow_wrap && !nodes[4].style.overflow_wrap);
+}
+static void line_heights(sb_view *view) {
+    sb_node nodes[10];
+    sb_document doc = {0};
+    doc.arena.view = view;
+    doc.nodes = nodes;
+    doc.count = 10;
+    node(&nodes[0], "html", 0);
+    node(&nodes[1], "body", 0);
+    node(&nodes[2], "p", 1);
+    node(&nodes[3], "span", 2);
+    node(&nodes[4], NULL, 3);
+    node(&nodes[5], "p", 1);
+    node(&nodes[6], "p", 1);
+    node(&nodes[7], "style", 0);
+    node(&nodes[8], NULL, 7);
+    node(&nodes[9], "span", 5);
+    nodes[7].first = 8;
+    nodes[0].inline_css = "line-height:1rem; font-size:24px";
+    nodes[1].inline_css = "font-size:20px; line-height:1.5";
+    nodes[2].inline_css = "font-size:10px";
+    nodes[5].inline_css = "line-height:150%; font-size:20px";
+    nodes[6].inline_css = "font-size:20px; line-height:1.5em";
+    nodes[9].inline_css = "font-size:10px";
+    assert(!sb_style_document(&doc));
+    assert(nodes[0].style.line_kind == SB_LINE_LENGTH && nodes[0].style.line_height == 24000);
+    assert(nodes[1].style.line_kind == SB_LINE_NUMBER && nodes[1].style.line_height == 1500);
+    assert(nodes[2].style.font_size == 10 && nodes[2].style.line_kind == SB_LINE_NUMBER &&
+           nodes[2].style.line_height == 1500);
+    assert(nodes[3].style.line_kind == SB_LINE_NUMBER && nodes[4].style.line_height == 1500);
+    assert(nodes[5].style.line_kind == SB_LINE_LENGTH && nodes[5].style.line_height == 30000);
+    assert(nodes[6].style.line_kind == SB_LINE_LENGTH && nodes[6].style.line_height == 30000);
+    assert(nodes[9].style.font_size == 10 && nodes[9].style.line_height == 30000);
+    nodes[5].inline_css = "font-size:20px; line-height:150%";
+    nodes[6].inline_css = "line-height:1.5em; font-size:20px";
+    assert(!sb_style_document(&doc));
+    assert(nodes[5].style.line_height == 30000 && nodes[6].style.line_height == 30000);
+    nodes[2].inline_css = "line-height:normal; font-size:10px";
+    nodes[3].inline_css = "line-height:inherit";
+    nodes[5].inline_css = "line-height:12.345px";
+    nodes[6].inline_css = "line-height:.5";
+    assert(!sb_style_document(&doc));
+    assert(nodes[2].style.line_kind == SB_LINE_NORMAL && nodes[2].style.line_height == 0 &&
+           nodes[3].style.line_kind == SB_LINE_NORMAL &&
+           nodes[4].style.line_kind == SB_LINE_NORMAL);
+    assert(nodes[5].style.line_kind == SB_LINE_LENGTH && nodes[5].style.line_height == 12345 &&
+           nodes[9].style.line_height == 12345);
+    assert(nodes[6].style.line_kind == SB_LINE_NUMBER && nodes[6].style.line_height == 500);
+    nodes[2].inline_css = "line-height:0";
+    nodes[3].inline_css = "line-height:0px";
+    nodes[5].inline_css = "line-height:0%; font-size:20px";
+    nodes[6].inline_css = "line-height:0em";
+    assert(!sb_style_document(&doc));
+    assert(nodes[2].style.line_kind == SB_LINE_NUMBER && nodes[2].style.line_height == 0);
+    assert(nodes[3].style.line_kind == SB_LINE_LENGTH && nodes[3].style.line_height == 0 &&
+           nodes[4].style.line_kind == SB_LINE_LENGTH && nodes[4].style.line_height == 0);
+    assert(nodes[5].style.line_kind == SB_LINE_LENGTH && nodes[5].style.line_height == 0 &&
+           nodes[6].style.line_kind == SB_LINE_LENGTH && nodes[6].style.line_height == 0);
+    nodes[2].inline_css = "line-height:100";
+    nodes[3].inline_css = "line-height:100em";
+    nodes[5].inline_css = "line-height:16384px";
+    nodes[6].inline_css = "font-size:20px; line-height:10000%";
+    assert(!sb_style_document(&doc));
+    assert(nodes[2].style.line_kind == SB_LINE_NUMBER && nodes[2].style.line_height == 100000);
+    assert(nodes[3].style.line_kind == SB_LINE_LENGTH && nodes[3].style.line_height == 2000000);
+    assert(nodes[5].style.line_kind == SB_LINE_LENGTH && nodes[5].style.line_height == 16384000);
+    assert(nodes[6].style.line_kind == SB_LINE_LENGTH && nodes[6].style.line_height == 2000000);
+    nodes[2].inline_css = "line-height:1.234; line-height:-1; line-height:100.001;"
+                          "line-height:16384.001px; line-height:100.001em;"
+                          "line-height:100.001rem; line-height:10000.001%;"
+                          "line-height:1.2345; line-height:1.; line-height:auto;";
+    nodes[3].inline_css = "line-height:inherit";
+    assert(!sb_style_document(&doc));
+    assert(nodes[2].style.line_kind == SB_LINE_NUMBER && nodes[2].style.line_height == 1234 &&
+           nodes[3].style.line_kind == SB_LINE_NUMBER && nodes[3].style.line_height == 1234);
+    nodes[8].text = "p {line-height:1.25 !important} @media (max-width:400px) "
+                    "{p {line-height:2 !important}}";
+    nodes[2].inline_css = "line-height:3; font-size:12px";
+    nodes[5].inline_css = "line-height:4 !important";
+    nodes[6].inline_css = "line-height:inherit !important";
+    assert(!sb_style_for_viewport(&doc, 600, 100));
+    assert(nodes[2].style.line_height == 1250 && nodes[5].style.line_height == 4000 &&
+           nodes[6].style.line_height == 1500);
+    assert(!sb_style_for_viewport(&doc, 300, 100));
+    assert(nodes[2].style.line_height == 2000 && nodes[5].style.line_height == 4000 &&
+           nodes[6].style.line_height == 1500);
+    sb_release(&doc.arena);
+}
+
+int main(void) {
+    sb_view view = {0};
+    sb_document doc = {0};
+    sb_node n[9];
+    view.limits.rules = 100;
+    view.limits.memory_bytes = 1024 * 1024;
+    doc.arena.view = &view;
+    doc.nodes = n;
+    doc.count = 9;
+    node(&n[0], "html", 0);
+    node(&n[1], "head", 0);
+    node(&n[2], "style", 1);
+    node(&n[3], NULL, 2);
+    node(&n[4], "body", 0);
+    node(&n[5], "p", 4);
+    node(&n[6], NULL, 5);
+    node(&n[7], "script", 4);
+    node(&n[8], "span", 5);
+    n[2].first = 3;
+    n[3].text = "p { color:#112233; padding:-1px; font-size:20px; }"
+                ".red {color:#abcdef !important; padding: 5px; }"
+                "#thing {color:#123456; padding: 1.5px; background-color:#123; "
+                "display:block}"
+                "p:hover {color:#000000 !important} p:not-supported {padding:99px}"
+                "p {bad: 'x;y'; padding: 7px; color:bogus; }"
+                "script {display:block} head {display:block}"
+                "span {color:#010203; display:none} span {display:inline}";
+    n[5].id = "thing";
+    n[5].classes = "other red";
+    n[5].inline_css = "color:#fedcba; padding:9px; font-size:7px; background-color:#aabbcc";
+    assert(sb_style_document(&doc) == 0);
+    assert(n[0].style.display == SB_BLOCK && n[1].style.display == SB_NONE);
+    assert(n[5].style.color == 0xabcdef && n[5].style.padding == 9);
+    assert(n[5].style.font_size == 20 && n[5].style.background == 0xaabbcc &&
+           n[5].style.has_background);
+    assert(n[6].style.color == 0xabcdef && n[6].style.font_size == 20);
+    assert(n[7].style.display == SB_NONE);
+    assert(n[8].style.color == 0x010203 && n[8].style.display == SB_INLINE);
+    n[5].inline_css = "color:#fedcba !important";
+    assert(sb_style_document(&doc) == 0 && n[5].style.color == 0xfedcba);
+    /* These checks stand alone from inline styles and distinguish specificity,
+     * source order, invalid declarations and unsupported rule syntax. */
+    n[5].inline_css = "";
+    n[3].text = "#thing {color:#112233}"
+                ".red {color:#445566; padding:4px}"
+                "p {color:#778899; padding:2px}"
+                "p {background-color:#000001}"
+                "p {background-color:#000002}"
+                "p {unknown:'a; } : { b'; padding:bogus; font-size:20px}"
+                "p:hover {color:#ffffff !important; padding:99px !important}"
+                "body + p {color:#ffffff !important; padding:99px !important}"
+                "@unknown test;"
+                "@unknown { p { color:#ffffff !important; padding:99px !important } }";
+    assert(sb_style_document(&doc) == 0);
+    assert(n[5].style.color == 0x112233);
+    assert(n[5].style.padding == 4);
+    assert(n[5].style.background == 0x000002 && n[5].style.has_background);
+    assert(n[5].style.font_size == 20);
+    assert(n[8].style.color == 0x112233 && n[8].style.padding == 0);
+
+    /* Link defaults are below author rules and apply even to an empty href. */
+    n[3].text = "";
+    n[8].tag = "a";
+    n[8].href = "";
+    assert(sb_style_document(&doc) == 0 && n[8].style.color == 0x1459aa);
+    n[8].href = NULL;
+    assert(sb_style_document(&doc) == 0 && n[8].style.color == n[5].style.color);
+    n[8].href = "#target";
+    n[3].text = "a { color:#123456 }";
+    assert(sb_style_document(&doc) == 0 && n[8].style.color == 0x123456);
+    n[8].inline_css = "color:#abcdef";
+    assert(sb_style_document(&doc) == 0 && n[8].style.color == 0xabcdef);
+    {
+        sb_node ordered[8];
+        sb_document sheets = {0};
+        sheets.arena.view = &view;
+        sheets.nodes = ordered;
+        sheets.count = 8;
+        node(&ordered[0], "html", 0);
+        node(&ordered[1], "link", 0);
+        node(&ordered[2], "style", 0);
+        node(&ordered[3], NULL, 2);
+        node(&ordered[4], "link", 0);
+        node(&ordered[5], "link", 0);
+        node(&ordered[6], "p", 0);
+        node(&ordered[7], "meta", 0);
+        ordered[1].sheet =
+            "p {color:#111111; padding:3px} link {display:block} meta {display:block}";
+        ordered[2].first = 3;
+        ordered[3].text = "p {color:#222222; padding:4px}";
+        ordered[4].sheet = "p {color:#333333}";
+        assert(sb_style_document(&sheets) == 0);
+        assert(ordered[6].style.color == 0x333333 && ordered[6].style.padding == 4);
+        assert(ordered[1].style.display == SB_NONE && ordered[7].style.display == SB_NONE);
+        ordered[4].sheet = NULL;
+        assert(sb_style_document(&sheets) == 0);
+        assert(ordered[6].style.color == 0x222222);
+        view.limits.rules = 2;
+        assert(sb_style_document(&sheets) == -1);
+        view.error = NULL;
+        view.limits.rules = 100;
+    }
+    {
+        sb_node nodes[11];
+        sb_document complex = {0};
+        complex.arena.view = &view;
+        complex.nodes = nodes;
+        complex.count = 11;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "body", 0);
+        node(&nodes[2], "div", 1);
+        node(&nodes[3], "div", 2);
+        node(&nodes[4], "p", 3);
+        node(&nodes[5], NULL, 4);
+        node(&nodes[6], "style", 1);
+        node(&nodes[7], NULL, 6);
+        node(&nodes[8], "pre", 1);
+        node(&nodes[9], NULL, 8);
+        node(&nodes[10], "h2", 1);
+        nodes[2].classes = "outer";
+        nodes[3].classes = "inner outer";
+        nodes[4].id = "chosen";
+        nodes[4].classes = "a b";
+        nodes[6].first = 7;
+        nodes[7].text =
+            "* {color:#010101}"
+            "p, h2 {padding:3px}"
+            ".outer > .inner p.a.b {color:#112233}"
+            "body .outer > .inner > p {color:#445566}"
+            "#chosen {color:#778899}"
+            "p.a {color:#ffffff}"
+            "p:hover, h2 {padding:99px}"
+            "body > > p {background-color:#ffffff}"
+            "p {white-space:pre; width:80%; max-width:250px;"
+            "margin:1px 2px 3px auto; margin-left:4px; margin-right:7px !important;"
+            "margin:8px; box-sizing:border-box; border:2px solid #aabbcc}"
+            "p {width:1001%; max-width:32768px; border:2px dashed #ffffff}"
+            "h2 {width:0; max-width:0%; padding:0; margin:18px 0 5px; white-space:normal}";
+        assert(sb_style_document(&complex) == 0);
+        assert(nodes[4].style.color == 0x778899 && nodes[4].style.padding == 3);
+        assert(!nodes[4].style.has_background);
+        assert(nodes[4].style.width == -80 && nodes[4].style.max_width == 250);
+        assert(nodes[4].style.margin[0] == 8 && nodes[4].style.margin[1] == 7 &&
+               nodes[4].style.margin[2] == 8 && nodes[4].style.margin[3] == 8);
+        assert(nodes[4].style.border_box && nodes[4].style.border == 2 &&
+               nodes[4].style.border_color == 0xaabbcc);
+        assert(nodes[4].style.pre && nodes[5].style.pre && nodes[8].style.pre &&
+               nodes[9].style.pre);
+        assert(nodes[10].style.display == SB_BLOCK && nodes[10].style.font_size == 20);
+        assert(nodes[10].style.padding == 0 && nodes[10].style.width == INT_MIN &&
+               nodes[10].style.max_width == INT_MIN && !nodes[10].style.pre &&
+               nodes[10].style.margin[0] == 18 && nodes[10].style.margin[1] == 0 &&
+               nodes[10].style.margin[2] == 5 && nodes[10].style.margin[3] == 0);
+        nodes[4].inline_css =
+            "margin:0 auto; white-space:normal; width:auto; max-width:none; border:0 solid #000000";
+        assert(sb_style_document(&complex) == 0);
+        assert(nodes[4].style.margin[0] == 0 && nodes[4].style.margin[1] == 7 &&
+               nodes[4].style.margin[2] == 0 && nodes[4].style.margin[3] == -1 &&
+               nodes[4].style.border == 0);
+        assert(!nodes[4].style.pre && !nodes[5].style.pre && nodes[4].style.width == 0 &&
+               nodes[4].style.max_width == 0);
+        /* A descendant search must consider more than the nearest candidate. */
+        nodes[7].text = "body > .outer p {color:#123456} .inner > p {padding:5px}";
+        nodes[4].inline_css = "";
+        assert(sb_style_document(&complex) == 0);
+        assert(nodes[4].style.color == 0x123456 && nodes[4].style.padding == 5);
+        char long_selector[256] = {0};
+        for (int part = 0; part < 33; ++part)
+            strcat(long_selector, "p ");
+        strcat(long_selector, "{color:#abcdef}");
+        nodes[7].text = long_selector;
+        assert(sb_style_document(&complex) == -1 && strstr(view.error, "complexity"));
+        view.error = NULL;
+    }
+    {
+        sb_node nodes[9];
+        sb_document fonts = {0};
+        fonts.arena.view = &view;
+        fonts.nodes = nodes;
+        fonts.count = 9;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "body", 0);
+        node(&nodes[2], "p", 1);
+        node(&nodes[3], "span", 2);
+        node(&nodes[4], NULL, 3);
+        node(&nodes[5], "h1", 1);
+        node(&nodes[6], "style", 0);
+        node(&nodes[7], NULL, 6);
+        node(&nodes[8], "p", 1);
+        nodes[2].id = "chosen";
+        nodes[6].first = 7;
+        nodes[7].text = "html {font-size:1.5rem} body {font-size:125%}"
+                        "p {font-size:2em} #chosen {font-size:.50em !important}"
+                        "span {font-size:1.25rem} h1 {font-size:0.5em}";
+        nodes[2].inline_css = "font-size:80px";
+        assert(sb_style_document(&fonts) == 0);
+        assert(nodes[0].style.font_size == 24 && nodes[1].style.font_size == 30);
+        assert(nodes[2].style.font_size == 15 && nodes[8].style.font_size == 60);
+        assert(nodes[3].style.font_size == 30 && nodes[4].style.font_size == 30);
+        assert(nodes[5].style.font_size == 15);
+        nodes[2].inline_css = "font-size:17px !important";
+        assert(sb_style_document(&fonts) == 0 && nodes[2].style.font_size == 17);
+        nodes[0].inline_css = "font-size:8px";
+        nodes[1].inline_css = "font-size:96px";
+        nodes[2].inline_css = "font-size:97px !important; font-size:7px !important;"
+                              "font-size:16.0px !important; font-size:-1em !important;"
+                              "font-size:1.em !important";
+        nodes[3].inline_css = "font-size:0.01em";
+        nodes[5].inline_css = "font-size:99999999999999999999%";
+        assert(sb_style_document(&fonts) == 0);
+        assert(nodes[0].style.font_size == 8 && nodes[1].style.font_size == 96);
+        assert(nodes[2].style.font_size == 48 && nodes[3].style.font_size == 8);
+        assert(nodes[5].style.font_size == 96);
+        nodes[0].inline_css = "font-size:150%";
+        nodes[1].inline_css = "font-size:1.25em";
+        nodes[2].inline_css = "font-size:12.5% !important";
+        nodes[3].inline_css = "font-size:1.333em";
+        assert(sb_style_document(&fonts) == 0);
+        assert(nodes[0].style.font_size == 24 && nodes[1].style.font_size == 30);
+        assert(nodes[2].style.font_size == 8 && nodes[3].style.font_size == 11);
+    }
+    {
+        sb_node nodes[8];
+        sb_document images = {0};
+        images.arena.view = &view;
+        images.nodes = nodes;
+        images.count = 8;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "body", 0);
+        node(&nodes[2], "img", 1);
+        node(&nodes[3], "img", 1);
+        node(&nodes[4], "span", 2);
+        node(&nodes[5], "style", 0);
+        node(&nodes[6], NULL, 5);
+        node(&nodes[7], "img", 1);
+        nodes[2].hint_width = 180;
+        nodes[2].hint_height = 75;
+        nodes[3].hint_width = INT_MIN;
+        nodes[3].hint_height = 40;
+        nodes[7].hint_width = 11;
+        nodes[7].hint_height = 12;
+        nodes[5].first = 6;
+        nodes[6].text = "";
+        assert(sb_style_document(&images) == 0);
+        assert(nodes[2].style.width == 180 && nodes[2].style.height == 75);
+        assert(nodes[3].style.width == INT_MIN && nodes[3].style.height == 40);
+        assert(!nodes[2].style.max_height && !nodes[2].style.clip_overflow &&
+               nodes[2].style.object_fit == SB_FIT_FILL);
+        nodes[2].classes = "card";
+        nodes[6].text = "img {height:14px; max-height:30px; overflow:clip; object-fit:contain}"
+                        ".card {height:20px !important; object-fit:cover}"
+                        "img {height:25px; max-height:10%; overflow:visible; object-fit:scale-down}"
+                        "img {height:-1px; max-height:32768px; height:1.5px; height:100%;"
+                        "max-height:auto; overflow:scroll; object-fit:none}";
+        nodes[2].inline_css = "width:auto; height:auto; max-height:0; overflow:hidden";
+        nodes[3].inline_css = "height:0px; max-height:none; object-fit:fill";
+        assert(sb_style_document(&images) == 0);
+        assert(nodes[2].style.width == 0 && nodes[2].style.height == 20 &&
+               nodes[2].style.max_height == INT_MIN && nodes[2].style.clip_overflow &&
+               nodes[2].style.object_fit == SB_FIT_COVER);
+        assert(nodes[3].style.width == INT_MIN && nodes[3].style.height == INT_MIN &&
+               nodes[3].style.max_height == 0 && nodes[3].style.clip_overflow &&
+               nodes[3].style.object_fit == SB_FIT_FILL);
+        assert(nodes[7].style.height == 25 && nodes[7].style.max_height == 30 &&
+               nodes[7].style.object_fit == SB_FIT_CONTAIN);
+        assert(nodes[4].style.height == 0 && nodes[4].style.max_height == 0 &&
+               !nodes[4].style.clip_overflow && nodes[4].style.object_fit == SB_FIT_FILL);
+        nodes[2].inline_css = "height:auto !important; max-height:none; object-fit:fill !important";
+        assert(sb_style_document(&images) == 0);
+        assert(nodes[2].style.height == 0 && nodes[2].style.max_height == 0 &&
+               nodes[2].style.object_fit == SB_FIT_FILL);
+        nodes[6].text = "img {object-position:78% 50%}"
+                        ".card {object-position:0% 100% !important}"
+                        "img {object-position:100% 0%; object-position:101% 50%;"
+                        "object-position:-1% 20%; object-position:50.5% 50%;"
+                        "object-position:40%; object-position:left top}"
+                        "span {object-position:50% 50% 50%}";
+        nodes[2].inline_css = "object-position:45% 65%";
+        nodes[3].inline_css = "object-position:78% 50%";
+        assert(sb_style_document(&images) == 0);
+        assert(nodes[2].style.object_x == -50 && nodes[2].style.object_y == 50);
+        assert(nodes[3].style.object_x == 28 && nodes[3].style.object_y == 0);
+        assert(nodes[7].style.object_x == 50 && nodes[7].style.object_y == -50);
+        assert(nodes[4].style.object_x == 0 && nodes[4].style.object_y == 0);
+        nodes[2].inline_css = "object-position:center !important";
+        nodes[3].inline_css = "object-position:center 100%";
+        assert(sb_style_document(&images) == 0);
+        assert(nodes[2].style.object_x == 0 && nodes[2].style.object_y == 0);
+        assert(nodes[3].style.object_x == 0 && nodes[3].style.object_y == 50);
+    }
+    {
+        sb_node nodes[8];
+        sb_document positioned = {0};
+        positioned.arena.view = &view;
+        positioned.nodes = nodes;
+        positioned.count = 8;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "div", 0);
+        node(&nodes[2], "span", 1);
+        node(&nodes[3], NULL, 2);
+        node(&nodes[4], "span", 1);
+        node(&nodes[5], "span", 1);
+        node(&nodes[6], "style", 0);
+        node(&nodes[7], NULL, 6);
+        nodes[1].inline_css = "position:relative; top:7px; z-index:5";
+        nodes[2].id = "selected";
+        nodes[2].inline_css = "top:auto; right:+9px; bottom:0; left:-32767px; z-index:-32767";
+        nodes[4].inline_css = "position:absolute; display:none";
+        nodes[5].inline_css = "position:relative; display:inline; top:+0px; z-index:auto";
+        nodes[6].first = 7;
+        nodes[7].text = "#selected {position:absolute; top:-12px !important; right:-2px;"
+                        "bottom:8px; left:1px; z-index:+32767}"
+                        "span {position:relative; top:10px}"
+                        "#selected {top:10%; right:-32768px; bottom:2.5px; left:+;"
+                        "z-index:32768; z-index:1.5; position:fixed}";
+        assert(sb_style_document(&positioned) == 0);
+        assert(nodes[1].style.position == SB_RELATIVE && nodes[1].style.inset[0] == 7);
+        assert(nodes[2].style.position == SB_ABSOLUTE && nodes[2].style.display == SB_BLOCK);
+        assert(nodes[2].style.inset_mask == 15 && nodes[2].style.inset[0] == -12 &&
+               nodes[2].style.inset[1] == 9 && nodes[2].style.inset[2] == 0 &&
+               nodes[2].style.inset[3] == -32767 && nodes[2].style.z_index == -32767);
+        assert(nodes[3].style.position == SB_STATIC && !nodes[3].style.inset_mask &&
+               nodes[3].style.z_index == 0);
+        assert(nodes[4].style.position == SB_ABSOLUTE && nodes[4].style.display == SB_NONE);
+        assert(nodes[5].style.position == SB_RELATIVE && nodes[5].style.display == SB_INLINE &&
+               nodes[5].style.inset_mask == 1 && nodes[5].style.inset[0] == 0 &&
+               nodes[5].style.z_index == 0);
+        nodes[2].inline_css = "position:static; top:auto !important; right:auto; bottom:auto;"
+                              "left:auto; z-index:auto";
+        assert(sb_style_document(&positioned) == 0);
+        assert(nodes[2].style.position == SB_STATIC && nodes[2].style.display == SB_INLINE &&
+               !nodes[2].style.inset_mask && nodes[2].style.z_index == 0);
+    }
+    {
+        sb_node nodes[7];
+        sb_document media = {0};
+        media.arena.view = &view;
+        media.nodes = nodes;
+        media.count = 7;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "link", 0);
+        node(&nodes[2], "style", 0);
+        node(&nodes[3], NULL, 2);
+        node(&nodes[4], "link", 0);
+        node(&nodes[5], "p", 0);
+        node(&nodes[6], NULL, 5);
+        nodes[1].sheet = "p {color:#111111} @media (max-width:600px) {p {color:#aa0000}}";
+        nodes[2].first = 3;
+        nodes[3].text = "@media screen and (min-width:600px) and (max-width:600px)"
+                        " {p {color:#00aa00}}"
+                        "@media (width:600px) {p {padding:4px}}"
+                        "@media all and (max-width:800px) {"
+                        " @media (min-width:600px) {p {background-color:#aabbcc}} }"
+                        "@media screen and(max-width:600px) {p {color:#ffffff !important}}"
+                        "@media (min-width:1px) and(max-width:600px) {p {padding:99px !important}}"
+                        "@media print {p {color:#ffffff !important}}"
+                        "@media (min-height:1px), (min-width: nope) {p {color:#ffffff !important}}";
+        nodes[4].sheet = "@media print, screen and (min-width:601px) {p {color:#0000aa}}"
+                         "@media all {p {font-size:20px}} p {font-size:16px}";
+        assert(sb_style_for_viewport(&media, 0, 100) == 0 && media.has_media);
+        assert(nodes[5].style.color == 0x111111 && nodes[5].style.padding == 0 &&
+               !nodes[5].style.has_background && nodes[5].style.font_size == 16);
+        assert(sb_style_for_viewport(&media, 600, 100) == 0);
+        assert(nodes[5].style.color == 0x00aa00 && nodes[5].style.padding == 4 &&
+               nodes[5].style.has_background && nodes[5].style.background == 0xaabbcc &&
+               nodes[5].style.font_size == 16 && nodes[6].style.color == 0x00aa00);
+        assert(sb_style_for_viewport(&media, 601, 100) == 0);
+        assert(nodes[5].style.color == 0x0000aa && nodes[5].style.padding == 0);
+        assert(sb_style_for_viewport(&media, 749, 125) == 0 && nodes[5].style.color == 0xaa0000);
+        assert(sb_style_for_viewport(&media, 750, 125) == 0 && nodes[5].style.color == 0x00aa00);
+        assert(sb_style_for_viewport(&media, 751, 125) == 0 && nodes[5].style.color == 0x111111);
+        assert(sb_style_for_viewport(&media, 752, 125) == 0 && nodes[5].style.color == 0x0000aa);
+        nodes[1].sheet = "@media SCREEN and (MAX-WIDTH:600PX), (width:900px) {p {color:#123456}}";
+        nodes[3].text = "@media all { p {padding:6px} }";
+        nodes[4].sheet = "";
+        assert(sb_style_for_viewport(&media, 900, 100) == 0 && nodes[5].style.color == 0x123456 &&
+               nodes[5].style.padding == 6);
+        nodes[1].sheet = "@media (min-width:999px) {p {color:#ffffff}} p {color:#123456}";
+        nodes[3].text = "";
+        view.limits.rules = 1;
+        assert(sb_style_for_viewport(&media, 200, 100) == -1 && view.error);
+        view.error = NULL;
+        view.limits.rules = 100;
+        char nested[1024] = {0};
+        for (int i = 0; i < 17; ++i)
+            strcat(nested, "@media all{");
+        strcat(nested, "p{color:#123456}");
+        for (int i = 0; i < 17; ++i)
+            strcat(nested, "}");
+        nodes[1].sheet = nested;
+        assert(sb_style_for_viewport(&media, 0, 100) == -1 && strstr(view.error, "depth"));
+        view.error = NULL;
+    }
+    {
+        sb_node nodes[9];
+        sb_document flexdoc = {0};
+        flexdoc.arena.view = &view;
+        flexdoc.nodes = nodes;
+        flexdoc.count = 9;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "div", 0);
+        node(&nodes[2], "a", 1);
+        node(&nodes[3], "span", 1);
+        node(&nodes[4], "img", 1);
+        node(&nodes[5], NULL, 1);
+        node(&nodes[6], "span", 2);
+        node(&nodes[7], "style", 0);
+        node(&nodes[8], NULL, 7);
+        nodes[1].classes = "row";
+        nodes[2].id = "anchor";
+        nodes[2].href = "#item";
+        nodes[3].classes = "hidden";
+        nodes[7].first = 8;
+        nodes[8].text = ".row {display:flex; gap:12px; column-gap:8px !important; gap:4px}"
+                        "#anchor {display:inline; flex:2}"
+                        ".hidden {display:none; flex:3}"
+                        "img {flex:none}"
+                        "@media (max-width:600px) {.row {display:block}}";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[1].style.display == SB_BLOCK && nodes[1].style.flex_row &&
+               nodes[1].style.gap == 8);
+        assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 2);
+        assert(nodes[3].style.display == SB_NONE && nodes[3].style.flex == 3);
+        assert(nodes[4].style.display == SB_BLOCK && nodes[4].style.flex == 0);
+        assert(nodes[5].style.display == SB_INLINE && nodes[6].style.display == SB_INLINE);
+        assert(sb_style_for_viewport(&flexdoc, 600, 100) == 0);
+        assert(nodes[1].style.display == SB_BLOCK && !nodes[1].style.flex_row);
+        assert(nodes[2].style.display == SB_INLINE && nodes[4].style.display == SB_INLINE);
+        nodes[1].inline_css = "display:flex; column-gap:0 !important; gap:22px;"
+                              "gap:1.5px !important; column-gap:-1px !important; gap:10px 20px";
+        nodes[2].inline_css = "flex:+7; flex:0; flex:-2; flex:1.5; flex:32768; flex:2 1 auto";
+        assert(sb_style_for_viewport(&flexdoc, 600, 100) == 0);
+        assert(nodes[1].style.flex_row && nodes[1].style.gap == 0);
+        assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 7);
+        nodes[1].inline_css = "display:none; display:flex !important; display:block";
+        nodes[2].inline_css = "flex:none !important; flex:5";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[1].style.flex_row && nodes[2].style.flex == 0);
+        nodes[1].inline_css = "display:inline !important";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(!nodes[1].style.flex_row && nodes[1].style.display == SB_INLINE &&
+               nodes[2].style.display == SB_INLINE);
+        nodes[2].inline_css = "flex:1 0 auto; flex:2 1 auto; flex:3 0 0;"
+                              "flex:0 0 auto; flex:-1 0 auto; flex:2 0 auto extra;"
+                              "flex:2 0px auto; flex:32768 0 auto";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[2].style.flex == 1 && nodes[2].style.flex_auto_basis);
+        nodes[2].inline_css = "flex:1 0 auto; flex:3";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[2].style.flex == 3 && !nodes[2].style.flex_auto_basis);
+        nodes[2].inline_css = "flex:2; flex:4 0 AUTO";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[2].style.flex == 4 && nodes[2].style.flex_auto_basis);
+        nodes[2].inline_css = "flex:4 0 auto; flex:none";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[2].style.flex == 0 && !nodes[2].style.flex_auto_basis);
+        nodes[2].inline_css = "flex:5 0 auto !important; flex:none; flex:2";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[2].style.flex == 5 && nodes[2].style.flex_auto_basis);
+        nodes[2].inline_css = "flex:5 0 auto; flex:none !important";
+        assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
+        assert(nodes[2].style.flex == 0 && !nodes[2].style.flex_auto_basis);
+    }
+    {
+        static const struct {
+            const char *name;
+            uint32_t rgb;
+        } colors[] = {{"black", 0x000000},  {"silver", 0xc0c0c0},  {"gray", 0x808080},
+                      {"white", 0xffffff},  {"maroon", 0x800000},  {"red", 0xff0000},
+                      {"purple", 0x800080}, {"fuchsia", 0xff00ff}, {"green", 0x008000},
+                      {"lime", 0x00ff00},   {"olive", 0x808000},   {"yellow", 0xffff00},
+                      {"navy", 0x000080},   {"blue", 0x0000ff},    {"teal", 0x008080},
+                      {"aqua", 0x00ffff},   {"orange", 0xffa500}};
+        sb_node nodes[5];
+        sb_document palette = {0};
+        palette.arena.view = &view;
+        palette.nodes = nodes;
+        palette.count = 5;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "p", 0);
+        node(&nodes[2], "style", 0);
+        node(&nodes[3], NULL, 2);
+        node(&nodes[4], NULL, 1);
+        nodes[2].first = 3;
+        nodes[3].text = "p {background:red; background-color:blue !important;"
+                        "background:green; border:2px solid OrAnGe}"
+                        "p {background: red url(x); color: bogus; border:1px solid bogus}";
+        nodes[1].inline_css = "background: red";
+        assert(sb_style_document(&palette) == 0);
+        assert(nodes[1].style.has_background && nodes[1].style.background == 0x0000ff);
+        assert(nodes[1].style.border == 2 && nodes[1].style.border_color == 0xffa500);
+        nodes[1].inline_css = "border-color: GrEeN; background: blue !important";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.border_color == 0x008000);
+        nodes[1].inline_css = "color: GrEeN; background:orange !important";
+        assert(sb_style_document(&palette) == 0);
+        assert(nodes[1].style.color == 0x008000 && nodes[4].style.color == 0x008000);
+        assert(nodes[1].style.background == 0xffa500);
+        nodes[1].inline_css = "background-color: red !important; background: blue !important;"
+                              "background: green red !important";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.background == 0x0000ff);
+        for (size_t i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i) {
+            char declaration[80];
+            assert(snprintf(declaration, sizeof(declaration), "color:%s", colors[i].name) > 0);
+            nodes[1].inline_css = declaration;
+            assert(sb_style_document(&palette) == 0 && nodes[1].style.color == colors[i].rgb);
+        }
+    }
+    {
+        sb_node nodes[8];
+        sb_document grid = {0};
+        grid.arena.view = &view;
+        grid.nodes = nodes;
+        grid.count = 8;
+        node(&nodes[0], "html", 0);
+        node(&nodes[1], "div", 0);
+        node(&nodes[2], "a", 1);
+        node(&nodes[3], "span", 1);
+        node(&nodes[4], NULL, 1);
+        node(&nodes[5], "span", 2);
+        node(&nodes[6], "style", 0);
+        node(&nodes[7], NULL, 6);
+        nodes[1].classes = "grid";
+        nodes[2].href = "#x";
+        nodes[3].inline_css = "display:none";
+        nodes[6].first = 7;
+        nodes[7].text = ".grid {display:grid; grid-template-columns:1fr 2fr;"
+                        "grid-template-rows:10px repeat(2, 20px 15px) 20px;"
+                        "gap:10px 20px; row-gap:3px !important; gap:4px 8px; column-gap:12px}"
+                        "@media (max-width:600px) {.grid {display:flex; "
+                        "grid-template-columns:repeat(4, 25px)}}";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid && !nodes[1].style.flex_row &&
+               nodes[1].style.display == SB_BLOCK);
+        assert(nodes[1].style.grid_count == 2 && nodes[1].style.grid_columns[0] == 1 &&
+               nodes[1].style.grid_columns[1] == 2);
+        assert(nodes[1].style.grid_row_count == 6 && nodes[1].style.grid_rows[0] == -10 &&
+               nodes[1].style.grid_rows[1] == -20 && nodes[1].style.grid_rows[2] == -15 &&
+               nodes[1].style.grid_rows[3] == -20 && nodes[1].style.grid_rows[4] == -15 &&
+               nodes[1].style.grid_rows[5] == -20);
+        assert(nodes[1].style.row_gap == 3 && nodes[1].style.gap == 12);
+        assert(nodes[2].style.display == SB_BLOCK && nodes[3].style.display == SB_NONE &&
+               nodes[4].style.display == SB_INLINE && nodes[5].style.display == SB_INLINE);
+        assert(sb_style_for_viewport(&grid, 600, 100) == 0);
+        assert(!nodes[1].style.grid && nodes[1].style.flex_row && nodes[1].style.grid_count == 4);
+        for (int i = 0; i < 4; ++i)
+            assert(nodes[1].style.grid_columns[i] == -25);
+        nodes[1].inline_css =
+            "display:grid; grid-template-columns:10px repeat(2, 20px 15px) 20px;"
+            "grid-template-rows:repeat(2, 50px); gap:0 7px; row-gap:9px !important;"
+            "column-gap:3px; grid-template-columns:1fr 0fr;"
+            "grid-template-columns:repeat(9, 1fr); grid-template-columns:repeat(2, auto);"
+            "grid-template-columns:1.5fr; grid-template-columns:1fr 2fr 3fr 4fr 5fr 6fr 7fr 8fr "
+            "9fr;"
+            "grid-template-rows:1fr; gap:-1px; gap:2px 3px 4px";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid && nodes[1].style.grid_count == 6 &&
+               nodes[1].style.grid_columns[0] == -10 && nodes[1].style.grid_columns[1] == -20 &&
+               nodes[1].style.grid_columns[2] == -15 && nodes[1].style.grid_columns[3] == -20 &&
+               nodes[1].style.grid_columns[4] == -15 && nodes[1].style.grid_columns[5] == -20);
+        assert(nodes[1].style.grid_row_count == 2 && nodes[1].style.grid_rows[0] == -50 &&
+               nodes[1].style.grid_rows[1] == -50 && nodes[1].style.row_gap == 9 &&
+               nodes[1].style.gap == 3);
+        nodes[1].inline_css = "grid-template-columns:repeat(2, 1fr 2fr) 3fr !important;"
+                              "grid-template-columns:none; grid-template-rows:none;"
+                              "display:none; gap:6px";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(!nodes[1].style.grid && !nodes[1].style.flex_row &&
+               nodes[1].style.display == SB_NONE);
+        assert(nodes[1].style.grid_count == 5 && nodes[1].style.grid_columns[0] == 1 &&
+               nodes[1].style.grid_columns[1] == 2 && nodes[1].style.grid_columns[2] == 1 &&
+               nodes[1].style.grid_columns[3] == 2 && nodes[1].style.grid_columns[4] == 3 &&
+               nodes[1].style.grid_row_count == 0 && nodes[1].style.row_gap == 3 &&
+               nodes[1].style.gap == 6);
+        nodes[1].inline_css = "display:grid; grid-template-columns:none !important; gap:0";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid && nodes[1].style.grid_count == 0 &&
+               nodes[1].style.row_gap == 3 && nodes[1].style.gap == 0);
+    }
+    overflow_wrap(&view);
+    line_heights(&view);
+    n[8].inline_css = "";
+    n[3].text = "a {color:#123456} p {color:#123456}";
+    view.limits.rules = 1;
+    assert(sb_style_document(&doc) == -1 && view.error);
+    sb_release(&doc.arena);
+    puts("CSS tests passed");
+    return 0;
+}

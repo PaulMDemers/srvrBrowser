@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+<head>
+  <title>Night Almanac / Sky Conditions</title>
+  <style>
+    body { background-color:#e9eee9; color:#243c3a; }
+    header { background-color:#183a3c; color:#f7f4e9; padding:22px; }
+    h1 { margin:8px 0 2px; }
+    main { background-color:#f7f5ed; padding:22px; max-width:630px; margin:0 auto; }
+    form { display:block; }
+    .entry { margin:0 0 18px; }
+    .entry p { margin:0 0 6px; }
+    .note { color:#476860; }
+    .tip { background-color:#d9e8db; padding:12px; }
+    #sky { width:290px; max-width:100%; }
+    @media (max-width:500px) { header, main { padding:12px; } }
+    @media (max-width:205px) {
+      body { font-size:10px; }
+      header, main, .tip { padding:4px; }
+      h1 { font-size:12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p>NIGHT ALMANAC / FIELD NOTES</p>
+    <h1>Sky conditions</h1>
+    <p>Describe the weather at your viewing spot.</p>
+  </header>
+  <main>
+    <form>
+      <div class="entry">
+        <p><label for="site">Viewing spot</label></p>
+        <input id="site" name="site" value="Cedar Point">
+      </div>
+      <div class="entry">
+        <p><label for="sky">Cloud cover</label></p>
+        <select name="cover" id="sky">
+          <option value="clear">Clear</option>
+          <option disabled value="sensor">Sensor offline</option>
+          <option selected value="scattered">Scattered clouds</option>
+          <option value="broken">Mostly cloudy</option>
+          <option value="overcast">Overcast</option>
+          <option value="fog">Dense fog</option>
+          <option value="unknown">Unable to tell</option>
+        </select>
+      </div>
+      <div class="entry"><label><input type="checkbox" id="moon" name="moon"> Moon visible</label></div>
+      <div class="entry note">
+        <p><label for="instrument">Instrument</label></p>
+        <select id="instrument" disabled><option>Naked eye</option></select>
+      </div>
+    </form>
+    <div class="tip">Use the arrow keys to explore the list. Enter selects an item. Escape keeps the previous choice.</div>
+  </main>
+</body>
+</html>

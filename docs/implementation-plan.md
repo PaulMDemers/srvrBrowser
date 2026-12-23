@@ -1,0 +1,1502 @@
+# Phased implementation plan
+
+[Architecture](architecture.md) · [First page specification](first-page.md)
+
+## Current state on macOS
+
+The [local viewer](../README.md#run-on-macos) opens a file in a SrvrUI window. The [embedding package](#local-embedding-package) also renders offscreen. Both use the standalone toolkit. SrvrOS and its dependency pins stay unchanged during Mac development.
+
+| Area | What works today | Boundary |
+| --- | --- | --- |
+| M1–M4 · Local reading | [First page](first-page.md#m1-verification), [independent views](#m2-verification), [linked pages](#m3-verification) and the [reading corpus](#m4-verification) pass on macOS. Recent examples cover [line spacing](#inherited-line-height), [wrapping](#wrapping-long-words), [list numbering](#ordered-list-numbering), [alignment and character references](#alignment-and-named-references). | HTML, CSS and image support are subsets. |
+| M5 · Network | A [controlled HTTPS site](#m5-verification) serves pages and accepts [form submissions](#controlled-form-submission). | Opt-in loopback origin only. |
+| M6 · Interaction | [Checkboxes](#checkboxes-and-activation), [text fields](#single-line-text-fields), [length constraints](#text-field-lengths), [choice menus](#single-choice-menus), [required fields](#required-fields) and [offline submission](#submit-buttons-and-form-encoding) work together. The [accessibility API](#portable-page-accessibility) and [AppKit adapter](#mac-page-accessibility) expose the form [through the receipt](#accessible-field-ranges-and-submission). | Foreground input and human VoiceOver checks need an interactive Mac session. |
+| M7 · Scripts | The [separate preview](#interactive-script-preview) runs trusted local scripts, including [timers](#timers-and-microtasks), [cancellable events](#listener-event-objects-and-cancellation) and [live control values](#live-control-values). | The ordinary viewer ignores scripts. |
+| M8 · Process isolation | A [child process](#read-only-renderer-window) supports [reload and recovery](#reload-and-child-accounting). An experimental [XPC service](#sandboxed-offscreen-service) renders offscreen and in a [window](#xpc-window-preview) with [bounded admission](#bounded-service-work). Both transports limit [CSS matching](#css-matching-work) and [paint work](#paint-work) per frame. | Trusted test content only. |
+| M9 · Embedding | The [0.1 development package](embedding.md) supplies a C API, static libraries and examples. | Local content on macOS. [Other targets](#platform-track) await native verification. |
+
+The [interpreter](#standalone-script-evaluation) implements [control flow](#control-flow-and-block-scopes), [functions](#named-functions-and-calls), [strings](#strings-and-text-ownership), [objects](#plain-objects-and-collection), [exceptions](#explicit-exceptions), [runtime errors](#catchable-runtime-errors), [unary operators and callbacks](#unary-operators-and-anonymous-callbacks). A [persistent realm](#persistent-realms-and-view-events) can execute [multiple files](#ordered-scripts-in-one-realm) discovered through [deferred scripts](#deferred-local-script). The test host supports [DOM reads](#read-only-document-binding), [staged updates](#staged-document-updates) and [element listeners](#element-event-listeners).
+
+See the [latest Mac verification](#mac-verification-on-december-23-2026) and [next checkpoint](#next-mac-checkpoint) for results and outstanding work.
+
+## Sequence
+
+| Stage | What a user or embedder can do | Depends on |
+| --- | --- | --- |
+| [M1](#m1--render-a-local-page-on-macos) | Open, resize and scroll a locally rendered HTML page | Standalone SrvrUI and SDL3 |
+| [M2](#m2--embed-two-independent-views) | Embed independent views, follow fragments and inspect a page offscreen | M1 |
+| [M3](#m3--browse-a-local-site) | Navigate a folder of linked pages with stylesheets and images | M2 |
+| [M4](#m4--read-real-documents) | Read varied, responsive documents and select text | M3 |
+| [M5](#m5--load-a-controlled-https-site) | Load a controlled HTTPS site, cancel a request and recover from failure | M3 |
+| [M6](#m6--interact-with-pages) | Use forms, keyboard navigation and accessible page controls | M4, plus M5 for remote submission |
+| [M7](#m7--run-scripted-pages-in-a-test-environment) | Run locally authored JavaScript that responds to input and updates a page | M4 and the M6 event model |
+| [M8](#m8--qualify-untrusted-browsing) | Browse a declared range of remote content in an isolated, recoverable session | M5–M7 and platform-specific isolation |
+| [M9](#m9--ship-the-embeddable-library) | Integrate a versioned library and run the reference browser on qualified platforms | M2 API experience and platform gates for each supported profile |
+
+Later stages give an order for resolving dependencies. Revisit the scope of each when its predecessor has evidence. In particular, remote loading and typography can progress independently after local navigation works. A [separate platform track](#platform-track) lets us test portability without waiting for JavaScript or starting OS work now.
+
+## M1 — Render a local page on macOS
+
+**Finish line.** A developer passes an HTML path to a small viewer. A native window titled *Field Notes* opens with the styled page from the [fixture](first-page.md#fixture). Resize it from 800 × 600 to 320 × 240, scroll to “Twelve” and return to the top. The same library renders into an offscreen buffer at both sizes. Editing a supported declaration or the text in the file changes the next launch.
+
+This phase needs no browser toolbar, file dialog, link activation, external resources, JavaScript, network service or OS build. The page is real HTML and CSS read from disk. A prebuilt block list, static image or hard-coded sample layout cannot satisfy the check.
+
+### Mac prerequisites and build
+
+Use a C11 compiler, CMake, Python for the toolkit tests and SDL3 3.2 or later. Pin the revision in the test record so a later toolkit update is identifiable. Use a private install prefix inside the browser's ignored build directory to keep the two CMake projects and their test registrations independent.
+
+These commands exercise the **existing toolkit** from the `srvrBrowser/` directory.
+
+```sh
+git -C ../SrvrUI rev-parse HEAD
+cmake -S ../SrvrUI -B build/deps/ui -DCMAKE_BUILD_TYPE=Debug \
+  -DSRVRUI_BUILD_SDL3=ON -DCMAKE_INSTALL_PREFIX="$PWD/build/deps/install"
+cmake --build build/deps/ui --parallel 4
+ctest --test-dir build/deps/ui --output-on-failure
+cmake --install build/deps/ui
+```
+
+In the planning check on Apple Silicon, standalone SrvrUI `7ddcbd3` matched upstream main. AppleClang 21, CMake 4.4.0 and SDL 3.4.12 built the Debug library and all 46 toolkit tests passed in an isolated directory. A separate CMake consumer found the installed package, linked the SDL3 adapter, configured a viewport and read the bundled font metrics. The [M1 record](first-page.md#m1-verification) covers the native Cocoa viewer separately.
+
+Build and run the browser with the commands below. Use the same prefix for the viewer and tests.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_PREFIX_PATH="$PWD/build/deps/install"
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
+./build/srvr-browser tests/fixtures/first-page.html
+```
+
+Use `find_package(SrvrUI CONFIG REQUIRED)`. Build `srvr_browser_core` with no toolkit dependency. Link `srvr_browser_srvrui` to the core and `SrvrUI::srvrui`. Only the viewer and its event tests need `SrvrUI::srvrui_sdl3`. For a fully SDL-free configuration, install SrvrUI separately with `SRVRUI_BUILD_SDL3=OFF` and configure the browser with `-DSB_BUILD_VIEWER=OFF`. The SDL-enabled package discovers SDL during configuration even for a consumer that links just the portable library.
+
+### Implementation order
+
+Deliver one working path first, then broaden it until it meets the full [acceptance specification](first-page.md). Each step includes a check that diagnoses its own failures.
+
+| Step | Work | Evidence before moving on |
+| --- | --- | --- |
+| 1. First text on screen | Add the build targets, ignored build outputs, CTest and a minimal viewer. Read one bounded file, tokenize a paragraph into a document node, lay out one line and draw it through SrvrUI. Share the view with a headless test. | Change `<p>Hello</p>` to a different word in the file. Both the window and offscreen output change. Close cleanly and report a missing path. |
+| 2. Document structure | Add the fixture. Extend decoding, tokens, attributes, references, document wrappers, title extraction, stack recovery and inert content. Check limits during construction. | Tree dumps for the fixture, omitted wrappers, malformed tags, raw style text, inert scripts, invalid UTF-8 and EOF in each supported state. Parse without opening any further files. |
+| 3. Styling | Parse embedded and inline CSS. Implement defaults, supported selectors, cascade, inheritance and hidden subtrees. Add computed-style inspection in tests. | Conflict cases distinguish normal and important declarations, specificity, source order and inline styles. Changing one class alters only its matched or inheriting content. |
+| 4. Boxes and lines | Implement nested auto-width blocks, uniform padding, inline runs, whitespace, wrapping, forced breaks and measured baselines. Emit document-space fills, clips and text. | Compare exact box heights, fragment order and wrap points at both fixture widths. Narrow-to-wide-to-narrow returns the original geometry. |
+| 5. Viewport and painting | Complete the SrvrUI binding. Handle logical resize, density, clipped painting, scroll, focus, expose and teardown. Route wheel and page keys once. | Full and tiled paints agree on a padded canvas at 1× and 2×. Guard pixels stay unchanged. Scroll and expose do not parse or reflow. Width changes reflow without parsing. |
+| 6. Acceptance | Exercise the whole file-to-window path, failure handling and resource cleanup. Record build revisions and results. | Pass the [evidence matrix](first-page.md#acceptance-evidence), a second independently written file and negative tests. Capture native wide, narrow and scrolled views. |
+
+**Test design.** Keep snapshots of parsed trees, computed styles and logical geometry human-readable. Compare selected fills and text bounds against independently derived expectations. Compare full and clipped pixels within the same renderer to catch stride or clipping bugs. Never generate the sole expected result from the implementation under test. Retain failure inputs and output differences.
+
+**Failure checks.** Exercise empty input, an unreadable file, oversized input, deep nesting, a very long word, malformed CSS, allocation failure and repeated create/load/resize/destroy cycles. Run the parser, layout and headless suites with AddressSanitizer and UndefinedBehaviorSanitizer on the Mac. Confirm a failed replacement keeps the previous page usable. Check that closing a window releases its resources and idle windows wait for events.
+
+**Exit decision.** Record the tested browser and SrvrUI revisions, toolchain, commands, native window observations and any skipped checks. A toolkit pass or SDL dummy driver alone cannot settle the native check. Keep M1 open until a person or native UI harness has verified the window, resize and scrolling on macOS.
+
+## M2 — Embed two independent views
+
+Build a second consumer outside the viewer target. Load different in-memory documents side by side, resize each pane and let the host route focus. Add anchor elements, link hit testing, fragment jumps, focus indication, Tab and Enter activation. Map screen points back through the viewport into document space. Expose navigation requests for the host to accept or decline. Keep filesystem decisions outside the engine.
+
+**Exit** — both views render at nonzero origins, including when scrolled. Clicking a wrapped link or activating it by keyboard reaches the same target. A denied navigation preserves the page. Destroy either view and continue using the other. An offscreen consumer builds and runs without SDL installed using the core-only SrvrUI package.
+
+## M3 — Browse a local site
+
+Introduce a local site root selected by the host, URL resolution, relative links, Back, Forward, Reload, document titles and per-entry scroll restoration. Add a minimal SrvrUI navigation strip to the sample. Load linked CSS in document order and one image format through a bounded decoder. Include intrinsic sizing, alternative text, missing-resource diagnostics and layout invalidation when dimensions arrive.
+
+Give the resource provider explicit request IDs, generations, completion and cancellation. Test with a fake provider that changes completion order. Handle paths with spaces and Unicode. Reject paths outside the granted root after decoding and filesystem resolution, including symlink escapes. Keep network loads disabled.
+
+**Exit** — navigate a three-page fixture, return to the original scroll position, reload a changed stylesheet and recover from a missing image. A late response cannot change the current document. The same site works from an in-memory provider. File boundary tests pass on each active host.
+
+## M4 — Read real documents
+
+Choose a small, redistributable corpus of articles, reference pages and a responsive layout. Record the features each needs. Split this phase into independently testable increments.
+
+1. Expand HTML recovery and default styles for headings, lists, links, preformatted text and semantic sections. Extend selectors and CSS values, margins, borders, widths, percentages and box sizing.
+2. Add text selection, copying, search, zoom and a font path for general sizes and fallback. Evaluate shaping, bidirectional text, grapheme boundaries and line breaking with multilingual samples. Keep the original atlas fixtures reproducible.
+3. Add replaced elements, overflow, positioning and stacking, then responsive media queries, flex and grid in order of actual fixture needs. Track unsupported cases by feature. Establish reference pages for each before calling it supported.
+
+**Exit** — the declared corpus remains readable at narrow and wide widths with valid selection ranges and keyboard scrolling. Record unsupported features and the pass, fail and skip counts for a pinned set of relevant web-platform tests. Compare layout time, repaint cost and peak memory on the same machine and corpus before optimizing.
+
+## M5 — Load a controlled HTTPS site
+
+Start with a local test server and scripted responses. Define a host transport that can stream, cancel, report errors and enforce time and size limits without blocking the UI. Review the current transport and certificate APIs on each platform before selecting a library. Keep transport behind the same resource interface used by the local site.
+
+Implement URL and origin handling, status and content-type policy, bounded redirects, verified TLS, navigation cancellation and visible retry. Deny unimplemented cross-origin operations. Keep credentials, persistent cookies, downloads and unrestricted Internet browsing disabled in this stage.
+
+**Exit** — a controlled site loads HTML, CSS and an image. A slow request can be stopped while the window remains responsive. Tests cover redirects, invalid certificates, timeouts, oversized responses, stale completions and attempts to read local files. Record host-specific trust configuration. Acquiring a network connection alone does not qualify a platform.
+
+## M6 — Interact with pages
+
+Add DOM event propagation, default actions, pointer capture, focus order, keyboard activation, clipboard and text composition. Implement a small form with labels, text input, a checkbox, a button and a select menu. Use native SrvrUI capabilities where their behavior matches the page. Keep DOM values, validation and layout authoritative. Expose document roles, names, states and actions through a host accessibility adapter.
+
+**Exit** — complete the form with pointer and keyboard, cancel composition, resize during editing and submit to a controlled endpoint. Assert event order and encoded values. Check the accessibility tree and native assistive behavior separately on each host. Record unsupported input methods and controls.
+
+## M7 — Run scripted pages in a test environment
+
+Develop the original interpreter separately and track language conformance independently from rendering. The static renderer remains usable with scripting disabled.
+
+1. Build a standalone parser and interpreter for a declared ECMAScript subset. Start with values, expressions, lexical bindings, functions, objects, control flow and exceptions. Test lifetime management, stack limits and interruption before embedding.
+2. Add document realms, identity-preserving DOM wrappers, event listeners, mutation invalidation and collection of unreachable objects. Specify how detached nodes survive while referenced. Test navigation and destruction with pending work.
+3. Integrate classic script loading and ordering, tasks, microtasks, timers and rendering checkpoints. Extend language features against a pinned Test262 selection. Keep unsupported script types disabled.
+
+**Exit** — a local page updates text and a class in response to a click, then schedules a second change. Assert callback order and the resulting layout. A runaway script can be interrupted, and navigation retires the old realm without delivering queued callbacks into the new page. Publish the supported language subset and outstanding failures.
+
+### First interpreter checkpoint
+
+The [first executable](../README.md#evaluate-a-local-script) evaluates a local source file and prints the last expression result or a diagnostic with a byte offset. A small starting case is `const minutes = 12; let total = minutes * 2; total = total + 3; total;` with expected result `27`. The runner owns file I/O. Keep the C11 evaluator independent of the viewer and give it only the supplied bytes, limits and a cancellation signal. Leave the existing [HTML script handling](../src/html/html.c) inert.
+
+- Declare a restricted grammar with explicit statement terminators. Begin with ASCII names, decimal integer literals in an exact representable range, arithmetic precedence, parentheses, unary signs, lexical declarations and assignment. Reject unsupported syntax before any execution. Track [numeric literal grammar](https://tc39.es/ecma262/multipage/ecmascript-language-lexical-grammar.html#sec-literals-numeric-literals) and [operator evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-applystringornumericbinaryoperator) separately.
+- Collect declaration names before execution and start them uninitialized. Check duplicate declarations, missing initializers, reads before initialization and assignments to constants. See [script evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#sec-globaldeclarationinstantiation) and [declarative environment records](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-declarative-environment-records).
+- Bound source size, tokens, syntax depth, total allocation, bindings and evaluation work. Exercise failure recovery and repeat execution in separate environments. Verify exact error categories and source offsets, interruption, stack bounds and teardown under sanitizers before extending to control flow or host objects. Unsupported language features stay explicit in the results.
+
+A local reference check using Node 24.18.0 in a fresh context for each expression confirmed the starting example and several ordering cases. Use these as regression expectations for the standalone evaluator. Node is only a reference for development.
+
+| Source | Expected completion | What it distinguishes |
+| --- | --- | --- |
+| `1 - 2 - 3;` | −4 | Left associativity |
+| `-0;` | Negative zero | Sign preservation |
+| `3; let n = 2;` | 3 | Empty declaration completion |
+| `let n; n;` | `undefined` | A binding with no initializer |
+| `let a = b; let b = 1;` | ReferenceError | An uninitialized binding |
+| `const a = 2; a = 3;` | TypeError | Assignment to a constant |
+| `const a = 1; a = unknown;` | ReferenceError | Evaluation of the right side precedes the attempted write |
+| `unknown; let a; let a;` | SyntaxError | Parse errors precede evaluation |
+| `1 + +2;` and `1++2;` | 3 and SyntaxError | Token boundaries |
+
+## M8 — Qualify untrusted browsing
+
+Review the threat model before enabling remote active content. Separate privileged UI and resource access from content processing using the strongest enforceable isolation supported by each target. Validate message sizes and identities. Apply least privilege, process and memory budgets, origin separation, permission mediation and crash recovery. Explicitly restrict a platform to trusted content if it cannot enforce the required boundary.
+
+Add web policy and storage in testable increments, including cross-origin requests, mixed content, content security policy, cookies, cache partitioning, private sessions and data clearing. Keep unsupported permissions denied. Maintain malformed-input and resource-exhaustion regression suites for parsers, decoders and script execution.
+
+**Exit** — document the allowed content profile and complete a security review per target. Verify that a page cannot read another origin's state, arbitrary local files or privileged host resources. A renderer failure leaves the shell usable. Test recovery, clearing state and interruption under load before expanding access.
+
+## M9 — Ship the embeddable library
+
+Version the API, define compatibility and ownership rules, install headers and libraries, publish a minimal consumer and an interactive browser sample, and include dependency notices. Document event-loop integration, offscreen rendering, configuration, navigation policy, teardown and failure recovery. Decide static versus shared packaging per host using real consumers. Browser features such as tabs and bookmarks belong to the shell.
+
+**Exit** — an independent build uses only the installed package and documented headers. Exercise a second view, a rejected navigation, clean shutdown and reinitialization. Publish separate capability and test results for each target. Keep local-only and remote-capable releases distinguishable.
+
+## Platform track
+
+Mac development remains the priority. Start other hosts once the M2 source interface is exercised. Schedule SrvrOS separately after the local viewer has matured and the current platform is ready for integration. A platform can qualify a local-only build before the network and script phases.
+
+| Target | First integration | Required evidence |
+| --- | --- | --- |
+| macOS | Apple Silicon, CMake, standalone SrvrUI and SDL3 from M1 | Native resize, scrolling, foreground and close, density checks and offscreen comparisons |
+| Windows | Same SDL3 application, MSVC, UTF-8 paths at the API boundary and runtime staging | Clean build and launch, non-ASCII paths, wheel and keys, DPI changes, shared fixtures |
+| Linux | Same SDL3 application on a native Linux desktop | Native window, input, clipboard when present, scaling and fixtures. Report X11, Wayland and WSLg results separately. |
+| SrvrOS | Reinspect the latest desktop runtime, widget pin, SDK, build and app packaging. Link the portable engine and binding to a native host. | Matched build and guest run, local file, resize, scroll, repeated launch and exit, memory measurements and host fixture parity. Track physical hardware separately. |
+
+Before the SrvrOS port, measure current file, clock, networking, certificate, concurrency and isolation support for the features being enabled. Use current project instructions and matched repository checks. Keep the shared engine in this repository. Decide with the then-current application packaging workflow where the thin native launcher belongs.
+
+## Standards and evidence
+
+Use standards to resolve behavior as coverage grows. Keep a feature list tied to executable tests. Record upstream suite revisions, relevant licenses, selected paths, expected failures and skips. Use independent reference pages for visual comparisons where practical. Script-driven tests become meaningful once their required APIs exist.
+
+| Area | Primary references |
+| --- | --- |
+| Document construction and defaults | [HTML parsing](https://html.spec.whatwg.org/multipage/parsing.html), [DOM](https://dom.spec.whatwg.org/), [HTML rendering](https://html.spec.whatwg.org/multipage/rendering.html) |
+| CSS rules and computed values | [Syntax](https://www.w3.org/TR/css-syntax-3/), [Selectors](https://www.w3.org/TR/selectors-4/), [Cascade](https://www.w3.org/TR/css-cascade-5/) |
+| Layout | [Display](https://www.w3.org/TR/css-display-3/), [Normal flow](https://www.w3.org/TR/CSS22/visuren.html#normal-flow), [Text](https://www.w3.org/TR/css-text-3/) |
+| Navigation and resource policy | [URL](https://url.spec.whatwg.org/), [Fetch](https://fetch.spec.whatwg.org/) |
+| Scripting and scheduling | [ECMAScript](https://tc39.es/ecma262/), [HTML web application APIs](https://html.spec.whatwg.org/multipage/webappapis.html) |
+| Compatibility | [Web Platform Tests reference tests](https://web-platform-tests.org/writing-tests/reftests.html), [Test262](https://github.com/tc39/test262) |
+
+## M2 verification
+
+The Mac viewer now follows same-document links using clicks or Tab, Shift+Tab and Enter. Handles belong to one document in one view. Reading the destination is a request to the host, which can refuse it without starting a load. The core indexes the clipped fragments from layout, including nested inline text. It resolves percent-encoded IDs, named anchors and top-of-page destinations. Empty inline targets use nonpainting markers.
+
+On macOS arm64 with SrvrUI `7ddcbd3`, Debug and ASan/UBSan passed 10/10. The separate SDL-free Release configuration passed 7/7 and `otool -L build-core/two_views` showed only libSystem. The [two-view consumer](../examples/two_views.c) renders independently scrolled documents at nonzero origins, exercises a rejected navigation, checks padded rows and resizes each surviving view after the other is destroyed. The [native test](../tests/test_links.c) injected pointer and keyboard events into a 320 × 240 Cocoa window at 2×. The second line of a scrolled link and Enter reached the same lighthouse at offset 690. Back to the start returned to zero. Release elsewhere and focus loss canceled presses. Physical input remains untested.
+
+```sh
+mkdir -p build/review
+./build/test_links examples/harbour.html build/review
+./build-core/two_views build/review/two.ppm
+./build/srvr-browser examples/harbour.html
+```
+
+
+## M3 verification
+
+Run `./build/srvr-browser --site examples/site index.html` on macOS. The local host serves the selected directory through a descriptor-based reader. Standalone file mode retains its original one-file authority. The portable [site controller](../include/srvr_browser/site.h) issues bounded requests, allows a provider to cancel outstanding work and ignores late or repeated replies. A candidate page replaces the displayed one only after all its resources are resolved. The Mac sample services requests synchronously. The engine uses a fresh layout with final intrinsic dimensions on commit.
+
+The controller retains 64 history entries and accepts up to 64 subresources, 4 MiB per bitmap and 8 MiB of total response data per navigation. Decoded paths and fragments each fit 1,023 bytes. The local resolver implements a subset of the [URL standard](https://url.spec.whatwg.org/). It decodes UTF-8 path components once, ignores queries for local identity and rejects schemes, authorities, invalid escapes, encoded separators and traversal above the root. Site-root URLs begin with a single slash. The Mac provider rejects all descendant symlinks and nonregular files. It assumes the granted directory is trusted and stable during the session. This is not a sandbox for hostile content.
+
+On macOS arm64 with SrvrUI `7ddcbd3`, Debug and ASan/UBSan passed 16/16, and SDL-free Release passed 11/11. Tests cover the in-memory provider with reversed completion order, cancellation, an edited stylesheet on reload, limits, Unicode path decoding, symlink and FIFO refusal, history, clipped images and both orientations of 24-bit BMP. The three-page sample ran from a [preloaded memory provider](../tests/test_site_memory.c) and in native Cocoa windows at 800 × 600, 550 × 380 and 320 × 280 using synthetic pointer and key events. The back/forward and reload checks restored each saved offset. The intentionally missing bitmap logged a diagnostic, displayed its alternative text and left navigation working. Windows, Linux, SrvrOS and physical input remain unverified.
+
+```sh
+mkdir -p build/review
+./build/test_site_window examples/site build/review
+```
+
+## Reading corpus
+
+M4 increment 1 uses three original, linked documents written for this project. They share [reading.css](../examples/almanac/reading.css). Open them with the command below. The second and third commands save full-page PPMs with CPU measurements and native window BMPs respectively.
+
+```sh
+./build/srvr-browser --site examples/almanac index.html
+mkdir -p build/review
+./build-core/test_corpus examples/almanac build/review
+./build/test_corpus_window examples/almanac build/review
+```
+
+| Document | What it exercises |
+| --- | --- |
+| [The quiet hour](../examples/almanac/index.html) | A centered 620px maximum column, article sections, nested lists with omitted end tags, a quotation and a fragment destination |
+| [Observation key](../examples/almanac/key.html) | A preserved blank line, indented text, definition lists with optional ends and a link back to the article section |
+| [Station guide](../examples/almanac/stations.html) | Two bordered sections stacked at 94% width below 600 CSS pixels and in an equal-width flex row above that breakpoint, including 600px |
+
+The parser follows a subset of [HTML grouping](https://html.spec.whatwg.org/multipage/grouping-content.html) and [tree construction](https://html.spec.whatwg.org/multipage/parsing.html) for paragraphs, headings, lists and sections. A leading line feed immediately following a `pre` start tag is removed. Block defaults cover the article structure, heading levels, lists, descriptions and preformatted text. The first two heading levels use the 20px atlas. Lower levels normally use the inherited 16px body face.
+
+The [selector](https://www.w3.org/TR/selectors-4/#combinators) subset adds groups, universal and compound selectors, child and descendant combinators. Limits are 32 selectors in a list, 32 compounds per selector and 64 type, class or ID terms per selector. An unsupported selector invalidates its whole group. Exceeding a complexity limit fails the candidate load. The [box model](https://www.w3.org/TR/css-box-3/) and [sizing](https://www.w3.org/TR/css-sizing-3/#box-sizing) subset adds integer widths and maximum widths up to 32,767px or 1,000%, auto width, content-box and border-box sizing, nonnegative pixel margins, auto margins, unitless zero and a solid border with an explicit width and six-digit color. Vertical margins add without collapsing. Padding and border thickness are uniform. Preformatted lines preserve spaces and line breaks using the proportional atlas. Oversized lines clip. The normal and pre whitespace modes inherit.
+
+The [offscreen test](../tests/test_corpus.c) checks every text run against its horizontal clip, verifies link hits and border pixels and returns to the original geometry after a 320 → 550 → 800 → 320 cycle without reparsing. Its wide-column check caught the rejection of unitless zero in `margin: 0 auto`. The [Cocoa test](../tests/test_corpus_window.c) follows a link after scrolling, returns to a fragment on another page, and checks Home, End and Page Down with synthetic SDL events.
+
+### First reading baseline
+
+On macOS arm64 using SrvrUI `7ddcbd3`, Debug and ASan/UBSan passed 18/18 each and SDL-free Release passed 12/12. Native windows at 800 × 600, 320 × 360 and 550 × 490 used 2× backing. The three-page image sample still passed, including its intentional missing bitmap.
+
+The CPU figures are one local run of the Release browser with the standalone SDL-free toolkit built with default CMake flags. Each mean spans 200 reflows alternating between 320 and 800 logical pixels or 200 repaints at 800 × 600, 1×. Peak bytes count the view and its arena allocations during load and resize, including overlapping old and new layouts. This excludes host buffers, site state, process overhead and the output canvas. These numbers are baselines for comparison on this machine.
+
+| Document | Height at 320 / 550 / 800 px | Reflow | Repaint | Peak view bytes |
+| --- | --- | --- | --- | --- |
+| Article | 957 / 737 / 693 | 38.8 µs | 1.82 ms | 189,232 |
+| Reference | 769 / 637 / 637 | 18.1 µs | 1.66 ms | 111,240 |
+| Stations | 707 / 597 / 575 | 19.2 µs | 1.57 ms | 111,240 |
+
+### Selection and find
+
+The [portable view](../include/srvr_browser/view.h) exposes text, selection, hit testing and forward or reverse literal search. Each layout produces UTF-8 text and maps painted runs to byte offsets. Selection endpoints use [grapheme boundaries](#portable-grapheme-boundaries). They may run in either direction and survive relayout with identical text when the selected source stays visible. A successful document replacement clears them. A failed load preserves the current selection. Treat the text and selection slice as borrowed until the next reflow or load.
+
+The model draws on the [Selection API](https://www.w3.org/TR/selection-api/) and [rendered text collection](https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute). It uses one newline between text blocks, keeps forced breaks, normalizes ordinary spaces and omits generated list markers and loaded images. Alternative text appears for missing images. A preformatted tab expands to eight spaces. A soft wrap leaves the underlying phrase intact. DOM ranges and full Unicode case folding remain open. The default search folds ASCII letters. The exact-case option compares UTF-8 bytes.
+
+The host handles the clipboard and uses SrvrUI’s search bar for composition, editing, navigation and case matching. Dragging a link selects its text without following it. Closing Find keeps the highlighted selection for copying. The search field holds up to 255 UTF-8 bytes.
+
+```sh
+./build/test_reading_window examples/almanac build/review
+```
+
+On macOS arm64, Debug and ASan/UBSan passed 21/21 each. SDL-free Release passed 14/14. The [selection tests](../tests/test_selection.c) cover code point boundaries, clipped caret hits, failed replacement, search direction and wraparound. [Raster tests](../tests/test_highlight.c) compare reversed and forward ranges, clipped tiles, links and partial words at 1× and 2×. The [native window test](../tests/test_reading_window.c) used synthetic input on Cocoa, selected a scrolled link without navigating, resized between 320 and 800 pixels, navigated results in both directions, toggled case sensitivity and dismissed the search bar. Clipboard round-trip was checked only on SDL’s dummy driver to preserve the Mac clipboard. Manual input and native clipboard transfer remain unverified.
+
+At all three corpus widths the selected phrases, including a cross-link phrase and a preformatted blank line, stayed unchanged. Page heights matched the first baseline. With the same measurement method, mean reflows were 45.5 / 20.2 / 21.8 µs, repaints 1.82 / 1.68 / 1.57 ms and peak view sizes 211,840 / 117,416 / 117,416 bytes for the article, reference and stations respectively. The logical text buffer and command offsets add memory and reflow work.
+
+### Zoom and type sizes
+
+The [observatory article](../examples/observatory.html) uses absolute sizes, relative headings and an inset note. Run it in the Mac viewer, then try Command+Plus, Command+Minus and Command+0. The viewer offers steps from 50% to 300%. The public `sb_view_set_zoom` API accepts any integer percentage in that range, including before the first load. A failure preserves the current page, selection, focus and geometry.
+
+[Page zoom](https://www.w3.org/TR/cssom-view-1/) changes how much content fits on a line. Canvas density independently controls how many physical pixels back each logical pixel. A zoom change rescales absolute dimensions, borders, margins, list indentation, images and type. Percentage widths still resolve against the available width. The view keeps its zoom during navigation. Width and zoom changes use a text offset and its distance from the top line to restore the reading position where possible. Long stretches without text fall back to the relative position in the document. A host clamps the result to the visible viewport.
+
+The [font-size](https://www.w3.org/TR/css-fonts-4/#font-size-prop) subset accepts 8–96 integer pixels. Percentages and [em and rem units](https://www.w3.org/TR/css-values-4/#font-relative-lengths) keep up to two fractional digits. Relative sizes round to integer CSS pixels and clamp to the same bounds. The root starts at 16px. Embedders supplying custom measurement must now handle effective sizes from 4 to 288 logical pixels. The SrvrUI binding calls the original atlas paths at 16 and 20, and filters glyph coverage from the bundled raster at other sizes. Enlarged text can appear softer. Bitmaps use nearest-neighbor scaling.
+
+```sh
+mkdir -p build/review
+./build/test_zoom_window examples/observatory.html examples/almanac build/review
+./build/srvr-browser examples/observatory.html
+```
+
+On macOS arm64, Debug and ASan/UBSan passed 24/24 each. SDL-free Release passed 16/16 and the two-view executable linked only libSystem. The [core zoom test](../tests/test_zoom.c) covers rejected changes and a failed reflow, focus, selection, restored line offsets and independent views. The [atlas tests](../tests/test_atlas.c) compare native-size pixels directly with SrvrUI, check fallback and tiled clips at both densities, and sample scaled images. The [history test](../tests/test_site.c) restores a reading line across a zoom and width change.
+
+The [window test](../tests/test_zoom_window.c) exercised Cocoa at 2× backing with synthetic events. At 800px wide, the observatory article grew from 705px to 895px tall at 125% and returned to 705px after reset without reparsing. At 320px and 150%, the active Find result stayed in view. The site retained 125% zoom through a link and Back. The reading corpus retained the original page heights at 100%. Physical input and other platforms remain unverified.
+
+### Multilingual text
+
+Open [One moon, many names](../examples/languages.html) to compare Greek, Arabic, Hindi and Japanese with the atlas headings. These commands launch the viewer and save the Cocoa test captures.
+
+```sh
+./build/srvr-browser examples/languages.html
+mkdir -p build/review
+./build/test_languages_window examples/languages.html build/review
+```
+
+The [Mac binding](../include/srvr_browser/coretext.h) keeps covered runs on the SrvrUI atlas. Its [Core Text renderer](../src/srvrui/coretext.c) shapes other runs up to 65,536 UTF-8 bytes and draws in tiles up to 256 × 256 physical pixels. The [portable binding](../include/srvr_browser/srvrui.h) keeps the original replacement glyph behavior. Font availability and the resulting fallback metrics can vary between Macs.
+
+The portable line breaker supports opportunities around Han and kana, with a subset of [Unicode line breaking](https://www.unicode.org/reports/tr14/) for punctuation, combining marks and joiners. The [mark ranges](../src/layout/combining.inc) include generation instructions for Unicode 16.0.0 and are covered by the [Unicode license](../third_party/UNICODE-LICENSE.txt). On the Mac path, [composed character boundaries](../src/srvrui/composed.c) constrain page selection, hits and search endpoints. The [integration test](../tests/test_international.c) checks a decomposed accent, a joined astronaut emoji, an Arabic word with reversed caret positions and Japanese reflow. These examples cover part of [Unicode segmentation](https://www.unicode.org/reports/tr29/).
+
+The [window test](../tests/test_languages_window.c) opens at 800 × 600 and narrows to 320 × 420. It composes Japanese in Find, commits a query, checks the selected phrase across a soft wrap, positions the query caret by pointer and follows the Japanese fragment link. Reviewing the captures exposed replacement glyphs in Find and thin gaps between adjacent highlights. The viewer now uses native glyphs and pointer metrics for those queries and fills the full rounded advance when a run is selected. SrvrUI still owns editing and keyboard movement.
+
+Layout still places successive words left to right. Multiword bidirectional ordering, shaping across style boundaries, full Unicode line breaking, normalization and Unicode case folding remain open. The SrvrUI search field still moves its caret by code point. Physical input methods and the system clipboard were not exercised in the native tests.
+
+#### Multilingual verification
+
+On macOS arm64 Debug and ASan/UBSan passed 27/27 each. In the Cocoa run with synthetic SDL events, page height grew from 624 to 709 logical pixels and Find scrolled to offset 369. A regression check caught missing marked text feedback in the composition overlay. It now checks for both selection pixels and a visible underline within the field. The reviewed captures show the marked character before commit and the full query afterward.
+
+The [raster tests](../tests/test_coretext.c) compare full and tiled rendering at 1× and 2×, including color emoji and stride guards. SDL-free Release passed 16/16 with the atlas and 18/18 with the system adapter. The two-view atlas executable linked only libSystem in both builds. The atlas-only Release viewer passed 24/24. The three almanac pages retained their earlier heights across 320, 550 and 800 pixels. Portable Release mean reflows were 49.3 / 23.6 / 24.2 µs, repaints 1.82 / 1.68 / 1.57 ms and peak view sizes 211,880 / 117,456 / 117,456 bytes in article, reference and stations order. These timings measure the portable corpus only.
+
+### Responsive images and clipping
+
+[Framing the hills](../examples/site/framing.html) reuses the field journal’s 216 × 88 bitmap four ways. Launch it in site mode so the host can supply the bitmap. The two tests exercise the same document through the portable library and the viewer.
+
+```sh
+./build/srvr-browser --site examples/site framing.html
+./build-core/test_framing examples/site --benchmark
+mkdir -p build/review
+./build/test_framing_window examples/site build/review
+```
+
+| Feature | Implemented subset |
+| --- | --- |
+| Image dimensions | Trimmed unsigned integer `width` and `height` attributes from 0 through 32,767. CSS overrides the hints, including explicit `auto`. Missing images still use their alternative text. |
+| Replaced elements | [Intrinsic proportions](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width), pixel and percentage widths, maximum widths, pixel heights, maximum heights, box sizing, margins, borders and padding for loaded block and inline images. A cap on an automatic dimension keeps the other explicit size intact. |
+| Fitting | [Object fit](https://www.w3.org/TR/css-images-3/#the-object-fit) supports `fill` (default), `contain` and `cover` with centered nearest-neighbor sampling. The background shows through unused space. |
+| Blocks | `height` and `max-height` accept nonnegative integer pixel lengths or unitless zero. Their respective defaults are `auto` and `none`. Both [overflow](https://www.w3.org/TR/css-overflow-3/#overflow-properties) values `clip` and `hidden` clip children at the padding edge. The baseline content clip remains when overflow is unspecified. |
+
+The [geometry test](../tests/test_framing.c) checks the image positions, the background around the fitted print, crop pixels, a link that ends exactly at the clipping boundary and a selected caption below it. The [raster checks](../tests/test_image.c) distinguish centered cropping from stretching using an asymmetric 4 × 2 source. They compare full and tiled output, focus outlines and untouched stride padding at 1× and 2×. The [interaction checks](../tests/test_interaction.c) follow a link from fully clipped to visible and back as the box changes size. Hidden runs remain in logical text and Select All. Find skips fully clipped runs, including matches that would cross them. A partially visible run remains searchable in full.
+
+Percentage heights, minimum dimensions, visible overflow, independent axes and nested scrolling are outside this subset. In particular, `hidden` has no programmatic scrolling yet. The viewer still decodes a separate bitmap per image use.
+
+#### Image and clipping verification
+
+On macOS arm64 Debug and ASan/UBSan passed 29/29 each. SDL-free Release passed 17/17 with the atlas and 19/19 with the system adapter. The atlas-only Release viewer passed 26/26. The first sanitizer run found a lifetime error in the selection test. Its fake view still pointed at an array after leaving the test block. Restoring the original command array before leaving the block fixed it. The isolated selection check with stack-use-after-return detection and the five full configurations passed afterward.
+
+The [native test](../tests/test_framing_window.c) used synthetic SDL input on a 2× Cocoa window. At 800 × 600 and 320 × 420, the proportional print measured 540 × 220 and 284 × 116 respectively. The dark mat changed from side bands to top and bottom bands. Clicking the full print jumped to the crop at offset 627 in the narrow window. The final strip accepted a click inside its 56-pixel opening, ignored a click just below it and returned to the top section. At 125% zoom the 160px frames measured 200 logical pixels tall. Back from the journal restored the framing page's scroll offset. The [memory provider](../tests/test_site_memory.c) also visited all four pages. The intentional missing image on Light Study still exercised alternative text and warning recovery.
+
+The [same CPU benchmark](../tests/reading_benchmark.h) ran on the SDL-free Release build with the portable atlas. The almanac pages kept their earlier heights at 320, 550 and 800 pixels. The extra image and sizing fields increased each almanac view's peak by 2,304 bytes compared with the preceding run.
+
+| Page | Mean reflow | Mean repaint | Peak view allocation |
+| --- | ---: | ---: | ---: |
+| The quiet hour | 48.0 µs | 1.83 ms | 214,184 bytes |
+| Observation key | 23.0 µs | 1.67 ms | 119,760 bytes |
+| Station guide | 22.9 µs | 1.56 ms | 119,760 bytes |
+| Framing the hills | 29.3 µs | 2.07 ms | 464,016 bytes |
+
+### Positioning and stacking
+
+[West Ridge](../examples/site/ridge.html) puts three positioned boxes over a linked landscape. The **Route** link appears first in the markup. Its higher stacking level places it over the dark caption and the picture. Clicking the caption text leaves the page unchanged. Clicking an uncovered part of the picture opens the framing study. Tab reaches Route before the image. Selecting and searching still follow source order.
+
+```sh
+./build/srvr-browser --site examples/site ridge.html
+mkdir -p build/review
+./build/test_ridge_window examples/site build/review
+```
+
+- [Positioning](https://www.w3.org/TR/css-position-3/) supports static flow, relative block displacement and absolute blocks. Absolute links become blocks. Each inset takes `auto`, unitless zero or a signed whole pixel length from −32,767 through 32,767. Top and left win opposing offsets. Ordinary absolute blocks with auto width stretch between specified left and right offsets. Auto-width images keep their intrinsic sizing. Width percentages resolve against the enclosing block's padding box.
+- The [stacking model](https://www.w3.org/TR/CSS22/zindex.html) here groups positioned siblings within each enclosing block. After the parent background and border, negative levels paint first, followed by normal content, then zero and positive levels. Integer `z-index` ranges from −32,767 to 32,767. Auto uses level zero. Source order breaks ties. Nested ranges stay together. Point queries respect this order and the active clips.
+- The centered cover crop cut off the sun at 320 pixels and lost it entirely at 125% zoom. [Object positioning](https://www.w3.org/TR/css-images-3/#the-object-position) now accepts a horizontal and a vertical whole percentage from 0% to 100%, with `center` available for either axis or both together. The page uses `78% 50%`. Its window test checks for the orange sun clear of both horizontal edges. The [pixel tests](../tests/test_image.c) cover both ends of each axis, centering and fractional pixel boundaries.
+
+The immediate block supplies the positioning and stacking scope. The engine does not yet walk past static ancestors to a more distant containing block or carry layers across those scopes. Ancestor clips still apply. Relative inlines, fixed and sticky positioning, percentage insets, automatic shrink-to-fit widths and vertical stretch between opposing offsets remain open. Keyboard focus and Find account for clipping but do not subtract areas hidden by overlapping foreground objects.
+
+#### Positioning verification
+
+On macOS arm64 Debug and ASan/UBSan passed 32/32 each. SDL-free Release passed 19/19 with the atlas and 21/21 with the system adapter. The atlas-only Release viewer passed 29/29. The [stacking tests](../tests/test_stacking.c) check nested range ordering, source-order ties, balanced clips, malformed ranges and allocation failures. The [offscreen test](../tests/test_position.c) compares tiled and full pixels at both densities, verifies hits through overlapping backgrounds, follows source-order focus and selection, and preserves the active page on a failed reflow.
+
+The [native test](../tests/test_ridge_window.c) exercised an 800 × 600 window, a 320 × 450 window, 125% zoom and Back navigation with synthetic SDL input. The route opened at offset 424 in the narrow view. Both Tab then Enter on the picture and a pointer click on its uncovered area opened the framing study. The portable [site test](../tests/test_site_memory.c) found the three overlapping labels in document order. The [responsive corpus](../tests/test_framing.c) measured 103 pixels of clearance between the caption and Route at 320 pixels wide and 46 pixels at 125% zoom.
+
+| Portable Release page | Mean reflow | Mean repaint | Peak view allocation |
+| --- | ---: | ---: | ---: |
+| The quiet hour | 48.4 µs | 1.82 ms | 217,272 bytes |
+| Observation key | 22.3 µs | 1.67 ms | 122,848 bytes |
+| Station guide | 23.2 µs | 1.57 ms | 122,848 bytes |
+| Framing the hills | 30.8 µs | 2.11 ms | 471,200 bytes |
+| West Ridge | 46.8 µs | 2.85 ms | 333,336 bytes |
+
+### Width media queries
+
+At 320 logical pixels wide, **Route** used to overlap the caption by 7 pixels at 150% zoom and 60 at 175%. [West Ridge](../examples/site/ridge.html) now moves the link above the caption and hides the plate number at or below 240 CSS pixels. A second rule at 160 CSS pixels adjusts the type and padding and shifts the crop to keep the sun in frame at 300%.
+
+```sh
+./build/srvr-browser --site examples/site ridge.html
+mkdir -p build/review
+./build/test_ridge_window examples/site build/review
+./build/test_framing examples/site --sweep
+```
+
+The [media query parser](../src/css/css.c) accepts `width`, `min-width` and `max-width` with nonnegative integer pixel values. It supports `screen`, `all`, conjunctions with `and`, comma-separated alternatives and up to 16 nested groups. Each [conditional group](https://www.w3.org/TR/css-conditional-3/#at-media) keeps its original position in the cascade. Inactive rules count toward the stylesheet rule budget. Unsupported alternatives do not match. Height, orientation, preferences, logical negation, range syntax, relative units and HTML `media` attributes remain outside this subset.
+
+Compare `logical_width × 100` with `query_px × zoom_percent` using 64-bit integers. This preserves [fractional viewport widths](https://www.w3.org/TR/mediaqueries-4/#width) and inclusive limits. For example, 360 logical pixels at 150% matches `(max-width: 240px)`, while 361 does not. Before initial layout the view defers all conditional groups. Documents without media rules keep their existing styles during reflow.
+
+When earlier text disappeared, restoring a global byte offset could scroll to the wrong paragraph. [Scrolling](../src/core/selection.c) on responsive pages now tracks the source node and a byte offset from its first run. A disappearing anchor falls back to the page height fraction. The public `sb_scroll_position` structure grew by two fields. Rebuild embedders against the new header. Selection clears if the logical text changes or a selected source becomes hidden, even if another element displays identical text. An open Find bar retries the query if the result disappears or a previous miss might now match.
+
+#### Media query verification
+
+The [CSS tests](../tests/test_css.c) check fractional widths, nested groups, malformed conditions and resource limits. [Reflow tests](../tests/test_media.c) force failures during both cascade and layout and verify the prior styles, geometry, zoom, focus, selection, counters and memory usage. [Linked stylesheet tests](../tests/test_media_site.c) complete requests in reverse order and sample rendered pixels before and after navigation. [Scroll tests](../tests/test_zoom.c) cover both breakpoint directions, a wrapped paragraph and a disappearing source.
+
+On macOS arm64, Debug and ASan/UBSan passed 34/34 each. SDL-free Release passed 21/21 with the atlas and 23/23 with the system adapter. The atlas-only Release viewer passed 31/31. The [width sweep](../tests/test_framing.c) checked every integer width from 320 through 800 at all 13 viewer zoom levels, or 6,253 combinations. Portable Release and ASan/UBSan produced identical results. No text run extended beyond the viewport horizontally, no run was fully clipped, and the smallest measured separation between the caption text and the button was 32 logical pixels. At 320 pixels wide, the new vertical gaps were 35 pixels at 150% and 39 at 175%. All changes used a single HTML parse.
+
+The [Cocoa window test](../tests/test_ridge_window.c) used synthetic SDL input. An open Find bar switched between a match for “PLATE” and a miss when the label disappeared and returned. Clicking **Route** at 175% opened the guide, and Back restored the top. At 300% the original crop cut off the right side of the sun. The tighter layout now uses 81% horizontal alignment. Window captures and pixel checks verified the revised crop at 200% and 300% along with the larger layouts. Physical input and other operating systems remain unverified.
+
+| Portable Release page | Mean reflow | Mean repaint | Peak view allocation |
+| --- | ---: | ---: | ---: |
+| The quiet hour | 50.0 µs | 1.83 ms | 217,280 bytes |
+| Observation key | 23.7 µs | 1.65 ms | 122,856 bytes |
+| Station guide | 24.6 µs | 1.57 ms | 122,856 bytes |
+| Framing the hills | 31.5 µs | 2.11 ms | 471,208 bytes |
+| West Ridge | 93.7 µs | 2.87 ms | 353,456 bytes |
+
+West Ridge now pays for another cascade and temporary node storage on width or zoom changes. Its mean reflow rose from 46.8 µs to 93.7 µs in the 200-iteration width cycle. The page also contains additional CSS, and the allocation peak includes the expanded zoom tests. This comparison does not isolate the cost of any single change.
+
+### Flex rows
+
+Open [Station guide](../examples/almanac/stations.html) at 800 × 600 to compare the stops side by side. Select from **Draw the ridge** to **Orchard gate** in the next column. Shrink the window below 600 CSS pixels or zoom from 125% to 150%. The same selection now spans stacked sections. Reset zoom and use Tab to visit the links in reading order.
+
+```sh
+./build/srvr-browser --site examples/almanac stations.html
+mkdir -p build/review
+./build/test_corpus_window examples/almanac build/review
+./build/test_corpus examples/almanac build/review
+```
+
+The [Flexbox](https://www.w3.org/TR/css-flexbox-1/#flex-property) subset supports one horizontal row, with a nonnegative whole-pixel [gap or column-gap](https://www.w3.org/TR/css-align-3/#gaps) and static element children. Nested rows use the same algorithm. After accounting for margins, borders, padding, gaps and base widths, distribute positive free space by integer weight. Cumulative rounding keeps the final edge aligned.
+
+| Item declaration | Width behavior |
+| --- | --- |
+| `flex: 1` through `flex: 32767` | Grow proportionally from zero content width. |
+| `flex: 1 0 auto` and other supported positive integer weights | Grow from the specified width. An empty item without a width starts at zero. Preserve the base when space runs out. |
+| Explicit width with `flex: none` or no flex declaration | Reserve the width, subject to box sizing and maximum width. |
+
+The tallest item sets the natural row height. A specified height and maximum height constrain the container. Shorter auto-height items stretch their backgrounds, borders and clips unless a maximum height or positioned descendant prevents it. The layout can clip overflowing content. It does not compute automatic minimum content sizes, shrink fixed widths, wrap into multiple rows, reorder items or implement general alignment.
+
+List containers, direct images, line breaks, positioned items, direct non-whitespace text, flexible items with a width cap and items requiring intrinsic width measurement fall back to ordinary flow. Visible direct element children retain block display. Unsupported declarations are ignored. The [CSS tests](../tests/test_css.c) check cascade, invalid forms, blockification and transitions across media conditions.
+
+The shorter page exposed a white band below its final block. The painter now uses the [root or body background](https://www.w3.org/TR/css-backgrounds-3/#special-backgrounds) for the full canvas. [Page tests](../tests/test_page.c) check the default white surface, hidden sources, competing root and body colors, scroll and conditional color changes. CSS also accepts the 16 basic [named colors](https://www.w3.org/TR/css-color-4/#named-colors) and orange for text, solid backgrounds and borders. A single solid color is valid for `background`.
+
+### Pinned reftest baseline
+
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies six unmodified pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate 800 × 600 atlas canvases at 1× and compares all pixels. It also checks the expected colored rectangles in the references so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+
+```sh
+./build/test_wpt_baseline third_party/wpt
+ctest --test-dir build -R wpt_baseline -V
+```
+
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **5 passes, 0 failures and 1 skip**.
+
+| Test | Result | Observation |
+| --- | --- | --- |
+| [display-flex-001](../third_party/wpt/css/css-flexbox/display-flex-001.htm) | Pass | Two 150px children stretched to fill a green 300 × 100 rectangle. |
+| [flex-001](../third_party/wpt/css/css-flexbox/flex-001.htm) | Pass | The first run differed by 45,000 pixels because `flex: 1 0 auto` was ignored. With automatic bases for empty items the blue and orange halves match exactly. |
+| [grid-repeat-integer-001](../third_party/wpt/css/css-grid/grid-definition/grid-repeat-integer-001.html) | Pass | Four 25px columns fill the [green square](../third_party/wpt/css/reference/ref-filled-green-100px-square-only.html). |
+| [grid-repeat-integer-002](../third_party/wpt/css/css-grid/grid-definition/grid-repeat-integer-002.html) | Pass | Four 25px rows fill the same square. |
+| [grid-repeat-integer-003](../third_party/wpt/css/css-grid/grid-definition/grid-repeat-integer-003.html) | Pass | A two-track pattern between fixed columns repeats in both rows. |
+| [mq-invalid-media-type-001](../third_party/wpt/css/mediaqueries/mq-invalid-media-type-001.html) | Skip | Its [XHTML reference](../third_party/wpt/css/reference/ref-filled-green-100px-square.xht) requires XML and CDATA handling. Passing it through the HTML parser would change its meaning. |
+
+### Flex and background verification
+
+On macOS arm64 the Debug and ASan/UBSan builds each passed 37/37. Portable SDL-free Release passed 24/24, SDL-free Release with Mac font fallback passed 26/26 and the atlas-only Release viewer passed 34/34. Those counts include one baseline check for the original three comparisons. Physical input and other operating systems remain unverified.
+
+- The [core test](../tests/test_flex.c) verifies weighted and fixed widths, automatic bases, text wrapping, a gap wider than the row, fallback, zoom, focus and recovery after a command limit failure.
+- The [offscreen test](../tests/test_flex_paint.c) compares every painted pixel and logical link hit against expected rectangles in two nested rows. It uses clipped strips with a scroll offset, 100% and 200% zoom and both backing densities. The outer row uses a border-box height capped by a maximum height.
+- The [reading corpus](../tests/test_corpus.c) now checks every width from 599 to 645 around the media breakpoint and the 620px main column cap. Selection spans the first link and second heading. At 800px the guide is 445px tall, down from 575px. Heights remain 597px at 550 and 707px at 320. West Ridge retained the 32px minimum gap over its full sweep.
+- The [Cocoa test](../tests/test_corpus_window.c) dragged across columns, preserved the selection through width and zoom changes without reparsing, tabbed to both links, clicked through to the log and went Back using synthetic SDL events. Before and after window captures confirmed that the page color now covers the viewport below the guide. The original first page, reading controls and West Ridge window tests also passed on Cocoa.
+
+| Portable Release page | Mean reflow | Mean repaint | Peak view allocation |
+| --- | ---: | ---: | ---: |
+| The quiet hour | 51.3 µs | 1.37 ms | 218,056 bytes |
+| Observation key | 24.0 µs | 1.21 ms | 123,632 bytes |
+| Station guide | 57.7 µs | 1.04 ms | 145,816 bytes |
+| Framing the hills | 31.1 µs | 1.64 ms | 473,008 bytes |
+| West Ridge | 93.3 µs | 2.40 ms | 355,904 bytes |
+
+The guide now repeats the cascade at each change of width. Repaint times fell across the corpus after removing duplicate background fills, though this run does not isolate that change.
+
+### Grid layout
+
+Open [Evening directory](../examples/almanac/directory.html) through **All entries** in Station guide. Its four links follow source order across two columns at 560 CSS pixels and above. The narrower view stacks all four. The first row grows as the essay summary wraps. The row gap is 12px and the column gap is 16px.
+
+```sh
+./build/srvr-browser --site examples/almanac directory.html
+./build/test_directory_window examples/almanac build/review
+./build-core/test_corpus examples/almanac --sweep
+./build-core/test_framing examples/site --sweep
+```
+
+The [CSS Grid](https://www.w3.org/TR/css-grid-1/#track-sizing) subset places visible element children in successive cells across each row. Whitespace and hidden children take no cells. An incomplete row keeps the same column widths.
+
+- `grid-template-columns` accepts positive whole pixels or integer `fr` weights up to 32767. The default is one full-width column. Fixed tracks and gaps take precedence when space runs out.
+- `grid-template-rows` accepts positive whole pixels up to 32767. Additional rows take the height of their tallest item. Shorter static auto-height items stretch unless they have a height cap or positioned descendants.
+- Both templates accept `none` and [integer repeat groups](https://www.w3.org/TR/css-grid-1/#repeat-notation) mixed with individual tracks. Each axis has a limit of eight explicit tracks. Nested repeats and overlong lists invalidate the declaration. `gap` accepts one or two nonnegative whole pixel lengths, with `row-gap` and `column-gap` available separately.
+- List containers and grids with direct images, line breaks, absolutely positioned children or non-whitespace text use ordinary flow. The engine does not yet implement intrinsic minimum sizing, spans, explicit placement, automatic repeat counts or general alignment.
+
+The [grid tests](../tests/test_grid.c) cover track geometry, zoom, overflow, clipping, hit testing and fallback. A fixed-height row initially let Find reach a line hidden below the row. Computing the height before laying out the contents corrected the clip and the containing block for positioned descendants. Each new pinned grid comparison went from 10,000 different pixels before grid support to zero.
+
+### Inherited line height
+
+Open [The quiet hour](../examples/almanac/index.html) through site mode to load [reading.css](../examples/almanac/reading.css). The article uses `line-height: 1.625` and restores `normal` for headings. The quotation and log use `1.5em`, and the list uses `150%`. At 100% zoom, the article’s 16px text advances 26px between baselines. Drag across the link, narrow the window and use Find to check the new selection position.
+
+```sh
+./build/srvr-browser --site examples/almanac index.html
+ctest --test-dir build -R '^(css|line_height|line_height_paint|corpus|corpus_window|reading_window|zoom_window)$' --output-on-failure
+./build/test_corpus examples/almanac --sweep
+```
+
+The [line box calculation](architecture.md#from-bytes-to-pixels) accepts `normal`, `inherit`, unitless numbers and lengths in `px`, `em`, `rem` and percentages. Values must be nonnegative and have at most three fractional digits. The maximum is 100 for a factor or font-relative length, 16,384px or 10,000%. Unsupported declarations leave earlier valid values in effect. Zero and small values can overlap lines. Block clips still crop overhanging glyphs. Vertical alignment other than the shared baseline remains outside this subset.
+
+The [cascade tests](../tests/test_css.c) check inheritance, order, bounds, overrides and media changes. The [geometry tests](../tests/test_line_height.c) exercise mixed sizes, odd leading, wrapped lines, forced breaks, preformatted blank lines, list markers and failed zoom recovery. The [SrvrUI paint test](../tests/test_line_height_paint.c) checks the selection band, link hits and accessibility bounds at 100% and 150% zoom, with 1× and scrolled 2× backing.
+
+**Mac results for line spacing.** On the atlas, the article grew from 957 to 1,035 logical pixels at 320px wide and from 693 to 731 at 800px. The directory kept the same height at all three sample widths. The 25,012-layout sweep agreed across Release atlas, SDL-free and ASan/UBSan builds. Cocoa at 2× and the dummy driver at 1× exercised selection, Find, keyboard navigation and zoom. The four leak checks covered style, line geometry, selection paint and the reading corpus.
+
+The initial line-height change passed 1,340 tests in thirteen configurations with no failures. Three AppKit input checks skipped on the locked Mac. A follow-up reproducer then caught the missing contribution of an outer span when its child reset the spacing. The corrected version passed 69 focused tests in four configurations and all 85 tests in the XPC build. Regression cases include split words, retained and discarded spaces, consecutive breaks, preformatted spans and an inline checkbox. Fourteen window captures per driver were byte-identical before and after this correction. The child and XPC service each preserved all 52 reference frames and agreed on 40 line-height trials covering equivalent factors and lengths plus the natural spacing control.
+
+### Wrapping long words
+
+Open [The first frost](../examples/field-record.html) and narrow the window to 320px. The recording filename wraps into two lines at 100% zoom and three at 125%. Drag from the beginning to the end, resize and click the last line to reach the notes. The archive path farther down the page wraps too.
+
+```sh
+./build/srvr-browser examples/field-record.html
+ctest --test-dir build -R '^(css|overflow_wrap|wrap_unicode|wrap_paint|wrap_window|international)$' --output-on-failure
+./build/test_wrap_paint examples/field-record.html --sweep
+```
+
+[CSS Text §5.4](https://www.w3.org/TR/css-text-3/#overflow-wrap-property) defines the inherited `overflow-wrap` property. The [cascade](../src/css/css.c) treats `word-wrap` as the same property, including source order, importance, media queries and explicit `inherit`. The default `normal` preserves clipping. Both `break-word` and `anywhere` permit [emergency breaks](architecture.md#from-bytes-to-pixels) without inserting a hyphen. The engine has no min-content sizing distinction yet.
+
+All contributing runs must opt in. Preformatted lines keep their breaks. For non-ASCII words the [boundary provider](#portable-grapheme-boundaries) keeps each grapheme together across style changes. The [atlas test](../tests/test_wrap_unicode.c) compares pixels, selection and accessibility at 1× and 2×. The [Core Text test](../tests/test_international.c) checks a joined astronaut emoji. Full contextual shaping across fragments and lines remains open. The [core tests](../tests/test_overflow_wrap.c) cover words split across styles, denied breaks, sub-glyph widths, a 4,000-character measurement bound and recovery from failed reflow. The [paint test](../tests/test_wrap_paint.c) compares a wrapped link against explicit breaks at three zoom levels, including a scrolled 2× selection. The [window test](../tests/test_wrap_window.c) follows the last line of a link after selection, Find, resize and zoom. It checks the same accessibility handle, name and updated bounds throughout.
+
+**Initial ASCII results.** The filename and path page passed 6,253 layouts in each of three configurations, including ASan/UBSan. The earlier 25,012-layout corpus retained its heights and selections. The article measured 747px tall at 800px and 929px at 320px. Six captures from the Cocoa window at 2× and the dummy driver at 1× showed the same logical heights and scroll offsets. The narrower view followed the last line to offset 449.
+
+The full matrix including the nested line-height correction had **1,375 passes, 0 failures and 3 skips** across thirteen configurations. The locked Mac skipped only AppKit input. Twelve tests passed three consecutive sanitizer runs. Four leak checks found zero leaked bytes. The child and XPC service preserved 52 earlier frames and matched on 24 additional frames. Both rendered a 200,000-character word at 1,024px, rejected an 80,000-character word at 1px and rendered a smaller page afterward. In 256 seeded comparisons, emergency wrapping matched explicit breaks computed from isolated glyph advances in the earlier renderer.
+
+### Portable grapheme boundaries
+
+The portable engine now treats a base with a combining accent, a flag pair or a joined family emoji as one unit for selection and deletion. A text run can end inside a cluster. The [page tests](../tests/test_grapheme_view.c) check caret placement and Find across style boundaries, selection after reflow, field editing, composition and CRLF restored by character references. The original Core Text binding keeps its system boundary provider. Font coverage, shaping and the SrvrUI Find editor are separate concerns.
+
+The [segmenter](../src/core/grapheme.c) implements [Unicode 16 extended grapheme clusters](https://www.unicode.org/reports/tr29/tr29-45.html#Grapheme_Cluster_Boundary_Rules). The [offline test](../tests/test_grapheme.c) checks every expected byte boundary from the [official fixture](../third_party/unicode/GraphemeBreakTest.txt) and exercises invalid UTF-8, long combining sequences and regional indicators. The [generator](../third_party/unicode/generate_grapheme.py) verifies the source hashes. Normal builds use the [checked-in table](../src/core/grapheme.inc) and need no generator or downloads. See the [Unicode license](../third_party/UNICODE-LICENSE.txt).
+
+```sh
+ctest --test-dir build -R '^(grapheme|grapheme_view|selection|field|field_window)$' --output-on-failure
+mkdir -p build/unicode
+base=https://www.unicode.org/Public/16.0.0/ucd
+for path in auxiliary/GraphemeBreakProperty.txt DerivedCoreProperties.txt emoji/emoji-data.txt
+do
+  curl -fsSL "$base/$path" -o "build/unicode/${path##*/}"
+done
+python3 third_party/unicode/generate_grapheme.py build/unicode | cmp - src/core/grapheme.inc
+```
+
+The 1,093 Unicode 16 conformance cases passed in optimized and sanitized builds. After integration, all 49 focused checks passed across four Mac configurations. Both atlas and Core Text viewers passed the Cocoa field and choice checks with synthetic events. Five focused checks passed three sanitizer runs each. The segmenter and view clients each reported zero leaked bytes.
+
+**Unicode wrapping results.** At 320px the archive folder in [The first frost](../examples/field-record.html) used to clip after `/En`. It now wraps onto a second line. Find `Novembre/EntréeDuVerger` and widen the window to 800px. The match survives the change back to one line. The dummy and Cocoa drivers agreed on logical geometry with both font backends. Both the filename and folder matches survived 6,253 layouts each in three configurations. The four-page corpus also passed all 25,012 layouts in each configuration.
+
+Across thirteen Mac configurations, **1,414 tests passed, 0 failed and 3 skipped**. Only the AppKit input test skipped on the locked desktop. Sixteen tests passed three consecutive sanitizer runs and five leak checks reported zero bytes leaked. The child and XPC hosts preserved 58 earlier frames and matched on 24 further frames across the wrapping modes. All 256 seeded Unicode comparisons matched explicit breaks computed from cluster widths, including words split into one element per code point.
+
+### Ordered list numbering
+
+[The dawn count](../examples/countdown.html) uses a descending list with an explicit start and an ascending list with two resets. The first ends at zero. The second displays 1, 10, 11 and 15. The [numbering rules](https://html.spec.whatwg.org/multipage/grouping-content.html#the-ol-element) use the presence of `reversed` for direction. A [list item value](https://html.spec.whatwg.org/multipage/grouping-content.html#the-li-element) sets the current marker and determines where the next one continues.
+
+```sh
+./build/srvr-browser examples/countdown.html
+ctest --test-dir build -R '^list_' --output-on-failure
+./build/test_list_paint examples/countdown.html --sweep
+```
+
+- [Parser tests](../tests/test_list_html.c) cover decoded references, duplicate attributes, signs, zero, malformed numbers and overflow. We accept the [HTML integer prefix](https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers) within signed 32-bit range. Out-of-range attributes are ignored. Automatic continuation uses signed 64-bit arithmetic.
+- [Layout tests](../tests/test_list_numbers.c) check negative and multi-digit labels, aligned text, nested lists, omitted end tags and renumbering after a media query hides an item. This subset numbers direct block items in ordinary flow. Unordered lists keep their dash. CSS counters, custom marker styles and full list ownership rules remain open.
+- [Paint tests](../tests/test_list_paint.c) check all ten labels, marker ink at 1× and 2×, link hits, selection and focus. The selected phrase and link survived 6,253 layouts in each of four builds. [Window tests](../tests/test_list_window.c) reached the final item at 125% zoom and followed the link back to the header without a second parse. Cocoa and dummy captures agreed on page height and scroll position with both font configurations.
+- Thirteen Mac configurations recorded **1,532 passed, 0 failed and 3 skipped** after rerunning the AppKit build following a [reload timeout](#request-completion). Only `appkit_input` skipped while locked. All 187 renderer and thirteen installed consumer checks passed. Thirty-seven tests passed three sanitizer runs each. Ten leak checks reported zero leaked bytes. Both transports matched the 70 stored frames and produced identical pixels on seven countdown views.
+
+### Alignment and named references
+
+[Evening crossings](../examples/ferry.html) pairs a centered route heading with a two-column grid. The stop names start at the left and times finish at the right. A centered link leads to a checkbox. The return link sits at the right edge of the footer.
+
+```sh
+./build/srvr-browser examples/ferry.html
+ctest --test-dir build -R '^(text_align|align_paint|align_window|entities)$' --output-on-failure
+./build/test_align_paint examples/ferry.html --sweep
+```
+
+- [Alignment tests](../tests/test_text_align.c) cover automatic and forced breaks, preformatted lines, overflow, inheritance and width-dependent realignment without reparsing. This [CSS Text subset](https://www.w3.org/TR/css-text-3/#text-align-property) implements `left`, `center`, `right` and explicit `inherit`. In horizontal left-to-right flow `start` maps to left and `end` maps to right. Justification, bidirectional layout and `text-align-last` remain open.
+- The [SrvrUI test](../tests/test_align_paint.c) compares a centered link and right-aligned checkbox against explicit margins, including the background and a partial selection. It checks every canvas byte at 1× and at scrolled 2×, hit edges and accessibility geometry. The [viewer test](../tests/test_align_window.c) checks grid padding, clicks the link and checkbox, zooms to 125%, resizes and follows the return link.
+- The [reference tests](../tests/test_entities.c) exercise 2,125 named references and the 106 legacy spellings that can omit their semicolon. They cover [attribute ambiguity and longest match](https://html.spec.whatwg.org/multipage/parsing.html#named-character-reference-state), two-scalar expansions, nonbreaking space, preformatted newlines, selection and Find. Glyph coverage depends on the font backend.
+- The [numeric decoder](../src/html/html.c) consumes consecutive decimal or hexadecimal digits with an optional semicolon. It leaves a reference without digits literal, substitutes U+FFFD for zero, surrogates and values beyond U+10FFFF, and handles the [HTML C1 replacements](https://html.spec.whatwg.org/multipage/parsing.html#numeric-character-reference-end-state). The test covers all 32 C1 positions, long digit runs, attributes, raw style text and leading line feeds in `pre`. The parser does not report individual recoverable reference errors.
+- The [generator](../third_party/whatwg/generate_entities.py) reads the [WHATWG JSON data](https://html.spec.whatwg.org/entities.json) and checks its SHA-256 digest. Run `python3 third_party/whatwg/generate_entities.py entities.json` to regenerate the [table](../src/html/entities.h) on standard output. The names and sequences also matched the local Python HTML5 table. The development package includes the [upstream notice](../third_party/whatwg/LICENSE).
+
+An independent comparison using Python’s HTML5 names matched all 106 pairs of rendered pages, including four suffix cases for legacy names in attributes. The [deferred script tests](../tests/test_deferred.c) resolve both `tag&period;js` and `tag&#46js` to `tag.js` and reject a newline introduced by a reference. Each spelling produced the same four script preview frames as the literal filename.
+
+The ferry page retained the selected phrase, focus and checked ticket across 6,253 layouts per build, covering every width from 320 to 800 and all thirteen zoom settings in four builds. For each of Cocoa and the dummy video driver, all five viewer captures matched byte for byte between the Core Text and atlas-only configurations. See the [combined results](#mac-verification-on-december-23-2026).
+
+### M4 verification
+
+The [reading corpus](#reading-corpus) now includes four almanac pages. The Mac viewer supports [selection and Find](#selection-and-find), [zoom](#zoom-and-type-sizes), [font fallback](#multilingual-text), [responsive images](#responsive-images-and-clipping), [positioning](#positioning-and-stacking), [width queries](#width-media-queries), [flex rows](#flex-rows) and [grid layout](#grid-layout) within the limits recorded above. The [pinned subset](#pinned-reftest-baseline) has five passes, zero failures and one skip.
+
+- The [corpus sweep](../tests/test_corpus.c) checked all widths from 320 to 800 inclusive at each of 13 zoom settings from 50% to 300%. All 25,012 layouts preserved the text and selected passage with one parse per page, no fully clipped text runs and no horizontal clipping. Portable Release and ASan/UBSan agreed. Earlier narrow, high-zoom runs exposed clipped words including “Observation”. The [shared stylesheet](../examples/almanac/reading.css) now reduces spacing and type at the smallest CSS widths. West Ridge retained a minimum 32px gap over 6,253 layouts.
+- The [Cocoa test](../tests/test_directory_window.c) used synthetic SDL events to open the directory, drag a selection across rows, resize through 559 and 560px, zoom, visit four links by keyboard, open Sketch at dusk and go Back. The window returned to scroll offset 403 at 320px. The page measured 759px tall at 320px wide and 467px tall at 800px. Captures also showed the focused Observation key at 300%. The corpus, reading, zoom and ridge window checks passed again.
+- On macOS arm64 the Debug and ASan/UBSan viewers each passed 39/39 tests. SDL-free Release passed 25/25 with the atlas and 27/27 with Mac font fallback. The atlas-only Release viewer passed 36/36. Physical input, system clipboard integration outside the test driver and other operating systems remain unverified.
+
+| Portable Release page | Mean reflow | Mean repaint | Peak view allocation |
+| --- | ---: | ---: | ---: |
+| The quiet hour | 88.6 µs | 1.36 ms | 240,272 bytes |
+| Observation key | 61.9 µs | 1.20 ms | 147,104 bytes |
+| Station guide | 68.1 µs | 1.05 ms | 156,824 bytes |
+| Evening directory | 76.8 µs | 1.70 ms | 220,664 bytes |
+| Framing the hills | 31.5 µs | 1.63 ms | 481,968 bytes |
+| West Ridge | 95.3 µs | 2.40 ms | 368,104 bytes |
+
+Compared with the [flex measurements](#flex-and-background-verification), the first two almanac pages now repeat the cascade on width changes because their shared stylesheet contains media queries. Computed styles also reserve space for explicit tracks. The measurements include both changes. Peak view allocation excludes the host window and backing surface.
+
+M4 meets the declared local corpus exit criteria.
+
+### M5 transport investigation
+
+The [optional adapter](../src/host/curl.c) uses [libcurl multi](https://curl.se/libcurl/c/libcurl-multi.html) with a single active transfer. Its [nonblocking progress call](https://curl.se/libcurl/c/curl_multi_perform.html) fits the existing owner-thread event loop and the C11 offscreen consumer. The Mac build uses the system library and includes no vendored TLS implementation. Preserve the [curl license](https://curl.se/docs/copyright.html) if distributing a copy.
+
+| Host | Transport and trust decision |
+| --- | --- |
+| macOS | The SDK supplied libcurl 8.7.1. The linked library reported SecureTransport and LibreSSL 3.3.6. Use a temporary [CA file](https://curl.se/libcurl/c/CURLOPT_CAINFO.html) with both [peer verification](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html) and [host verification](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYHOST.html) enabled. The IP certificate uses a subject alternative name for 127.0.0.1. No keychain edits. |
+| Windows | Evaluate the same adapter against [Schannel and the Windows root store](https://curl.se/docs/sslcerts.html) or a native [asynchronous WinHTTP session](https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpopen). Repeat explicit CA and wrong-name tests before enabling either. |
+| Linux | Evaluate the installed libcurl TLS backend and its [CA bundle configuration](https://curl.se/docs/sslcerts.html). Verify explicit trust and cancellation on the target distribution. |
+| SrvrOS | Defer transport selection and certificate integration to the current platform review. No OS changes are needed for this test profile. |
+
+### Controlled HTTPS behavior
+
+The [engine](../src/core/site.c) accepts a single port for the lifetime of a site. The [resolver](../src/core/https_url.c) enforces a narrow [origin](https://url.spec.whatwg.org/#concept-url-origin) and URL subset. Supported references include file-like relative paths, root-relative paths, fragments and exact absolute `https://127.0.0.1:PORT/path` URLs with a canonical decimal port. The engine percent-encodes decoded UTF-8 paths before transport. Other hosts, ports, schemes, user information, scheme-relative references, queries, directory targets, malformed escapes, encoded separators and traversal above the root are rejected. References are limited to 4,096 bytes. The decoded path and fragment fields each hold up to 1,023 bytes.
+
+- The adapter allows [HTTPS only](https://curl.se/libcurl/c/CURLOPT_PROTOCOLS_STR.html) with [proxies disabled](https://curl.se/libcurl/c/CURLOPT_PROXY.html). Page and asset requests use GET. Only [controlled form submission](#controlled-form-submission) uses POST. Neither mode enables credentials, persistent state, cookies or downloads. It does not [follow redirects automatically](https://curl.se/libcurl/c/CURLOPT_FOLLOWLOCATION.html).
+- The controller accepts up to five [redirects](https://fetch.spec.whatwg.org/#redirect-status) per resource, covering 301, 302, 303, 307 and 308. The final document path determines the base for relative resources and the committed history entry. Fragments stay out of requests.
+- A successful GET response must be 200 with the expected [media type](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3.1) of `text/html`, `text/css` or `image/bmp`. Text can specify UTF-8. Other parameters and encodings are outside this profile. A failed document preserves the previous page. A missing stylesheet or image produces a warning and fallback. A byte limit violation aborts the whole navigation.
+- The viewer uses a five-second [timeout per hop](https://curl.se/libcurl/c/CURLOPT_TIMEOUT_MS.html). The adapter bounds [response headers](https://curl.se/libcurl/c/CURLOPT_HEADERFUNCTION.html) at 32 KiB and checks [each body chunk](https://curl.se/libcurl/c/CURLOPT_WRITEFUNCTION.html) against the request's remaining allowance. The default limits are 1 MiB per text resource, 4 MiB per bitmap and 8 MiB of submitted response data per navigation. Each resource is parsed after its body arrives. The new page appears once its dependencies settle. There is no parallel fetching, progressive rendering or general web access.
+
+### M5 verification
+
+Follow the [loopback walkthrough](../README.md#try-the-loopback-https-site) to build and use the fixture. The server generates a fresh CA and leaf certificate for each invocation, listens only on loopback and serves scripted responses. The following commands run the targeted checks and save Cocoa window captures.
+
+```sh
+ctest --test-dir build-https -R https -V
+mkdir -p build/review
+python3 tests/https_server.py ./build-https/test_https_window build/review
+```
+
+- The [URL tests](../tests/test_https_url.c) and [scripted provider](../tests/test_https_site.c) cover normalization, rejected origins, reordering, stale redirect hops, cancellation after HTML parsing, rejected file and cross-port subresources, MIME errors, history and inherited fragments.
+- The [offscreen transport test](../tests/test_https_transport.c) verified the linked stylesheet background and all four corners of the scaled bitmap. It rejected an unknown issuer and a trusted certificate for the wrong name, a redirect loop, redirects to a file and a different port, duplicate metadata, an attachment, compressed content, a wrong media type and an oversized stream without Content-Length. It also exercised a 200 ms timeout, cancellation, replacement, shutdown, cookie omission and 503 recovery. Tests ran with an unreachable HTTPS proxy configured in the environment.
+- The [window test](../tests/test_https_window.c) ran with synthetic SDL events on Cocoa. It followed the redirect, started a delayed request by keyboard, resized and zoomed while pending, cancelled with Escape and repeated with the pointer and Stop. A 503 preserved the old document. Retry opened the failed destination and Back restored the index. Reviewed captures show the 40 × 40 tile, loading state, error and recovered page. A separate dummy-driver check of the real executable observed exactly `/start`, `/book/index.html`, `/book/theme.css` and `/book/tile.bmp`. Invalid CLI ports and off-origin paths failed before dispatch.
+
+| macOS arm64 configuration | Loopback enabled | Default offline |
+| --- | ---: | ---: |
+| Debug viewer | 44/44 | 41/41 |
+| ASan/UBSan viewer | 44/44 | 41/41 |
+| SDL-free Release with atlas | 29/29 | 27/27 |
+| Release viewer with atlas only | Unchecked | 38/38 |
+| SDL-free Release with Mac fonts | Unchecked | 29/29 |
+
+The extended subresource checks also passed separately in all eight builds. `otool -L` showed a direct libcurl dependency only in the enabled viewer. M5 meets its controlled-site exit criteria on this Mac. Other platforms, physical input and untrusted sites remain unqualified. Keep local file and directory modes offline.
+
+### Checkboxes and activation
+
+The [field checklist](../examples/checklist.html) exercises a form with two enabled checkboxes, a disabled item and links on either side. Open it as a single file. The initial state comes from the markup each time the document is loaded.
+
+```sh
+./build/srvr-browser examples/checklist.html
+ctest --test-dir build --output-on-failure -R 'html|events|checkbox|interaction|links'
+mkdir -p build/review
+./build/test_checkbox_window examples/checklist.html build/review
+./build-core/test_checkbox examples/checklist.html --sweep
+```
+
+- An [explicit label](https://html.spec.whatwg.org/multipage/forms.html#the-label-element) uses the first matching ID in tree order. A wrapping label uses its first labelable descendant. A nested link handles its own click. Disabled controls and controls without visible geometry are excluded from activation and Tab order. The [parser tests](../tests/test_html.c) include 2,000 forward references, duplicate IDs, character references and boolean attributes.
+- [Space](https://www.w3.org/WAI/ARIA/apg/patterns/checkbox/) toggles the focused checkbox on key release. Auto-repeat leaves it unchanged. Changing focus or losing the window cancels the pending activation. Pressing and releasing on the same indicator or label also toggles it. Dragging away cancels the click. The checked state survives layout, media changes and zoom.
+- The [view API](../include/srvr_browser/view.h) exposes a synchronous subset of [DOM dispatch](https://dom.spec.whatwg.org/#concept-event-dispatch). A host callback sees capture from the HTML root, one target visit, then bubbling to the root. It can cancel a click or stop propagation independently. A label click can be cancelled before focus and activation transfer to the checkbox. A link click can be cancelled before the host navigates.
+- For a [checkbox](https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox)), the control click exposes the proposed checked state. Cancellation restores the old value. An accepted click emits input and then change. Both events bubble and ignore cancellation. The [event tests](../tests/test_events.c) assert the path, event flags, rollback, nested link behavior, reentry rejection and state after a responsive rule hides the control.
+
+### Checkbox verification
+
+The [offscreen test](../tests/test_checkbox.c) checks 13 zoom settings at both densities with a scrolled, inset frame and padded stride. It compares hit regions and painted pixels for four focus and checked combinations and checks for a continuous checkmark. At 300% a 54px control inside a 48px content area initially exposed an incorrect full-width expectation in the test. Separate full-size and clipped cases now verify that the last six columns disappear from both paint and hit testing. Positioned overlays, disabled controls and fully clipped controls have separate checks.
+
+The [Cocoa window test](../tests/test_checkbox_window.c) used synthetic SDL events. It exercised forward and reverse Tab traversal, key repeat, focus loss, pointer cancellation, explicit labels and wrapping labels. At 800 × 600 the page was 460px tall. At 320 × 260 and 110% zoom it was 614px tall. Tab scrolled to offset 259, revealing the control and its wrapped caption. Clicking “notebook” on the second line toggled the correct box. Window captures confirmed the checked state and the dark and gold focus ring.
+
+The first width sweep found 76 clipped runs at 250% and 263 at 300%. The checklist now reduces padding and font sizes at 154 CSS pixels and below. The [shared sweep](../tests/reading_sweep.h) passed for all 6,253 width and zoom combinations with one parse, stable selection, focus and checked state, and no horizontal clipping. The earlier four-page corpus also passed all 25,012 combinations. Both runs used portable Release and ASan/UBSan.
+
+| macOS arm64 configuration | Loopback enabled | Default offline |
+| --- | ---: | ---: |
+| Debug viewer | 47/47 | 44/44 |
+| ASan/UBSan viewer | 47/47 | 44/44 |
+| SDL-free Release with atlas | 31/31 | 29/29 |
+| Release viewer with atlas only | Unchecked | 41/41 |
+| SDL-free Release with Mac fonts | Unchecked | 31/31 |
+
+The targeted parser, event, checkbox, corpus and applicable window tests passed again after the fixture and sweep updates. Physical input and other platforms remain unverified.
+
+M6 remains open. The control is a two-state, zoomed 18px square. Custom indicator sizing, indeterminate state, form reset, selectors such as `:checked`, general pointer capture, browser-wide DOM listeners and script handlers remain outside this increment. The viewer supports one host event observer per view. Submission is covered in the later form checks.
+
+### Single-line text fields
+
+Try the [observation log](../examples/logbook.html) in a standalone window. Both enabled fields accept keyboard input. The third field is disabled. The longer field fills its containing block.
+
+```sh
+./build/srvr-browser examples/logbook.html
+ctest --test-dir build --output-on-failure -R 'html|events|field|checkbox'
+mkdir -p build/review
+./build/test_field_window examples/logbook.html build/review
+./build-core/test_field_paint examples/logbook.html --sweep
+```
+
+- The [HTML text state](https://html.spec.whatwg.org/multipage/input.html#text-(type=text)-state-and-search-state-(type=search)) subset covers missing, empty and case-insensitive `type=text`. Unsupported input types, including password, stay hidden. The parser and editor remove CR and LF. A field holds up to 1,024 UTF-8 bytes. Longer initial values reject the candidate document. An invalid or oversized edit leaves the committed value and selection intact.
+- The [editing API](../include/srvr_browser/view.h) uses UTF-8 byte offsets for the field's own selection. It checks [extended grapheme boundaries](#portable-grapheme-boundaries) by default and composed character boundaries with the Mac provider. The [core tests](../tests/test_field.c) cover malformed input, grapheme joins, event order, atomic failure, reentry, replacement and responsive rules that hide a field. Actual value changes fire `input`. Moving focus away from a dirty field fires one `change`. Uncommitted previews emit neither event.
+- The [viewer](../apps/viewer/field.c) maps pointer placement, drag selection, Shift+arrows, Home, End, Backspace, Delete and clipboard shortcuts. It uses [SDL text input](https://wiki.libsdl.org/SDL3/SDL_StartTextInput), positions the [input area](https://wiki.libsdl.org/SDL3/SDL_SetTextInputArea) at the caret and [dismisses pending composition](https://wiki.libsdl.org/SDL3/SDL_ClearComposition) on Escape, a pointer press, focus loss, resize or transfer to Find. Space inside the field is entered through committed text. The offscreen engine has no SDL dependency.
+- The [paint tests](../tests/test_field_paint.c) inspect selection, caret, disabled controls, clipped long values, focus and hit testing at 1× and 2×. They cover clicking the visible start of a long value after blur. The [architecture notes](architecture.md#text-entry) explain why fields use the page text provider and how they share the window with Find.
+
+The [window test](../tests/test_field_window.c) ran with synthetic SDL events on Cocoa. At 800 × 600 it replaced a location by dragging, edited the second field and previewed then committed Japanese text. The test also checked combining-mark deletion with the Mac text provider. At 320 × 380 and 110% zoom, the field scrolled horizontally to keep the caret visible. At 320 × 160 the page scrolled to offset 218 to reveal the caret again after Page Up and typing. Captures showed the focus border, composition underline, selected text and narrow fields. Clipboard round trips ran only with SDL's dummy driver to preserve the desktop clipboard.
+
+The window checks also verify SDL's reported input rectangle against the engine caret before and during composition and after scrolling. An event for a different window leaves the value unchanged. The preview underline is checked in the rendered canvas.
+
+The logbook sweep passed at all 6,253 combinations of 320–800 logical pixels and 13 zoom settings from 50% through 300% with both the SDL-free Release atlas and ASan/UBSan builds. The tests checked the three field rectangles against ancestor clips, selection and focus retention, unchanged document text and a single parse. The checklist and four reading pages passed their Release sweeps again.
+
+| macOS arm64 configuration | Loopback HTTPS enabled | Offline |
+| --- | ---: | ---: |
+| Debug viewer | 50/50 | 47/47 |
+| ASan/UBSan viewer | 50/50 | 47/47 |
+| SDL-free Release with atlas | 33/33 | 31/31 |
+| Release viewer with atlas only | Unchecked | 44/44 |
+| SDL-free Release with Mac fonts | Unchecked | 33/33 |
+
+Targeted field, interaction and applicable window checks passed again across all eight configurations after extending the input-area assertions. Physical input methods, the system clipboard and other operating systems remain unverified. The preview underlines the entire pending replacement. IME subrange selection, visual bidirectional movement, undo, validation, password entry and multiline editing are outside this increment. Field width and maximum width are supported. The default width is 240 CSS pixels capped to available space. Direct field children of flex and grid containers use the ordinary flow fallback.
+
+### Read-only text fields
+
+The [station report](../examples/readonly.html) pairs a fixed station ID with a required observer name. The parser follows the [HTML readonly rule](https://html.spec.whatwg.org/multipage/input.html#the-readonly-attribute). A read-only text field remains focusable and contributes to the encoded body. The attribute excludes an input from constraint validation even on checkboxes, which still toggle. It has no effect on a select.
+
+```sh
+./build/srvr-browser examples/readonly.html
+ctest --test-dir build -R '^(readonly|readonly_window|script_controls|installed_consumer)$' --output-on-failure
+./build/test_button_paint examples/readonly.html --sweep
+```
+
+- [Core checks](../tests/test_readonly.c) verify that insertion, deletion, composition and accessibility writes preserve the value and selection. The field exposes `SB_AX_FOCUS` without `SB_AX_EDIT`. Embedders can query `sb_view_field_readonly`. The script preview reads `.readOnly`.
+- The [viewer check](../tests/test_readonly_window.c) drags across the ID, resizes the window, opens Find and returns to the form. It checks that only Find and the editable observer field own SDL text input. Enter from the station field reveals the missing name. Entering Sam produces `station=Ridge-07&observer=Sam`. The test exercises blocked Cut and Paste without changing the system clipboard.
+- The [AppKit check](../tests/test_appkit.m) selects a range and reads it back, then attempts both a replacement and an edit to the selection. The [installed consumer](../tests/package/smoke.cpp) exercises both field types using only the published API.
+
+Thirty-four focused checks passed across three Mac builds, along with the installed consumer. Six checks passed three runs each under ASan/UBSan with loopback HTTPS. The station report passed 6,253 layouts in each of four builds. Cocoa and dummy captures agreed on logical geometry. Five clients reported zero bytes leaked. The [full rerun](#paint-work) included read-only fields.
+
+### Text field lengths
+
+[Tag a sighting](../examples/tag.html) pairs a required three-to-six-unit tag with an optional place. The [HTML length rules](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#attr-fe-maxlength) permit checking committed edits at submission. The viewer retains the whole edit within the existing 1,024-byte field capacity. A supplementary character counts as two [UTF-16 code units](https://infra.spec.whatwg.org/#string-length). The [optional script](../examples/tag.js) compares `value.length` with the same limits.
+
+```sh
+./build/srvr-browser examples/tag.html
+./build/srvr-script-preview examples tag.html
+ctest --test-dir build -R '^(length.*|script_length_window|script_controls|post|installed_consumer)$' --output-on-failure
+./build/test_button_paint examples/tag.html --sweep
+```
+
+- [Parsing](../tests/test_length_html.c) accepts an HTML nonnegative integer prefix, keeps the first attribute and saturates very large positive bounds at `INT_MAX`. An absent or invalid bound reports −1.
+- [Validation](../tests/test_length.c) distinguishes author defaults, edits, blur, composition and accessibility replacement. It checks canceled invalid events, bypass flags and encoded bytes. The [provider test](../tests/test_post.c) blocks both length errors before direct POST and accepts the corrected value.
+- The [viewer test](../tests/test_length_window.c) corrects two fields after resizing and verifies `tag=OWL&place=East`. The [script preview](../tests/test_script_length_window.c) counts committed input, keeps the count steady during composition and accepts the corrected tag with an empty place.
+
+Eighteen focused checks passed in the Debug viewer build, including the installed consumer and the renderer protocol regression. The tag report passed 6,253 layouts in each of four builds. Cocoa and dummy window checks passed in both viewers. The Core Text build drew the emoji in the scripted length test. The atlas-only build used its replacement glyph and still counted the original value correctly.
+
+Thirteen Mac configurations recorded **1,576 passed, 0 failed and 3 skipped**, including 187 renderer and thirteen installed consumer checks. Only `appkit_input` skipped because the test window could not gain foreground focus. Forty-two ASan/UBSan checks each passed three consecutive runs. Thirteen clients reported zero leaked bytes. Both transports matched the 77 archived frames and agreed on seven tag views.
+
+### Single-choice menus
+
+The [sky conditions page](../examples/conditions.html) puts a labelled select between a text field and a checkbox. It includes one disabled option and a separate disabled select.
+
+```sh
+./build/srvr-browser examples/conditions.html
+ctest --test-dir build --output-on-failure -R 'html|choice|events|field|checkbox'
+mkdir -p build/review
+./build/test_choice_window examples/conditions.html build/review
+./build-core/test_choice_paint examples/conditions.html --sweep
+```
+
+- The parser accepts up to 32 direct [option elements](https://html.spec.whatwg.org/multipage/form-elements.html#the-option-element) per select. A new option can close the previous one. A missing or empty label falls back to the text with ASCII whitespace collapsed. Missing values use the same text. An explicit empty value stays empty. For a single [select](https://html.spec.whatwg.org/multipage/form-elements.html#the-select-element), the last marked option wins, even when disabled. Otherwise the first enabled option wins. With no match there is no selection. The [parser tests](../tests/test_html.c) include malformed labels, duplicate attributes, disabled options and the 32/33 boundary.
+- The [control tests](../tests/test_choice.c) cover label and select click cancellation, event propagation, hidden and disabled controls, reentry rejection, keyboard order and selection after a responsive style change. Only committing a different enabled index emits `input` then `change`. Opening the menu, moving the highlight or cancelling it leaves the current value alone. The engine keeps the complete strings and returns the selected index to the embedder.
+- The collapsed control uses the same sizing and focus border as a text field. The [offscreen checks](../tests/test_choice_paint.c) compare selected pixels, the chevron area, clipping at two densities and hit testing. Options stay out of page text and search.
+- The [SrvrUI popup](https://github.com/PaulMDemers/SrvrUI/blob/7ddcbd3/src/popup.c) uses a 32-row snapshot with [39 bytes per label](https://github.com/PaulMDemers/SrvrUI/blob/7ddcbd3/include/srvros/desktop_menu.h) before the terminator. The viewer shortens that display copy on a UTF-8 boundary. Row IDs preserve the original index even for duplicate labels. The popup initially highlights the current enabled choice, or the first enabled option if necessary. The toolkit's `commands` and `command_ui` tests also passed.
+
+The [window test](../tests/test_choice_window.c) used synthetic events on Cocoa. At 800 × 600 it opened the menu by keyboard and label, skipped a disabled row, cancelled and confirmed choices, then dismissed the popup without activating the field underneath. Tab transferred focus to the checkbox. Window focus loss, zoom and resize cancelled the popup. At 320 × 160 and 110% zoom, the menu scrolled independently of the 622px page at offset 279. Clicking its final row changed the selection. A separate case compared Japanese row pixels and selected Tokyo. Captures confirmed the checkmark stays on the old choice until confirmation.
+
+The first review showed a clipped final glyph in the collapsed select and a faint arrow at intermediate zoom. The [label fitter](../src/core/ellipsis.c) now measures the prefix and ellipsis together, using composed character boundaries where the provider supplies them. The viewer reserves a separate area for the arrow. Both atlas sizes include the ellipsis glyph. The Mac popup uses Core Text for visible rows outside atlas coverage, preserving the toolkit's row clipping, disabled color and checkmark. The closed control and native fallback row each use a bounded 516-byte display buffer. These display limits leave option values intact.
+
+The select sweep retained a changed choice, focus, selection and page text through 6,253 layouts at 320–800 logical pixels and all 13 zoom levels on both SDL-free Release and ASan/UBSan. The logbook, checklist and four reading pages passed their Release sweeps again.
+
+| macOS arm64 configuration | Loopback HTTPS enabled | Offline |
+| --- | ---: | ---: |
+| Debug viewer | 53/53 | 50/50 |
+| ASan/UBSan viewer | 53/53 | 50/50 |
+| SDL-free Release with atlas | 35/35 | 33/33 |
+| Release viewer with atlas only | Unchecked | 47/47 |
+| SDL-free Release with Mac fonts | Unchecked | 35/35 |
+
+Targeted tests passed again in all eight builds, including a final paint rerun after handling small ellipsis buffers. The 10,000-byte label case matched the expected shortened pixels at both backing densities.
+
+M6 remains open. Multiple selects and list boxes with size greater than one are hidden. Option groups, native accessibility, physical input and other platforms remain unverified or unsupported. The popup uses the host font size while the collapsed control zooms with the page.
+
+### Submit buttons and form encoding
+
+The [field report](../examples/report.html) combines a location, a single-choice cloud cover menu, a checkbox and a submit button. The local viewer shows the method and encoded byte count in its own strip below the viewport. Escape restores the full page height. Only the in-memory test observer reads the encoded values in the window check.
+
+```sh
+./build/srvr-browser examples/report.html
+ctest --test-dir build --output-on-failure -R 'html|form|button_paint|submit'
+mkdir -p build/review
+./build/test_submit_window examples/report.html build/review
+./build-core/test_button_paint examples/report.html --sweep
+```
+
+- The [parser](../src/html/html.c) supports `button` with absent, empty or submit type, and `input type=submit`. Button text collapses whitespace. The input uses its value or the default caption “Submit”. Disabled controls are drawn and skipped during Tab traversal.
+- The [event tests](../tests/test_submit.c) cover label forwarding, click cancellation, a separate cancellable [submit event](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm), and reentry guards. For [implicit submission](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#implicit-submission) this subset requires a visible enabled first submitter. A disabled or hidden first button prevents Enter from choosing another.
+- The [encoder tests](../tests/test_form.c) check the [form entry list](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-entry-list) with repeated names, CSS-hidden fields, checked boxes, enabled selected options and only the activated submitter. Unnamed or disabled controls are skipped. [URL encoding](https://url.spec.whatwg.org/#application/x-www-form-urlencoded-serializing) uses UTF-8, CRLF normalization, plus signs for spaces and uppercase percent escapes. Both GET and POST can be previewed. Unsupported methods, encodings, targets and overrides on associated controls fail the size query.
+- The [paint tests](../tests/test_button_paint.c) cover focus, press feedback, disabled colors, zoom, clipping, CSS width caps and a 10,000-byte caption at both backing densities. The caption stays out of page selection and Find.
+
+The [window check](../tests/test_submit_window.c) used synthetic SDL events on Cocoa at 2× density. It entered “Lake 東京”, cancelled a composition, used Enter in the field, changed the select to Overcast and ticked Moon visible. The preview showed a 67-byte POST body. The test checked the full encoding at the submit event. Key repeat, focus loss during a press, dragging off the button, event cancellation and an unsupported encoding were also exercised.
+
+The first capture showed a top-aligned status. Centering the label and tightening spacing kept the method, byte count and Escape hint readable at 320 × 260 and 110% zoom. Dismissing on pointer release keeps the viewport stable during a click at the bottom of a long page. The button remained in view when the strip appeared.
+
+The report passed all 6,253 width and zoom combinations with the SDL-free Release atlas and with ASan/UBSan. The conditions, logbook, checklist and four reading pages also passed their Release sweeps.
+
+| macOS arm64 configuration | Loopback HTTPS enabled | Offline |
+| --- | ---: | ---: |
+| Debug viewer | 57/57 | 54/54 |
+| ASan/UBSan viewer | 57/57 | 54/54 |
+| SDL-free Release with atlas | 38/38 | 36/36 |
+| Release viewer with atlas only | Unchecked | 51/51 |
+| SDL-free Release with Mac fonts | Unchecked | 38/38 |
+
+The extended window check passed again in all five viewer builds, including a directory-site preview that left the page and navigation history unchanged.
+
+M6 remains open. Form encoding covers the implemented controls and nearest enclosing form only. Explicit form association, multiple selections, multipart data and file upload are unsupported. The next section covers the supported subset of constraint validation. Physical input methods, assistive behavior and other operating systems remain unverified.
+
+### Required fields
+
+Open [Sky report](../examples/required.html) and preview the empty form. The viewer moves focus to the first missing answer. Enter Cedar Point, choose Clear, check the confirmation box and try again. The offline preview shows a 54-byte POST. The same example exercises pointer, keyboard and accessibility actions.
+
+```sh
+./build/srvr-browser examples/required.html
+ctest --test-dir build -R '^(required_html|validation|validation_window|script_controls|script_submit|script_window_errors|post)$' --output-on-failure
+ctest --test-dir build-https -R '^(https_post_window|https_transport)$' --output-on-failure
+./build/test_button_paint examples/required.html --sweep
+```
+
+- [HTML validation](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constraint-validation) runs after the click and before submit. The [parser](../tests/test_required_html.c) recognizes boolean attributes by presence. The [core tests](../tests/test_validation.c) cover unchecked boxes, empty text, whitespace, missing selections and an empty [placeholder option](https://html.spec.whatwg.org/multipage/form-elements.html#placeholder-label-option). A later option with an empty value can be a valid choice. Disabled controls are skipped. An enabled unnamed field can block submission.
+- Each missing control receives a non-bubbling `invalid` event. The [listener test](../tests/test_script_submit.c) verifies cancellation and removal. The [script window](../tests/test_script_window_errors.c) substitutes a custom message, then submits after correction. The script host can read `required`, `noValidate` and `formNoValidate`. It does not implement property setters, the ValidityState object or validity methods.
+- The [window test](../tests/test_validation_window.c) checks the editing session, scroll position and notices at 320×480 and 110% zoom. It also reveals a field above the viewport and handles a required field hidden by CSS. The [AppKit bridge](../apps/viewer/appkit_element.m) reports the required attribute from the live control and rejects stale handles.
+- The [direct site test](../tests/test_post.c) verifies refusal before a request is queued and the separate draft path with `formnovalidate`. The [loopback window](../tests/test_post_window.c) tries an empty report, corrects it and presses Enter twice. The [server](../tests/https_server.py) requires exactly one POST with the expected body before returning the receipt through a 303 redirect.
+
+These checks cover controls in the nearest enclosing form. Explicit `form=` associations remain unsupported. An inner control with an override can still trigger validation for the enclosing form, whose encoder rejects that override. Other constraints such as pattern and length checks remain open.
+
+**Mac results.** Both report pages passed 6,253 layout and zoom combinations each in three configurations. The dummy and Cocoa drivers agreed on all six validation captures with both font backends. Both drivers also completed the loopback test with the corrected POST. The child and XPC hosts retained all 58 earlier frames and produced identical pixels for the new form at six viewport and scroll settings.
+
+Thirteen configurations recorded **1,449 passes, 0 failures and 3 skips**. The locked desktop skipped only AppKit input. The ASan/UBSan runs repeated 25 offline checks and six loopback-enabled checks three times each. Five clients reported zero bytes leaked. The AppKit checks use programmatic accessibility calls. Human VoiceOver qualification remains open.
+
+### Controlled form submission
+
+The optional loopback viewer sends a field report to a temporary HTTPS server on this Mac. The single-file viewer and directory viewer continue to show only an offline preview. The [server fixture](../tests/https_server.py) serves the same report with a **Send report** button, checks the body and directs the browser to a receipt. It keeps request counts in memory without logging form contents.
+
+```sh
+cmake --build build-https --parallel 4
+ctest --test-dir build-https --output-on-failure -R 'post|https|submit'
+mkdir -p build/review
+python3 tests/https_server.py --check-posts ./build-https/test_post_window build/review
+python3 tests/https_server.py --viewer ./build-https/srvr-browser /form
+```
+
+Use the [loopback build settings](../README.md#try-the-loopback-https-site). The host grants one origin at `https://127.0.0.1:PORT`. In this profile an explicit, nonempty POST action must resolve on that origin without a query or fragment. The body is limited to 65,536 bytes of URL-encoded data. Other methods, encodings and overrides remain unavailable for transport.
+
+The endpoint must send [303 See Other](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.4) with a valid same-origin receipt location. The viewer fetches that page with GET. The site rejects a redirect back to the original form path, including a later redirect to it. The current history implementation treats neighboring entries with identical paths as the same document. This restriction keeps Back from confusing a receipt and the original form. Direct 200 replies to POST and redirects such as 307 that would preserve POST are outside this profile.
+
+| Check | Observed behavior |
+| --- | --- |
+| [Site policy](../tests/test_post.c) | A snapshot survived edits and was readable until cancellation returned. Cancellation released its memory. Exact-limit and one-byte-over tests passed. A missing memory budget, foreign action or receipt, replaced document, hidden button, busy site or event reentry queued no new request. |
+| [Transport](../tests/test_https_transport.c) | The adapter supplied an explicit length to [libcurl](https://curl.se/libcurl/c/CURLOPT_POSTFIELDS.html), including zero for an empty form. POST used a [fresh connection](https://curl.se/libcurl/c/CURLOPT_FRESH_CONNECT.html) with HTTP/1.1. A slow POST timed out with the edited values intact. |
+| [Window](../tests/test_post_window.c) | Enter in the field sent the default report. Keyboard edits sent “Lake 東京”, Overcast and Moon visible. The pointer path used the text field, popup, checkbox and submit button. A cancelled event and repeated activation during loading produced no additional requests. |
+| Recovery | The server counted exactly one each of the default, edited, rejected, slow and empty submissions in each integration run. Back, Forward, Reload and a later GET Retry did not repeat them. Stop and rejection retained edits until an explicit Reload fetched the form with its initial values. |
+
+The Cocoa run used synthetic SDL events at 2× density. Capture review led to vertically centering the toolbar message and keeping **Delivery unknown** intact at 320 × 260. At 800 × 600 the viewer also displayed the reason. A stopped request can have reached the server before cancellation. The viewer offers Reload for the current page and never automatically retries a POST. This test establishes the behavior of the controlled fixture and client, without a guarantee of exactly-once processing by a general server.
+
+A separate check of the interactive fixture accepted a custom report containing spaces, punctuation and accented text, rejected a body missing required fields and omitted submitted text from the replies.
+
+| macOS arm64 configuration | Loopback HTTPS enabled | Offline |
+| --- | ---: | ---: |
+| Debug viewer | 59/59 | 55/55 |
+| ASan/UBSan viewer | 59/59 | 55/55 |
+| SDL-free Release with atlas | 39/39 | 37/37 |
+| Release viewer with atlas only | Unchecked | 52/52 |
+| SDL-free Release with Mac fonts | Unchecked | 39/39 |
+
+The offline field report passed its 6,253-layout sweep in the SDL-free Release and sanitizer builds. Only the enabled viewer linked libcurl. The Mac runs cover the test origin and supported controls. They leave general remote browsing, physical input method testing and other operating systems unqualified.
+
+### Portable page accessibility
+
+The [inspector](../examples/inspect.c) runs against the standalone SrvrUI atlas without a window. The [public API](../include/srvr_browser/accessibility.h) uses a subset of the [HTML accessibility mappings](https://www.w3.org/TR/html-aam-1.0/). The [SrvrUI semantic query](https://github.com/PaulMDemers/SrvrUI/blob/7ddcbd3/include/srvros/desk_semantics.h) covers native toolkit controls. The browser supplies its own document order, geometry and roles for page content.
+
+```sh
+./build/inspect_page examples/report.html 320
+ctest --test-dir build -R 'accessibility|inspect_page' --output-on-failure
+mkdir -p build/review
+./build/test_accessibility_window examples/report.html build/review
+./build-core/test_button_paint examples/report.html --sweep
+```
+
+- The first entry is the document. It is followed by headings with levels, static text, links, images, checkboxes, single-line fields, single-choice menus and buttons in tree order. The field report at 320 pixels exposes nine entries. The **Viewing spot** field has focus and edit actions. **Cloud cover** also supports opening the picker and choosing by index.
+- Names use the first decoded `aria-label` when nonblank, otherwise the document title, visible associated labels, caption, descendant text or image alternative as applicable. Blank image alternatives are omitted unless another name is supplied. Text contributing to a named control, link or heading is grouped with its owner. A partially visible text node contributes its whole string. The bounds include only visible fragments after document clipping, before scrolling.
+- The [core tests](../tests/test_accessibility.c) cover multiple labels, split words, line breaks, image pixels and fallback text, disabled options, stale and foreign handles, cancelled activation, reentry, invalid UTF-8, allocation failure, recovery and responsive visibility. The [command-line check](../tests/check_inspect.cmake) verifies report names and actions, omission of field and menu values, and invalid widths.
+- The [viewer test](../tests/test_accessibility_window.c) drove the host action API directly with a 2× Cocoa window. It cancelled an SDL composition, entered “Lake 東京”, opened the popup, selected Overcast, checked Moon visible and previewed the resulting 67-byte report. Cancelling submission suppressed the preview. At 320 × 240 and 110% zoom, focus revealed the original button at scroll offset 316. A new document rejected the previous field handle.
+
+The Mac verification included an independent C++17 translation unit using the public header. The inspector escaped terminal controls and returned exit code 3 for a missing file and a 1,048,577-byte input. The normal viewer remained free of libcurl.
+
+| macOS arm64 configuration | Loopback HTTPS enabled | Offline |
+| --- | ---: | ---: |
+| Debug viewer | 62/62 | 58/58 |
+| ASan/UBSan viewer | 62/62 | 58/58 |
+| SDL-free Release with atlas | 41/41 | 39/39 |
+| Release viewer with atlas only | Unchecked | 55/55 |
+| SDL-free Release with Mac fonts | Unchecked | 41/41 |
+
+All four form examples passed the geometry and accessibility sweep in SDL-free Release and under ASan/UBSan. The four reading pages passed in SDL-free Release. Each sweep covered 6,253 layouts per page across widths 320 through 800 and all 13 zoom settings. These checks sample the exposed roles and bounds alongside rendered content. General ARIA roles, `aria-labelledby`, `aria-hidden`, overlap detection and native assistive technology remain outside this check.
+
+### Mac accessibility experiments
+
+A small Mac experiment used [SDL window properties](https://wiki.libsdl.org/SDL3/SDL_GetWindowProperties) to obtain a hidden Cocoa window and attached an [NSAccessibilityElement](https://developer.apple.com/documentation/appkit/nsaccessibilityelement) to its content view. The window exposed the group, the view returned the button for a hit inside its frame and a direct press reached its handler. The unflipped view still reported itself as the focused element after setting focus on the child. The bridge must verify focus routing separately. This experiment used the native APIs directly. It did not exercise VoiceOver or install a bridge in the browser.
+
+A second experiment made a transparent child view the first responder. The native window then reported the button as focused, but starting SDL text input moved the responder to SDL's translator and the window lost that accessibility focus. Stopping text input did not restore it. Keep the SDL responder chain intact.
+
+The promising alternative is to [wrap an existing Cocoa window with SDL](https://wiki.libsdl.org/SDL3/SDL_CreateWindowWithProperties). A small window subclass returned its focused accessibility child and otherwise used the standard window behavior. The content view exposed a group with one child. Window hit testing found the button, and the window kept reporting it as focused while SDL started and stopped text input. Surface updates succeeded before and after resizing from 320 × 260 to 560 × 280 logical pixels, with 640 × 520 and 1120 × 560 backing surfaces. Retest window lifetime, real input and presentation with the actual viewer before choosing this path as a default. Keep the portable API independent of AppKit and preserve the SDL dummy driver for automated checks.
+
+A visible wrapped window took its title and minimum content size from SDL. Resizing to 560 × 280 gave identical SDL and Cocoa content dimensions. Calling `performClose:` produced one SDL close request and left the window visible until the host destroyed its SDL wrapper and closed the retained window. Set `releasedWhenClosed` to false when retaining this window under ARC.
+
+The [AppKit custom control guide](https://developer.apple.com/library/archive/documentation/Accessibility/Conceptual/AccessibilityMacOSX/ImplementingAccessibilityforCustomControls.html) describes parent-relative frames, selector permissions and change notifications for controls drawn without views. Keep read-only elements read-only, and restrict advertised setters and press actions to the matching enabled control. The local SDK marks `NSAccessibilityHeadingRole` and `NSAccessibilityHeadingLevelAttribute` as macOS 26 additions. Preserve a readable text fallback for earlier SDKs and systems.
+
+The button's `accessibilityFrameInParentSpace` matched the view's local rectangle on this unflipped Cocoa content view. Moving the hidden window twice updated the screen frame automatically. After a resize we recalculated the local rectangle using the new content height. Both view and window hit tests found the same child at all five checks, including the intermediate position before retargeting. The old screen point stopped hitting the button after the move. Convert document coordinates to points using the page frame, vertical scroll offset and SrvrUI coordinate scale before flipping the Y axis.
+
+The idle [viewer loop](../apps/viewer/main.c) can block in [SDL_WaitEvent](https://wiki.libsdl.org/SDL3/SDL_WaitEvent). A native action must wake it so changes appear without waiting for another keystroke. A main-queue callback scheduled for 50 ms used [SDL_PushEvent](https://wiki.libsdl.org/SDL3/SDL_PushEvent) with a registered event type. The hidden-window probe received that event in 51 ms with a one-second wait timeout.
+
+### Mac page accessibility
+
+The [opt-in Cocoa configuration](../README.md#try-the-mac-accessibility-bridge) uses a wrapped window and a custom content view. The engine, default SDL viewer and non-Cocoa drivers keep their existing build paths. This configuration requires an interactive desktop to run the native checks. Each opens a window and closes it on completion.
+
+```sh
+ctest --test-dir build-appkit -R '^appkit' --output-on-failure
+./build-appkit/srvr-browser --site examples/site index.html
+./build-appkit/srvr-browser examples/report.html
+```
+
+- The [report check](../tests/test_appkit.m) verifies the native group label, control roles, selector permissions, stable identity and UTF-8 field editing. Embedded NULs and oversized edits leave the field intact. The popup row frame is compared to the SrvrUI row in screen coordinates. A closed row rejects a second press. An idle SDL wait must wake for a native checkbox action. The submission result appears in the group as **Offline preview  POST  67 bytes**.
+- Moving the window carries its child frames along. At 320 × 240, focusing the button and then the field reveals each control and updates the visible subset. The first run exposed a timing gap. A resize before presentation had discarded the portable index, so focus returned an error and left the button offscreen. Resolving the handle against a freshly prepared index fixed that case.
+- The [site check](../tests/test_appkit_site.m) starts at 320 × 280 with the link below the viewport. Focus reveals it below the 44-point toolbar. AppKit initially hit the enclosing heading at the center of the link. The content view now gives an overlapping actionable link priority. The test checks both view and window hits and repeats the journey through **The long way around** and Back. A retained link must reject another press immediately after navigation, including before the next frame. A retained child must also reject requests after the viewer closes.
+- The [keyboard check](../tests/test_appkit_input.m) sends in-process Cocoa key events through the application. It checks that the SDL translator delivers text to the field while the accessibility focus remains on it. Tab moves to **Cloud cover**, Space opens the menu and Escape closes it. An inactive desktop can prevent the window from becoming key. The test waits up to 1.5 seconds for focus and reports a skip in that case.
+
+The keyboard test initially ran intermittently. A visible window could remain outside the foreground after `makeKeyAndOrderFront:`. The field had an SDL text session but received zero key events. Requesting focus with `SDL_RaiseWindow` and waiting for `SDL_SyncWindow` delivered one key and one text event for the same input. With that fix the final runs below had no skips. All three native tests also passed three consecutive runs in Debug.
+
+| macOS arm64 build | Passed |
+| --- | ---: |
+| AppKit Debug, offline | 61/61 |
+| AppKit Release, offline, atlas only | 58/58 |
+| AppKit ASan/UBSan with controlled HTTPS | 65/65 |
+| Default SDL Debug, offline | 58/58 |
+| SDL Debug with controlled HTTPS | 62/62 |
+| SDL-free Release, offline | 39/39 |
+
+The wrapped viewer produced byte-identical 2× captures for the report, preview and scrolled narrow page compared with ordinary SDL creation. The controlled server's POST accounting also passed in a real Cocoa window under ASan/UBSan. Four of seven POST captures were identical. The remaining differences were confined to physical rows 29 through 51 in the address bar, where the loopback port changes. No page pixels differed. The existing site, choice and submission window checks also passed on Cocoa under ASan/UBSan, including the deliberate missing image, popup scrolling, multilingual labels and submission cancellation.
+
+### Accessible field ranges and submission
+
+The [range API](../include/srvr_browser/view.h) takes ordered UTF-8 byte offsets on scalar boundaries. The [AppKit element](../apps/viewer/appkit_element.m) translates the committed selection to UTF-16, orders a reversed selection for native clients and rejects edits that split composed characters. Fields have one selection. The bridge exposes its range, text, caret, line number and character count. Read-only metadata and multiple selection setters are unavailable.
+
+- The [core check](../tests/test_field.c) covers hidden, disabled and clipped fields, horizontal scrolling, invalid boundaries, composition and a three-pixel caret at 300% zoom. The [paint check](../tests/test_field_paint.c) compares the returned range against the actual selection background and caret at 1× and 2× density, including a reversed selection and a clipped long selection. The logbook sweep passed all 6,253 width and zoom combinations in SDL-free Release and ASan/UBSan.
+- The [native check](../tests/test_appkit_text.m) edits a string containing an emoji, a CJK character and a decomposed accent. It checks screen points against the measured character frames. An over-capacity replacement keeps the pending composition and original selection. Replacing the selection with 星 commits once and clears the composition. A blank visible editor returns a zero-length visible range. A stale field returns no text. Screen positions and visible ranges are unavailable during composition.
+- The first partial-character test forced a one-pixel scroll with the caret at the start. The editor correctly kept that caret visible, undoing the artificial offset. The revised check varies the prefix of a long field and verifies that the last partially visible character can be located by its screen position.
+- The [native submission check](../tests/test_appkit_post.m) uses AppKit to select and replace the field with “Lake 東京”, choose Overcast, check Moon visible and press **Send report**. Two further presses during loading are rejected. The [server](../tests/https_server.py) requires exactly one matching encoded POST and zero other submissions. The test reads the receipt and follows **Return to report** through AppKit. The new field shows the initial value and the retired field exposes no text. The strict fixture also rejected a run with no submission and returned a usage error for conflicting count modes.
+
+To repeat the integrated tests with the installed standalone toolkit, run these commands from the browser repository.
+
+```sh
+cmake -S . -B build-appkit-san -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_PREFIX_PATH="$PWD/build/deps/install" \
+  -DSB_ENABLE_APPKIT=ON -DSB_ENABLE_LOOPBACK=ON -DSB_SANITIZE=ON
+cmake --build build-appkit-san --parallel 4
+ctest --test-dir build-appkit-san --output-on-failure
+./build-appkit-san/test_field_paint examples/logbook.html --sweep
+```
+
+| macOS arm64 configuration | Controlled HTTPS | Offline |
+| --- | ---: | ---: |
+| AppKit Debug | Unchecked | 62/62 |
+| AppKit ASan/UBSan | 67/67 | Unchecked |
+| AppKit Release with atlas | Unchecked | 59/59 |
+| Ordinary SDL Debug | 62/62 | 58/58 |
+| Ordinary SDL ASan/UBSan | 62/62 | 58/58 |
+| Ordinary SDL Release with atlas | Unchecked | 55/55 |
+| SDL-free Release with atlas | 41/41 | 39/39 |
+| SDL-free Release with Mac fonts | Unchecked | 41/41 |
+
+All eleven configurations completed without skips. The new AppKit text and submission tests also passed three consecutive runs under ASan/UBSan. The public header compiled independently under C++17. The inspector still links only the system library in the ordinary and AppKit Debug builds. A separate offline AppKit Release build with Core Text and `BUILD_TESTING=OFF` linked without libcurl and passed the command-line file error checks.
+
+**Remaining Mac work.** These are in-process checks. VoiceOver speech, navigation and notification delivery to a separate assistive process remain unverified. The bridge stays opt-in. Physical input methods, site toolbar and Find accessibility, extended ARIA support, general pointer capture and other host adapters remain open. No accessibility settings were changed.
+
+## M7 progress
+
+### Standalone script evaluation
+
+The [first interpreter checkpoint](#first-interpreter-checkpoint) passed on macOS arm64 with Apple Clang 21. The [example](../examples/observation.js) prints `number: 27`. The [supported language and budgets](architecture.md#standalone-script-evaluation) describe the limits of this result. The evaluator exposes no host objects. Its only callback polls for cancellation.
+
+- The [C tests](../tests/test_script.c) cover precedence, primitive conversion, declaration and error order, isolation between runs, exact limits, cancellation with a nested call, 4,000 additions, the 128-level depth ceiling and 128 distinct names sharing a bucket. A review found that sizing the program could mask a malformed declaration with a later lexer error. The sizing pass now defers lexical diagnostics to parsing. Regression cases identify byte 8 in `let a = ; @` and byte 11 in `let a; let a; @`.
+- The [runner tests](../tests/check_script.cmake) exercise typed outputs, input failures and the 65,536-byte limit. Standalone Release and Debug with ASan/UBSan each passed 2/2. A separate 100,000-input sanitizer run varied token streams, altered source bytes and tightened limits. All returned within the supplied step and heap budgets with offsets in range. The public header passed a C++17 compile check.
+- All 192 [differential cases](../tests/compare_script.mjs) matched Node 24.18.0 in fresh strict contexts. A leading `void 0;` keeps the strict directive from affecting empty script results. The comparison checks error categories and uses `Object.is` for values, including negative zero and NaN. A separate run of 2,000 generated programs with nested arithmetic, comparisons, unary operators and assignments also matched. This checkpoint used local programs only.
+
+Repeat the [Release walkthrough](../README.md#evaluate-a-local-script) first, then run the sanitizer and differential checks.
+
+```sh
+cmake -S . -B build-script -DSB_SCRIPT_ONLY=ON -DCMAKE_BUILD_TYPE=Debug -DSB_SANITIZE=ON
+cmake --build build-script --parallel 4
+ctest --test-dir build-script --output-on-failure
+node tests/compare_script.mjs ./build-script-release/sb-script
+```
+
+The standalone runner links only the system library on the Mac. Symbol checks found no `sb_script` entries in the ordinary Debug browser or its core archive. The AppKit Release viewer also passed this check with `BUILD_TESTING=OFF`. The [HTML tests](../tests/test_html.c) still discard scripts, including an unterminated script. With both interpreter tests included, all eleven browser configurations passed without skips against standalone SrvrUI `7ddcbd3`.
+
+| macOS arm64 configuration | Controlled HTTPS | Offline |
+| --- | ---: | ---: |
+| AppKit Debug | Unchecked | 64/64 |
+| AppKit ASan/UBSan | 69/69 | Unchecked |
+| AppKit Release with atlas | Unchecked | 61/61 |
+| Ordinary SDL Debug | 64/64 | 60/60 |
+| Ordinary SDL ASan/UBSan | 64/64 | 60/60 |
+| Ordinary SDL Release with atlas | Unchecked | 57/57 |
+| SDL-free Release with atlas | 43/43 | 41/41 |
+| SDL-free Release with Mac fonts | Unchecked | 43/43 |
+
+### Control flow and block scopes
+
+Run `./build-script-release/sb-script examples/observations-loop.js` after the [standalone build](../README.md#evaluate-a-local-script). The [observing loop](../examples/observations-loop.js) declares a fresh local constant on every iteration. Three clear hours count twice and two others count once, giving `number: 8`.
+
+The compiler validates all branches, tracks combined statement and expression depth and charges steps on every loop path. The evaluator supports unlabeled [break](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-break-statement) and [continue](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-continue-statement) in the innermost loop. [Logical operators](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-binary-logical-operators) and [conditional expressions](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-conditional-operator) skip evaluation of unused operands. For example, `0 ?? missing;` returns zero, but `0 || missing;` raises a reference error.
+
+The following reference cases were checked in Node 24.18.0 against the [block](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-block), [conditional](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-if-statement) and [while](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-while-statement) semantics.
+
+| Source | Expected | Behavior |
+| --- | --- | --- |
+| `1; {}` | 1 | Empty block leaves the preceding value intact |
+| `1; if (true) {}` | undefined | Empty branch replaces the preceding value |
+| `if (true) if (false) 1; else 2;` | 2 | The nearest conditional owns the else clause |
+| `if (false) {let a; let a;}` | SyntaxError | Validate declarations even in a skipped branch |
+| `let n=1; {n; let n=2;}` | ReferenceError | Inner binding shadows the outer one from block entry |
+| `1; while (false) 2;` | undefined | Zero iterations |
+| `let i=0; while (i<3) {let x=i; i=i+1; x;}` | 2 | Last iteration value |
+| `let i=0; while (i<2) {if (i===1) x; let x=i; i=i+1;}` | ReferenceError | Recreate uninitialized bindings every iteration |
+
+#### Control flow verification
+
+- The [C tests](../tests/test_script.c) confirm scoped reads and writes, uninitialized bindings on reentry, closest-loop jumps, declaration errors in skipped branches, short-circuit side effects, precedence, and exact depth and step limits. Release and ASan/UBSan accepted 127 nested blocks, conditionals, loops or ternaries around a final expression and rejected 128. Flat chains of 128 logical operators still evaluated. One iteration and nine iterations of the same loop structure used equal heap space. An infinite empty loop stopped at a 100-step cap and also stopped when its cancellation callback observed 50 steps. A loop with only `continue;` stopped at its cap. Subsequent calls ran successfully. The [CLI test](../tests/check_script.cmake) checks that runaway execution produces only a diagnostic.
+- Release and ASan/UBSan each passed 3/3 standalone tests. The sanitizer build also passed three consecutive repeats and a separate 100,000-input run of token streams and mutated loop bodies with varying limits. All 271 [fixed cases](../tests/compare_script.mjs) and a separate 3,000 generated programs with expressions, assignments, branching and finite loops matched Node 24.18.0. The runner still links only the system library and the C++17 header check passed.
+- Four unchanged files from [Test262 revision 3bdf15a](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7/test/language/statements) exercise global `let` and `const` reads in a preceding statement and in the declaration’s own initializer. The local [let](../third_party/test262/test/language/statements/let) and [const](../third_party/test262/test/language/statements/const) files and [license](../third_party/test262/LICENSE) matched the pinned upstream bytes. The [offline check](../tests/check_script_tdz.cmake) requires the runtime error metadata, a nonzero exit, no value and the exact uninitialized-binding diagnostic at the read. All four matched. Trial copies with CRLF endings passed. Changing the failure to an unknown identifier or the metadata to a parse error failed as intended.
+- These are four local regressions using upstream inputs. The [Test262 execution requirements](https://github.com/tc39/test262/blob/3bdf15a6e251c469fea90cc613486b84272785a7/INTERPRETING.md) include harness bindings and multiple execution modes. The interpreter currently uses its own strict subset without that harness. Full Test262 qualification remains open.
+
+To repeat both comparisons, use the Release runner. The generated mode uses seed `0x7229`. Each program runs in a fresh context with a timeout. The deterministic generator includes malformed expressions as well as value and runtime-error cases.
+
+```sh
+node tests/compare_script.mjs ./build-script-release/sb-script
+node tests/compare_script.mjs ./build-script-release/sb-script --generated
+```
+
+The updated Mac matrix passed without skips, including the new `script_tdz` check. The ordinary Debug viewer, browser core archive and AppKit Release viewer with tests disabled remained free of script symbols.
+
+| macOS arm64 configuration | Controlled HTTPS | Offline |
+| --- | ---: | ---: |
+| AppKit Debug | Unchecked | 65/65 |
+| AppKit ASan/UBSan | 70/70 | Unchecked |
+| AppKit Release with atlas | Unchecked | 62/62 |
+| Ordinary SDL Debug | 65/65 | 61/61 |
+| Ordinary SDL ASan/UBSan | 65/65 | 61/61 |
+| Ordinary SDL Release with atlas | Unchecked | 58/58 |
+| SDL-free Release with atlas | 44/44 | 42/42 |
+| SDL-free Release with Mac fonts | Unchecked | 44/44 |
+
+### Named functions and calls
+
+The [standalone runner](../README.md#evaluate-a-local-script) now accepts [function declarations](https://tc39.es/ecma262/multipage/ecmascript-language-functions-and-classes.html#sec-function-definitions) directly in the script, calls with positional arguments and explicit [returns](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-return-statement). Run `./build-script-release/sb-script examples/observations-function.js` to see the [score calculation](../examples/observations-function.js) return `number: 12`. Function values can pass through variables, parameters and return values. The [language boundary](architecture.md#standalone-script-evaluation) describes the supported operations and lifetime.
+
+Use the [global declaration](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#sec-globaldeclarationinstantiation), [function environment](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-functiondeclarationinstantiation) and [call evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-evaluatecall) rules. A fresh strict Node 24.18.0 context gave the following reference results.
+
+| Source | Expected | Behavior |
+| --- | --- | --- |
+| `double(6); function double(x) { return x*2; }` | 12 | Declarations are available before their source position |
+| `function f(x) { x+1; } f(3);` | undefined | Falling through the body |
+| `function f(a,b) { return b; } f(3);` | undefined | Missing argument |
+| `function f(x) { let x=0; return x; } f(1);` | SyntaxError | Conflicting parameter and lexical declaration |
+| `function f(x) { return x; } let n=0; f(n=n+1,n=n+1); n;` | 2 | Extra arguments still run |
+| `let x=1; function read() { return x; } {let x=9; read();}` | 1 | Use the declaration’s lexical environment |
+| `function sum(n) { let a=n; if (n<=0) return 0; return a+sum(n-1); } sum(10);` | 55 | Calls preserve local values and partial expressions |
+| `let f=0; f(missing);` | ReferenceError | Argument evaluation precedes the callable check |
+| `let f=0; f(42);` | TypeError | The callee is a number |
+
+#### Function verification
+
+- The [compiler](../src/script/compiler.c) validates the entire body, including unreachable statements. The [interpreter](../src/script/execute.c) uses heap frames for arguments, local bindings, operands and the caller’s continuation. Tests exercise direct and mutual recursion, early returns from loops, callee replacement during argument evaluation, global and local shadowing, duplicate names, missing arguments, function identity and preservation of the caller’s completion.
+- The [API checks](../tests/test_script.c) and [runner checks](../tests/check_script.cmake) passed in Release and under ASan/UBSan. Both configurations passed 3/3 standalone checks including the pinned declaration tests. The sanitizer suite also passed three consecutive repeats. An independent C++17 consumer linked the script-only Release archive with `BUILD_TESTING=OFF` and called a function returning 42. The minimal runner linked only the Mac system library.
+- In a separate sanitizer check, an explicitly raised call limit allowed 4,096 simultaneous frames. The recursive calculation returned 4,095 in 57,353 steps with 853,480 peak heap bytes. A limit of 4,095 stopped the same program. A smaller recursive sum succeeded at its 3,968-byte peak and stopped at every smaller byte limit from zero. These sizes are specific to this Mac build. The Mac `leaks` tool reported zero leaked bytes for both the Release API checks and the recursive sweep.
+- An additional 100,000-input sanitizer run mixed token sequences and modified function programs with varying call, work and memory limits. Diagnostics stayed within the supplied source and no run exceeded the configured work or heap limit. Both Release and ASan/UBSan matched all 306 fixed cases in the [Node comparison](../tests/compare_script.mjs). Release also matched the same 3,000 seeded programs used for control flow. A separate 1,800 generated function programs with recursion, aliases and callbacks also matched Node 24.18.0.
+- All eleven configurations in the [control flow matrix](#control-flow-verification) passed again with the same counts and no skips. The ordinary Debug and AppKit Release viewers and the core archive still had no script symbols. Browser integration, closures, general objects and exceptions remain open.
+
+### Strings and text ownership
+
+Run `./build-script-release/sb-script examples/observations-message.js` to compose a [French observation label](../examples/observations-message.js) in a function. The [interpreter](architecture.md#standalone-script-evaluation) now distinguishes byte offsets in UTF-8 input from UTF-16 string lengths. Identifiers remain ASCII. The reference cases use the [String type](https://tc39.es/ecma262/multipage/ecmascript-data-types-and-values.html#sec-ecmascript-language-types-string-type), [literal grammar](https://tc39.es/ecma262/multipage/ecmascript-language-lexical-grammar.html#sec-literals-string-literals), [addition](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-applystringornumericbinaryoperator) and [comparison](https://tc39.es/ecma262/multipage/abstract-operations.html#sec-islessthan) rules.
+
+The first mixed comparisons disagreed with Node on `"2" < 10`, `"0" >= false` and `null < "1"`. All three now return true. Numeric operators and mixed comparisons follow [StringToNumber](https://tc39.es/ecma262/multipage/abstract-operations.html#sec-stringtonumber) for the supported primitives. Concatenation still rejects fractional and out-of-safe-range finite numbers.
+
+| Fresh strict Node 24.18.0 case | Expected | Behavior |
+| --- | --- | --- |
+| `function f(name){return 'Hi ' + name;} f('東京');` | `"Hi 東京"` | Return non-ASCII text |
+| `let x=''; function f(y){x=y+'!';} f('Hi'); x;` | `"Hi!"` | Preserve a string assigned in another frame |
+| `'🌙'.length;` | 2 | Count UTF-16 code units |
+| `'🌙' === '\uD83C\uDF19';` | true | A literal and an escaped pair match |
+| `'a\0b'.length;` | 3 | Embedded NUL |
+| `'\uD800'.length;` | 1 | Preserve a lone surrogate |
+| `'a\u0301' === 'á';` | false | No implicit normalization |
+| `'🌙' < '\uE000';` | true | Order by code unit |
+| `'Count ' + 2 + 3;` | `"Count 23"` | Addition associates to the left |
+| `'Count ' + (2+3);` | `"Count 5"` | Numeric addition before concatenation |
+
+#### String verification
+
+- The standalone Release and ASan/UBSan builds passed 3/3 checks each, including [API ownership](../tests/test_script.c), [CLI escaping](../tests/check_script.cmake) and the pinned declaration cases. The sanitizer suite passed three repeats. A C++17 consumer linked the minimal Release library, read all five units of `Hi 東京` and disposed the result twice.
+- Release and ASan/UBSan matched Node 24.18.0 on all 396 [fixed cases](../tests/compare_script.mjs). Release also matched 3,000 seeded programs and a separate 2,400 generated Unicode, number conversion and lifetime cases.
+- A local sanitizer sweep of a function returning text used 7,992 peak bytes and 286 steps. Every smaller heap and work limit stopped execution. Cancellation at each of 516 polls left no partial result. A doubling loop hit the memory limit, and 100,000 mutated inputs completed under sanitizers. Mac `leaks` reported zero leaked bytes for the Release API and sweep runs.
+- Holding a concatenation until block reentry needlessly retained 8,208 bytes in a two-block test on this Mac. Releasing locals on exit reduced the peak from 22,104 to 13,896 bytes. Break and continue variants now peak at 14,184 and 15,008 bytes. The API suite enforces a 20,000-byte cap for these cases.
+- All eleven [browser configurations](#control-flow-verification) passed again with the same counts and no skips. Symbol checks confirmed that the core and both checked viewers still exclude the interpreter.
+
+### Plain objects and collection
+
+Run `./build-script-release/sb-script examples/observations-object.js`. The [example](../examples/observations-object.js) changes a count through an alias and passes the original object to a function. It prints `string: "Night 3"`. The supported operations are [object initializers](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-object-initializer) with named data properties, [dot access](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-property-accessors) and [assignment](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-assignment-operators). The [object implementation](../src/script/object.c) preserves identity across aliases, calls and returns. It checks own properties only and compares long names in bounded chunks. A successful object completion exposes an opaque tag to the caller. Arrays, prototypes, quoted or computed keys and `__proto__` remain outside this subset.
+
+The [collector](architecture.md#standalone-script-evaluation) runs when the next interpreter allocation would exceed the budget. It can release unreachable cycles without a recursive traversal. One-shot evaluation frees the remaining objects when the run ends. A persistent realm retains its graph across calls and releases it at destruction.
+
+| Fresh strict Node 24.18.0 case | Expected |
+| --- | --- |
+| `let entry={title:'Night',count:2}; let alias=entry; alias.count=alias.count+1; entry.title+' '+entry.count;` | `"Night 3"` |
+| `let x={a:1,a:2}; x.a;` | 2 |
+| `let x={}; x.self=x; x.self===x;` | true |
+| `let x={}; x.missing;` | undefined |
+| `let a={}; let b=a; a.x=(a={}); b.x===a;` | true |
+| `null.x=missing;` | ReferenceError |
+| `null.x;` | TypeError |
+
+#### Object verification
+
+- [API tests](../tests/test_script.c) cover nested objects, duplicate keys, order of evaluation, self-references, mutual cycles and property names that differ after 80 bytes. Under a 24 KiB cap, a loop discarded 500 cycles while preserving a global graph, a local object and an argument held only on the caller’s stack. The equivalent retained chain stopped at the memory limit.
+- A separate ASan/UBSan run kept a 20,001-object cycle alive while creating and discarding another 40,000 cycles. With an increased step budget and a 2,560,000-byte heap cap, traversal returned to the original head. The original test started at the tail and compared against the wrong node. Node reproduced the same false result. Starting at the head and following all 20,001 links returned to the head in both interpreters.
+- Release and ASan/UBSan matched all 429 fixed [Node comparisons](../tests/compare_script.mjs) at this checkpoint. Release also matched 3,200 generated object cases covering key lengths, aliasing, call order, recursion and mutation. The eleven browser configurations passed 637 checks with no skips.
+
+### Explicit exceptions
+
+Run `./build-script-release/sb-script examples/observations-catch.js`. A [report function](../examples/observations-catch.js) throws an object and its caller catches it, printing `string: "No observations yet"`. Reference semantics come from the [throw statement](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-throw-statement) and [try statement](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-try-statement).
+
+The [compiler](../src/script/compiler.c) records a handler on each protected block. The [interpreter](../src/script/execute.c) restores the receiving scope and passes the thrown value to a mutable catch binding. A handler can throw again to an enclosing one. An explicit throw without a handler reports `UncaughtException` at the throw keyword. Catch parameters are required. Runtime errors were terminal at this checkpoint. The next increment adds handlers for supported reference and type errors. There is still no `finally`.
+
+#### Exception verification
+
+- Both standalone builds passed 3/3 checks, including the [runner cases](../tests/check_script.cmake) and the pinned declaration inputs. ASan/UBSan passed three consecutive repeats. Release and sanitizer builds matched all 444 fixed cases under Node 24.18.0. Release also matched 3,000 seeded control flow cases, 2,400 generated exception cases and reruns of the 3,200 object and 2,400 string cases. The fixed and control flow cases are in the repository. The other generators were local verification tools.
+- A local sanitizer run passed a thrown object back through 4,096 calls with an explicitly raised call limit. It returned the string `ok0` in 94,236 steps with 1,754,058 peak bytes. A separate program threw a cyclic object during argument evaluation and rethrew a string. We swept every heap cap from 0 to 16,846 bytes. The first successful cap was 8,504 bytes. At 12,675 bytes the program used 1,475 steps. Every smaller step limit and cancellation at each of 1,741 polls stopped without a partial result. The [API suite](../tests/test_script.c) also repeats a smaller cyclic throw and rethrow at every cancellation point. These figures are specific to this Mac build.
+- Another 100,000 mutated inputs ran under ASan/UBSan with varying limits. Mac `leaks` reported zero leaked bytes in the Release API and sweep checks. A C++17 consumer linked the minimal library, inspected an opaque object completion, caught a thrown object, verified the uncaught status and checked binding isolation across calls.
+- All eleven [browser configurations](#control-flow-verification) passed 637 checks with no skips. Symbol inspection confirmed the core, ordinary viewer and AppKit Release viewer still exclude script execution. Standalone SrvrUI remained at `7ddcbd3`. HTML scripts remain inert and VoiceOver qualification is still pending.
+
+### Catchable runtime errors
+
+Run `./build-script-release/sb-script examples/observations-error.js`. The [example](../examples/observations-error.js) catches a missing binding and prints `string: "Cannot show report: ReferenceError"`. Supported [runtime exceptions](architecture.md#standalone-script-evaluation) now follow the [native error categories](https://tc39.es/ecma262/multipage/fundamental-objects.html#sec-native-error-types-used-in-this-standard). Each caught error is a fresh plain object with a readable, writable `name` and `message`. The interpreter preserves the original status, byte offset and message for uncaught runtime errors. Parsing errors, resource limits, cancellation and unsupported operations stay outside script control.
+
+| Fresh strict Node 24.18.0 case | Expected |
+| --- | --- |
+| `try { missing; } catch(e) { e.name; }` | `"ReferenceError"` |
+| `try { x; let x; } catch(e) { e.name; }` | `"ReferenceError"` |
+| `try { const x=0; x=1; } catch(e) { e.name; }` | `"TypeError"` |
+| `function f(){return null.x;} try { 2+f(); } catch(e) { e.name; }` | `"TypeError"` |
+| `try { null.x=missing; } catch(e) { e.name; }` | `"ReferenceError"` |
+| `try { (1)(missing); } catch(e) { e.name; }` | `"ReferenceError"` |
+| `try { try { null.x; } catch(e) { throw e; } } catch(outer) { outer.name; }` | `"TypeError"` |
+| `let first; try { missing; } catch(e) { first=e; } try { missing; } catch(e) { first===e; }` | false |
+
+#### Runtime error verification
+
+- The [C tests](../tests/test_script.c) exercise nested rethrows, mutation, side effects, failed error allocation, cancellation, collection under pressure and unchanged uncaught diagnostics. A first test assumed every cap below the ordinary peak of 1,868 bytes must fail. A cap of 1,840 bytes succeeded in 43 steps instead of 37 because the collector could drop the error while publishing its name. The test now checks the full returned string or a clean limit at each cap. A separate case keeps the error reachable and confirms failure one byte below peak.
+- The standalone Release and ASan/UBSan runners matched all 460 fixed [strict Node comparisons](../tests/compare_script.mjs). Release also matched 3,000 seeded control flow programs and separate local runs of 1,800 runtime error, 2,400 throw, 3,200 object and 2,400 string programs. These comparisons cover the declared subset. Full ECMAScript conformance remains untested.
+- A local sanitizer sweep caught a reference error after cyclic allocation and rethrew text. Every step cap below the required 1,491 steps at a 13,177-byte budget and cancellation at every one of 1,775 polls stopped without publishing a result. A type error from 4,096 frames reached the outer handler with the call limit raised to 4,096. Another 100,000 mutated inputs completed under sanitizers. The Mac `leaks` checks reported zero leaked bytes for the Release sweep and API tests.
+
+### Persistent realms and view events
+
+The [realm API](../include/srvr_browser/script.h) owns one compiled script and its [global environment](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-code-realms). [Initialization](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#sec-runtime-semantics-scriptevaluation) runs once. Calls resolve the current value of a named script-level binding. A failed or interrupted call leaves earlier writes intact. See [ownership and reentry](architecture.md#persistent-realms).
+
+Run the [embedding example](../examples/script_realm.c) and the [event test](../tests/test_script_events.c) after the [standalone](../README.md#evaluate-a-local-script) and browser builds.
+
+```sh
+./build-script-release/script_realm
+ctest --test-dir build-script-release -R '^script_realm' --output-on-failure
+ctest --test-dir build -R '^script_events$' --output-on-failure
+```
+
+The example prints `A 1`, `A 2`, `B 1`. The test host uses the existing [view observer](../src/core/events.c) to invoke script functions at the checkbox target. It maps a false return to cancellation. The first click leaves the checkbox clear. After a reflow, the second checks it and produces click, input and change in order. The host unregisters the observer before replacing the document. The [updated test](#read-only-document-binding) also checks the retired realm before destroying it. A new checkbox that reuses the same node number cannot trigger the retired callback. A fresh realm starts from the first click again.
+
+The test host supplies a separate source and handles replacement explicitly. No script in HTML runs. The host API currently calls zero-argument functions by name. It does not capture a function reference for later listener delivery.
+
+#### Realm verification
+
+- Release and ASan/UBSan passed 5/5 standalone checks each. The sanitizer suite passed three repeats. The [realm tests](../tests/test_realm.c) cover overwritten source buffers, isolation, rebinding, empty initialization, return values after destruction, interrupted calls, reentry rejection, independent nested execution and repeated string publication without accumulating output bytes.
+- A separate local Node 24.18.0 comparison interleaved 2,560 calls in 128 scenarios with two independent contexts per scenario. Every result and error category matched. A C++17 consumer linked the minimal library with testing disabled and incremented a persistent counter 1,000 times.
+- A separate sanitizer check swept every heap cap from zero to 21,176 bytes. The first successful creation used a cap of 12,072 bytes. The first successful callback used 12,608. At a 16,892-byte cap, allocation pressure raised the callback work from 1,336 to 1,441 steps. Cancelling at every one of its 1,441 polls and retrying on the same realm succeeded each time. Cancelling at each of 436 initialization polls left no realm. In a further 100 cycles, each uncaught throw, memory failure and step limit was followed by a successful read and another callback. Mac `leaks` reported zero leaked bytes for the Release realm tests and sweep. These figures are local to this Mac.
+- The eleven [browser configurations](#control-flow-verification) each gained three tests and passed **670 checks with no skips**. Symbol checks confirmed that the core archive, ordinary viewer and AppKit Release viewer still exclude the interpreter. Standalone SrvrUI and SrvrOS were unchanged. VoiceOver qualification remains open.
+
+### Read-only document binding
+
+Use the [test build instructions](../README.md#update-a-local-document-from-a-script) to exercise the [DOM API](../include/srvr_browser/script_dom.h). The [event host](../tests/test_script_events.c) loads a [local HTML page](../examples/script-events.html) and passes separate source to `sb_script_dom_create`. At each click the script sees `status|quiet night|Clear sky hidden|true`. The final flag checks that the stored element and a fresh lookup refer to the same object. The hidden span contributes text even though the reader cannot see it. The embedded script stays inert.
+
+The [binding](../src/dom/document.c) implements a subset of [ID lookup](https://dom.spec.whatwg.org/#dom-nonelementparentnode-getelementbyid), [class reflection](https://dom.spec.whatwg.org/#dom-element-classname) and [text content](https://dom.spec.whatwg.org/#dom-node-textcontent). It reads parsed nodes directly. The fragment finder decodes URLs and layout can hide or collapse text, so neither is suitable here. See [document lifetime and DOM reads](architecture.md#document-lifetime-and-dom-reads) for supported syntax, costs and teardown.
+
+#### Document binding verification
+
+- The [DOM tests](../tests/test_script_dom.c) cover tree order with duplicate IDs, root lookup, missing and empty IDs, literal percent sequences, non-BMP characters, decoded entities, whitespace, hidden descendants, rejected writes and detached calls. Wrappers survive collection pressure, reflow, zoom and a failed load. Several realms can share a page. Retiring it invalidates them even when the replacement has identical IDs and node indices.
+- A separate local C11 check exercised every heap cap from zero through 5,344 bytes with Release and ASan/UBSan. It tried cancellation, successful replacement and view destruction independently at each of 202 initialization polls and 74 callback polls. Cancelled calls could retry. Retired bindings rejected further calls. Mac `leaks` found zero leaked bytes in the Release sweep, DOM, event and realm tests. A C++17 consumer verified string results after both view and realm destruction.
+- The eleven [browser configurations](#control-flow-verification) passed **681 checks with no skips**. The two binding tests also passed three sanitizer repeats. The core archive, ordinary viewer and AppKit Release viewer still have no interpreter symbols. Standalone SrvrUI and SrvrOS were unchanged.
+- Standalone Release and ASan/UBSan each passed 5/5 tests and the 460 fixed Node comparisons. The additional Release comparisons passed 12,800 generated one-shot cases and 2,560 persistent calls across 128 scenarios. VoiceOver qualification remains open.
+
+### Staged document updates
+
+The [event test](../tests/test_script_events.c) now changes the [report paragraph](../examples/script-events.html) when the checkbox fires `change`. The first click is cancelled. The next click is accepted, followed by `input` and `change`. The script sees the staged values while the view still displays “Pending”. After the host calls `sb_script_dom_flush`, “Accepted observation” appears at 40 pixels and moves the checkbox down. The test checks selection, Find, accessible text and checkbox state after the update. Identity survives reflow and a replacement document starts with a fresh realm.
+
+The [DOM text setter](https://dom.spec.whatwg.org/#dom-node-textcontent) replaces children with literal text and removes them for the empty string. [Class reflection](https://dom.spec.whatwg.org/#dom-element-classname) preserves whitespace. The [current implementation](architecture.md#staged-document-updates) restricts each batch to one paragraph with an original single text child. The host must publish changes explicitly. No script in markup runs.
+
+#### Update verification
+
+- Run the [binding tests](../README.md#update-a-local-document-from-a-script). The [offscreen test](../tests/test_script_paint.c) uses SrvrUI hit testing and the portable atlas. It compares every pixel with independently loaded static pages before publication, after publication at 180 pixels wide and after resizing to 130 pixels. Inspection of both saved frames confirmed that “Pending” on a pale background becomes larger white “Accepted” text on green, with the checked box below it.
+- The [mutation tests](../tests/test_script_mutation.c) check cross-realm isolation, staged ancestor reads, empty text and refill, literal markup, surrogate pairs, invalid strings, polling, navigation and rollback. They alternate 100 commits with a 512 KiB view budget and a 256 KiB interpreter budget. Three rebuilds that exceed the 64-command limit leave the previous text intact.
+- Separate local Release and ASan/UBSan checks swept all interpreter heap caps from zero through 8,395 bytes. Each of 287 initialization polls and 95 callback polls was interrupted independently by cancellation, navigation and view destruction. Cancelled callbacks left the old page intact and could retry. The earlier read-only sweep also passed again.
+- A second local check published an update before the first layout, then varied the view memory cap with an active selection, focused checkbox and prepared accessibility index. All 6,878 failing caps from 32,336 to 39,213 bytes preserved the old page, selection, focus, checkbox state, accessibility data and memory usage. At 39,214 bytes the update succeeded. All 2,092 attempts to reenter from measurement callbacks were rejected. These counts describe this Mac and fixture.
+- The eleven [browser configurations](#control-flow-verification) passed **703 checks with no skips**. The four DOM tests passed three sanitizer repeats. Mac `leaks` reported zero leaked bytes for the Release binding tests and both update sweeps. A C++17 consumer verified the new flush API, including rejection after view destruction. Symbol checks still exclude script from the core archive and both checked viewers.
+- Standalone Release and ASan/UBSan each passed 5/5 tests and the 460 fixed Node cases. Release also matched 12,800 generated one-shot cases and 2,560 persistent calls. Standalone SrvrUI and SrvrOS remain unchanged. VoiceOver qualification remains open.
+
+### Element event listeners
+
+The [paint test](../tests/test_script_paint.c) now registers a `change` callback in script, then assigns zero to the original function name. The host forwards real checkbox events through [sb_script_dom_dispatch](../include/srvr_browser/script_dom.h) without looking up callback names. The captured routine still changes the text and class. The separate [named callback test](../tests/test_script_events.c) retains its own click cancellation policy.
+
+The [implementation](../src/dom/listeners.c) follows the DOM rules for [registration](https://dom.spec.whatwg.org/#dom-eventtarget-addeventlistener), [removal](https://dom.spec.whatwg.org/#dom-eventtarget-removeeventlistener) and [invocation](https://dom.spec.whatwg.org/#concept-event-listener-invoke) within the [supported subset](architecture.md#element-event-listeners). The host supplies the original at-target event. Scripts receive no event object yet.
+
+#### Listener verification
+
+- The [registration tests](../tests/test_script_listeners.c) cover duplicates, aliases, nested lookups during argument evaluation, method equality, detached calls, delivery order, removal and re-registration during a callback, failed loads and replacement at the same node index. A listener returning false does not cancel a click.
+- The [delivery tests](../tests/test_script_delivery.c) reject foreign events and nested entry. The registration tests also reject copied events. A throw in the first listener still permits the next two to run and publish a new paragraph. An infinite loop in the second listener instead exhausts the shared 5,000-step budget, overrides the earlier exception, drops the staged change and skips the third listener. The following click recovers.
+- The before and after SrvrUI frames matched the previous named-callback renders byte for byte. The [offscreen comparison](../tests/test_script_paint.c) also passed against independently loaded static pages before and after publication and after a resize.
+- Separate Release and ASan/UBSan comparisons against Node 24.18.0 `EventTarget` matched all listener traces for 200 seeded scenarios. They exercised 32,000 add and remove operations between 3,200 checkbox sequences across two targets, with 9,600 individual events. These compare registration and order. The engine’s own tests cover mutation during delivery and exception reporting.
+- A local sweep exercised every heap cap from zero to 8,604 bytes. Cancellation at each of 321 setup polls and 71 delivery polls left the page usable. A separate 10,000-click run repeatedly removed and re-added the last listener under an 8,732-byte cap. Release and ASan/UBSan passed both checks. Mac `leaks` reported zero leaked bytes for the Release sweep and all six DOM tests. A C++17 host also verified callback capture, activation, publication and invalidation.
+- All eleven [browser configurations](#control-flow-verification) passed **725 checks with no skips**. All six binding tests passed three sanitizer repeats. The core archive and both checked viewers still exclude interpreter symbols. Standalone Release and ASan/UBSan each passed 5/5 tests. Release again matched 460 fixed, 12,800 generated and 2,560 persistent Node comparisons. Standalone SrvrUI and SrvrOS remain unchanged. VoiceOver qualification remains open.
+
+### Timers and microtasks
+
+The [M7 exit scenario](#m7--run-scripted-pages-in-a-test-environment) now runs in an offscreen SrvrUI test host on this Mac. Run the [document example](../README.md#update-a-local-document-from-a-script) to save three frames. The host still supplies the [local page](../examples/script-report.html) and the [script](../examples/script-events.js) separately. It does not execute the page’s inline script.
+
+| Host action | Script and page state |
+| --- | --- |
+| Load both fixtures and paint | The checkbox is clear and the report reads “Pending”. |
+| Activate the checkbox and publish | The registered change listener schedules a timer. The checked box moves below a larger green “Accepted” report. |
+| Advance to 24 ms | No timer fires. The report still reads “Accepted”. |
+| Advance to 25 ms | The timer stages “Preparing” and queues a microtask that changes the report to “Complete”. Before publication the script sees “Complete” while the view still reads “Accepted”. |
+| Publish and resize | White “Complete” text appears on blue. The resulting pixels match the static reference at both widths. |
+| Schedule again and navigate before 50 ms | The old realm rejects delivery. Zero callbacks fire and the replacement matches a fresh “Pending” page. |
+
+The implementation follows a subset of [HTML timers](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers), [microtask queuing](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing) and [checkpoint processing](https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint). The [host contract](architecture.md#timers-and-microtasks) covers the explicit clock, shared budgets, publication and unsupported behavior. General script loading and ordering, full event objects, promises, closures and broad Test262 conformance remain open.
+
+#### Timer and microtask verification
+
+- The [timer tests](../tests/test_script_timers.c) cover capture, cancellation, deadline order, equal-deadline FIFO, one callback per pump, backward time, overflow, detached realms and nested scheduling. The seventh zero-delay timer waits four milliseconds. A throwing timer, runaway loop and successful callback run on three successive pumps without replay.
+- The [microtask tests](../tests/test_script_microtasks.c) check that nested jobs run after already queued jobs and before a zero-delay timer. A producer that continually enqueues itself hits the shared step limit. The next checkpoint is empty and the realm accepts new work. The [event tests](../tests/test_script_delivery.c) confirm that a microtask queued by a throwing listener runs before the next listener.
+- The [paint test](../tests/test_script_paint.c) passed pixel comparisons and hit testing at 130 and 180 pixels. All three saved frames were inspected. The first two still match the earlier listener example byte for byte. The final fixture was rerun across all eleven configurations.
+- Local Release and ASan/UBSan sweeps exercised every interpreter heap cap through 10,370 bytes for timer delivery and 12,487 bytes for timers with nested microtasks. The latter interrupted each of 443 setup polls and 77 delivery polls independently with cancellation, replacement and destruction. Cancelled timers were consumed once, and the next timer could still run. Both versions completed 10,000 nested timers. Mac `leaks` found zero leaked bytes for the Release sweeps and eight binding tests.
+- All eleven [browser configurations](#control-flow-verification) passed **747 checks with no skips**. The eight binding tests passed three sanitizer repeats. A C++17 consumer exercised the checkpoint and pump API. The core archive and both checked viewers remain free of interpreter symbols. Standalone Release and ASan/UBSan each passed 5/5 checks, and the earlier Node comparisons passed again. Standalone SrvrUI and SrvrOS remain unchanged. VoiceOver qualification is still open.
+- Release and ASan/UBSan matched Node v24.18.0 on the execution order of 15,664 jobs across 300 seeded microtask checkpoints, including nested enqueues and reassigned callback aliases.
+
+### Deferred local script
+
+The [Mac test host](../apps/script/deferred.c) starts with a local directory and [an HTML entry](../examples/script-deferred.html). The page names [its script](../examples/script-events.js) before the report and checkbox exist. The parser finishes the document, the host commits it and the script registers a change listener on the checkbox. The [walkthrough](../README.md#load-a-deferred-script-from-html) saves the same three frames as the explicit-source example. The viewer and ordinary site loads keep scripting disabled.
+
+The [host contract](architecture.md#deferred-local-script-host) specifies supported markup, path resolution, lifetime and publication. This checkpoint started with the one-script subset of [HTML deferred execution](https://html.spec.whatwg.org/multipage/parsing.html#the-end). The host performs a synchronous local read after parsing. Scheduling parallel fetches and firing document readiness events remain open.
+
+#### Deferred script verification
+
+- [Parser tests](../tests/test_deferred.c) exercise quoted delimiters, raw content, decoded attribute references, empty and duplicate attributes, unsupported contexts and multiple scripts. Ordinary loads and opt-in loads use the same attribute scanner.
+- [Local tests](../tests/test_script_local.c) resolve a nested relative path containing both a percent escape and an HTML reference. A zero-byte cap accepts an empty file. Exact-size reads succeed and a one-byte shortfall preserves the static document. Missing files, symlinks, invalid paths, script errors and throwing initialization jobs leave readable content. A failed entry preserves the previous realm. Cancellation stops a runaway loop. Replacing the document during the pre-read poll prevents binding.
+- The [offscreen test](../tests/test_script_paint.c) validates hit testing, the 24 and 25 ms deadlines, the microtask result and reflow at widths of 130 and 180 pixels. The three inspected frames matched the previous explicit-source output byte for byte. After a reload of the same entry, the old timer cannot fire and the new listener responds again.
+- The [ordinary site test](../tests/test_site.c) commits the same kind of deferred markup from a single HTML request. No request for the script follows, the paragraph stays visible and the tree contains no script node.
+- Release and ASan/UBSan each compared ordinary and opt-in parsing across 50,000 seeded inputs. Both modes produced identical trees, with 926 accepted script discoveries. A separate local fixture exercised every script heap cap through 5,380 bytes and 3,633 view memory caps. The latter included 1,698 failures before commit and 1,203 failed publications that preserved the static page. Cancellation, replacement and destruction were tested separately at all 226 initialization polls.
+- The final eleven [browser configurations](#control-flow-verification) passed **780 checks with no skips**. Discovery, local loading and both paint paths passed three sanitizer repeats. Mac `leaks` reported zero leaked bytes for the parser, loader, deferred paint and memory sweep. The core archive and both checked viewers remain free of interpreter symbols. Standalone SrvrUI and SrvrOS remain unchanged. VoiceOver qualification is still open.
+
+### Ordered scripts in one realm
+
+The [two-file report](../examples/script-ordered.html) starts with “Starting”. The [first script](../examples/script-state.js) queues a microtask that looks for a function in the [later file](../examples/script-events.js). The function is still unavailable, so the microtask catches a reference error and changes the report to “Pending”. A premature declaration or a late checkpoint would display “Controls already loaded”. The second file registers the checkbox listener. The normal “Accepted” and “Complete” frames follow input and timer delivery.
+
+The [interpreter operation](../include/srvr_browser/script.h) compiles each script separately against the existing globals. The implementation follows [script evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#sec-runtime-semantics-scriptevaluation) and [global declaration instantiation](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#sec-globaldeclarationinstantiation) within the supported language subset. The [realm contract](architecture.md#independent-scripts-in-one-realm) covers ownership, attribution, declaration conflicts and the memory cost of keeping both table versions during compilation.
+
+The [local host](../apps/script/deferred.c) runs up to eight deferred classic scripts in [document order](https://html.spec.whatwg.org/multipage/parsing.html#the-end). Each runs under its own step budget, followed by a separate microtask checkpoint. Files share a cumulative source limit, the realm’s declaration and token limits and one heap budget. The host validates the markup list before reading scripts and checks the document identity before each read. Its first error stops setup and drops all staged writes. This deliberately differs from a general browser’s error recovery.
+
+A Node v24.18.0 reference run across 15 independent contexts and 40 script units established these expectations. The standalone API allows the caller to continue after an error.
+
+| First script | Second script | Expected behavior |
+| --- | --- | --- |
+| `function read(){return later();} read();` | `function later(){return 3;} read();` | The first call raises a reference error. A host that continues gets 3 from the second call. |
+| `let n=1;` | `n=2; let n=3;` | The second declaration conflicts before its assignment. A later read still returns 1. |
+| `let n=1;` | `n=2; throw 'x';` | The second script throws during execution. A later read returns 2. |
+| `function f(){return 3;} let old=f; f='changed';` | `function f(){return 5;} old()+f();` | The old function remains callable and the new declaration replaces the global function. The result is 8. |
+| `let n=0; function bump(){n=n+1;} queueMicrotask(bump);` | `n;` | A checkpoint between the scripts makes the result 1. |
+
+#### Ordered script verification
+
+- [Standalone tests](../tests/test_units.c) cover later declarations, lexical conflicts, reassigned functions, object-key lifetime, empty scripts, file boundaries, byte offsets, nested exceptions, cancellation, reentry, aggregate limits and recovery. Release and ASan/UBSan each passed 6/6 standalone checks. Both matched Node v24.18.0 for 8,000 separate evaluations in 320 seeded sequences. The larger comparison used a local generator.
+- The [document test](../tests/test_script_units.c) captures a listener and timer, redeclares their function and verifies that the old callbacks still run. It checks a throw from each file, a rejected evaluation while a microtask is pending, reads across a checkpoint and retirement on navigation.
+- The [discovery](../tests/test_deferred.c) and [local load](../tests/test_script_local.c) tests cover repeated paths, eight accepted tags and a rejected ninth, mixed supported and unsupported markup, cumulative byte limits, a missing second file and unpublished writes after a second-file failure.
+- The [offscreen test](../tests/test_script_paint.c) produced the same “Pending”, “Accepted” and “Complete” pixels for two scripts, one script and explicitly supplied source. All three ordered frames were inspected. Release and ASan/UBSan each matched the ordinary parser’s tree on 50,000 seeded inputs, with 1,059 accepted script lists.
+- A standalone sweep checked every heap cap through 26,617 bytes. Interruption at each of 2,121 polls distinguished 200 cancellations before declaration installation from 1,921 after it. All 83 interruption points in a malformed addition preserved the previous callable. A three-file local sweep exercised every heap cap through 23,128 bytes, 3,633 view memory caps and cancellation, replacement or destruction at each of 755 polls. Release and ASan/UBSan agreed.
+- All eleven [browser configurations](#control-flow-verification) passed **813 checks with no skips**. The seven focused tests and six standalone checks passed three sanitizer repeats. Mac `leaks` found zero leaked bytes in the five focused Release binaries and both sweeps. A C++17 consumer verified cross-file calls and exceptions against the minimal Release archive. The core archive and both checked viewers remain free of interpreter symbols.
+- Release again matched Node for 460 fixed cases, 12,800 generated programs and 2,560 persistent calls. Release and ASan/UBSan matched the earlier 9,600 events and 15,664 microtasks. VoiceOver qualification remains open. SrvrUI and SrvrOS remain unchanged.
+
+### Listener event objects and cancellation
+
+The [offscreen walkthrough](../README.md#cancel-an-action-from-javascript) uses two pages. A [click listener](../examples/script-cancel.js) sees the proposed checkbox state, prevents the first activation and permits the second. A [submit listener](../examples/script-submit.js) checks the activating button and a checkbox. The form changes from “Pending” to “Confirm observation” and finally “Ready to record”. The accepted body is `moon=yes&action=record` for `/observations`. No data leaves the test host.
+
+The [event contract](architecture.md#element-event-listeners) covers the shared argument, lifetime and cancellation flags. It implements a subset of [DOM listener delivery](https://dom.spec.whatwg.org/#concept-event-listener-invoke) and [HTML form submission](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm). The observer must return the flags collected by [sb_script_dom_dispatch_with_flags](../include/srvr_browser/script_dom.h). A false return from a registered listener has no effect. Script delivery is still at the target only.
+
+- The [event tests](../tests/test_script_event_object.c) check identity, checked state, noncancelable input and change, cancellation from a microtask, exceptions, interrupted delivery, detached methods and navigation. Allocation loops force collection under a 64 KiB heap and exercise the gaps between callbacks and the receiver of a method whose argument clears the last script reference. The [submit tests](../tests/test_script_submit.c) distinguish a canceled click from a canceled submit and encode only the accepted submitter.
+- A 1,200-step limit exposed increasing wrapper lookup costs. Before the fix, discarded events exhausted the budget after 225 completed activations. Collection now runs before the next event allocation after 32 allocations. Release and ASan/UBSan completed 50,000 canceled clicks each in one realm with a peak of 239 steps and 11,551 bytes. A 1,000-click regression runs in CTest.
+- The [checkbox frames](../tests/test_script_paint.c) matched the previous reference images byte for byte. The [form test](../tests/test_script_submit_paint.c) hit-tests controls after reflow, checks text and status colors, and verifies the encoded body. All six frames were inspected. The form test passed again in all configurations after adjusting the spacing below the status.
+- All eleven [browser configurations](#control-flow-verification) passed **857 checks with no skips**. Eleven focused tests passed three sanitizer repeats. Mac `leaks` reported zero leaked bytes in eight Release tests and the listener budget sweep. The core archive and both checked viewers still contain no interpreter symbols. SrvrUI and SrvrOS remain unchanged.
+- Standalone Release and ASan/UBSan passed 6/6 each. Both matched Node for 8,000 separate evaluations, and the two browser builds matched 9,600 events and 15,664 microtasks. Release also matched 460 fixed cases, 12,800 generated programs and 2,560 persistent calls. A listener sweep exercised 321 setup polls, 71 delivery polls and 10,000 events on both builds.
+
+### Unary operators and anonymous callbacks
+
+The [ordered example](../examples/script-state.js) now schedules an anonymous microtask that checks for a later declaration with `typeof reportText`. The [offline form](../examples/script-submit.js) checks the document and event APIs, registers an anonymous submit callback and uses `return void event.preventDefault()` after staging the validation message. Both walkthroughs still produce the same pixels. Run the [standalone evaluator checks](../README.md#evaluate-a-local-script), [ordered example](../README.md#load-a-deferred-script-from-html) and [form example](../README.md#cancel-an-action-from-javascript) to repeat them.
+
+The [language notes](architecture.md#standalone-script-evaluation) describe name resolution, evaluation order and the scope restriction. Anonymous function expressions are supported in the script’s global lexical scope. Their bodies have parameters and local variables and can read and write live globals. Creating a function inside another function or inside a block still fails at compile time. Those forms would require retaining lexical environments. The interpreter also lacks prototypes, general function properties, constructors, `this` and the implicit `arguments` object.
+
+- [Unary tests](../tests/test_script_unary.c) cover missing names with parentheses, reads before initialization, exceptions, operand effects and a binding introduced by a later script. A 24 KiB realm can interrupt a loop over discarded cycles and run it twice more. [Function tests](../tests/test_script_functions.c) cover operand stack isolation, control flow, aliasing, recursion limits, old functions and rejected additional scripts. [Callback tests](../tests/test_script_callbacks.c) register two anonymous listeners created at one source location, remove only one, run jobs and a timer across scripts and reject a stale event after replacement.
+- The [pinned expressions](../third_party/test262/test/language/expressions) add four `typeof` cases and one `void` case to the four [earlier cases](#control-flow-and-block-scopes). All five new files matched [revision 3bdf15a](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7/test/language/expressions) byte for byte. The [offline check](../tests/check_script_unary.cmake) verifies hashes and assertion counts. Its adapter checks string equality and catches reference errors by name. It does not implement constructor identity or multiple execution modes. Trial runs rejected an altered file, inverted comparison, missing count increment, missing throw and wrong error class. The remaining 12 direct `typeof` and 8 direct `void` files require additional language or built-in support. They are outside this selection.
+- The Release runner matched Node 24.18.0 on 562 [fixed comparisons](../tests/compare_script.mjs) and 12,800 generated cases. A further local run of 2,516 unary and function combinations initially found 83 mismatches. Every one came from a missing field on a primitive or script function. Such reads previously terminated execution. They now yield undefined under the existing own-property model. Script function `.length` reports declared arity. Chaining another read still throws on undefined. The same 2,516 cases then matched with zero differences.
+- A Release and sanitizer sweep with anonymous callbacks checked every standalone heap cap through 27,415 bytes and all 2,144 interruption points during a second evaluation. All 99 interruptions of a malformed addition preserved the earlier callable. A separate three-file local sweep checked every script heap cap through 25,633 bytes, 3,633 view memory caps and 830 setup and load polls. The final property read change was verified with the comparisons, C tests and full matrix.
+- Eleven [browser configurations](#control-flow-verification) passed **901 checks with no skips**. Fifteen focused browser tests and nine standalone tests passed three sanitizer repeats. Standalone Release and ASan/UBSan each passed 9/9. Mac `leaks` found zero leaked bytes in 11 Release tests. The two builds again matched Node on 8,000 ordered evaluations, 9,600 events and 15,664 microtasks. The minimal Release archive passed a C++17 consumer check. Both viewers and the core archive remain free of interpreter symbols. Standalone SrvrUI and SrvrOS remain unchanged. VoiceOver qualification is still open.
+
+### Interactive script preview
+
+The [Mac walkthrough](../README.md#run-a-scripted-page-in-a-window) opens the [exposure timer](../examples/script-exposure.html) in a separate `srvr-script-preview` window. Its [script](../examples/script-exposure.js) counts down from five, supports cancel and restart, and blocks the offline preview until the countdown completes. The same executable accepts the earlier click and form cases. The [desktop host](architecture.md#interactive-script-preview) reuses the viewer’s controls, text handling, keyboard navigation, zoom and painting. It does not create a site or network transport. The interpreter and trusted page run in the same process.
+
+- The [clock checks](../tests/test_script_timers.c) distinguish idle, due and future work. Advancing time before input fixes the case where a click after a long idle period would schedule its callback against the last timer’s clock. A rejected clock update leaves pending timers intact.
+- The [window tests](../tests/test_script_window.c) use synthetic SDL events, a controlled clock and the real display surface. They check cancellation, the 24 and 25 ms timer boundary, a 30-second idle interval, interrupted and restarted countdowns, early and successful form previews, Escape dismissal and a 150% zoom round trip. Opening the same timer in the ordinary site viewer leaves “Scripts required” visible.
+- The [error and event loop tests](../tests/test_script_window_errors.c) run a real 20 ms timeout and publish its microtask before a queued quit event. An uncaught listener or timer error appears in the notice and terminal. A later timer succeeds without replaying the failed task. Closing with pending work also passed. The [CLI checks](../tests/check_script_preview.cmake) exercise usage, path and load failures and second-script diagnostics.
+- All eleven Mac configurations passed **925 checks with no skips**. Fifteen focused tests passed three sanitizer repeats. Mac `leaks` reported zero leaked bytes in twelve Release tests, including both SDL window tests on the dummy driver. Symbol checks found no interpreter in any ordinary viewer or the core archive. The preview target is absent from the headless and testing-disabled builds. SrvrUI and SrvrOS remain unchanged.
+- The two window tests also passed on Cocoa in Debug and sanitizer builds and with the AppKit adapter in Debug, atlas Release and sanitizer builds. The eleven Debug and sanitizer window captures matched byte for byte. Initial capture review exposed unsupported two-value padding in the example. The final page uses uniform padding and was inspected at 800, 520 and 320 logical pixels. These checks use programmatic input. Human VoiceOver qualification remains open.
+
+### Native window startup
+
+With SDL 3.4.12 on this Mac, a wrapped 800 × 600 point AppKit window and SDL both reported the expected dimensions after creation and show. Calling `SDL_SetWindowMinimumSize(320, 160)` then shrank the content to the minimum, giving SrvrUI a 320 × 160 canvas and 640 × 320 backing pixels. A paired probe passed width and height to [SDL_CreateWindowWithProperties](https://wiki.libsdl.org/SDL3/SDL_CreateWindowWithProperties) as well as to AppKit. The minimum then left the window at 800 × 600 with 1600 × 1200 backing pixels. The [adapter](../apps/viewer/appkit_window.m), ordinary viewer and preview now share the requested size.
+
+The [native check](../tests/test_appkit.m) compares native content, SDL dimensions, surface pixels, canvas, page and the field’s screen coordinates before any explicit resize. The [preview checks](../tests/script_window_helpers.h) also enforce startup dimensions before exercising user resizes. The five initial images that differed previously now match ordinary Cocoa.
+
+### Live control values
+
+The [observing log](../examples/script-report-form.html) reads committed text and the selected option, validates a submission and previews a local POST. Run the [Mac walkthrough](../README.md#run-a-scripted-page-in-a-window) to try it. [Control values](architecture.md#live-form-values) are read-only in the script host.
+
+- The [binding tests](../tests/test_script_controls.c) cover IME composition, Unicode including surrogate pairs, decoded values, selected disabled options, empty lists, callback ordering, unsupported writes, navigation and interruption during conversion.
+- The [window check](../tests/test_script_report_window.c) clears the target, verifies that submission is blocked, enters Mars, picks Hazy and checks the encoded body `target=Mars&sky=hazy`. A 320 × 240 capture showed the warning scrolled out of view at submission. Moving the summary above the button keeps the feedback together with the action. The narrow notice can truncate the encoded body. Widening the window reveals it.
+- All eleven configurations passed **944 checks with no skips** for the sizing and form changes. Seventeen focused checks passed three sanitizer repeats. Mac `leaks` reported zero leaked bytes in fourteen Release tests. Seventeen display captures matched byte for byte across ordinary and AppKit Cocoa in Debug and sanitizer builds. The AppKit atlas build also passed both native window scenarios and the error loop.
+
+### Native actions in the script preview
+
+The [AppKit script test](../tests/test_appkit_script.m) edits the observing log, opens the native accessibility menu, chooses Hazy, submits the form and checks that retained controls stop responding after teardown. A second case performs a native press after 1.2 seconds without SDL input. Before the fix, the first countdown value had already expired by the next turn. AppKit can deliver the press inside an SDL wait. The [preview loop](../apps/script/preview.c) now advances the clock just before native actions and leaves timer execution and publication to the event loop.
+
+After the clock change, **45 focused checks** passed across ordinary Debug and sanitizer builds and AppKit Debug, atlas Release and sanitizer builds. The testing-disabled AppKit viewer still builds without interpreter symbols. These tests invoke AppKit programmatically.
+
+### Local embedding package
+
+The [Mac walkthrough](../README.md#embed-or-test) builds the static **0.1.0** Development package and two independent applications. Use [the embedding guide](embedding.md) for component names, ownership, event handling and compatibility. The [install rules](../cmake/Install.cmake) generate package metadata with [CMake’s package helpers](https://cmake.org/cmake/help/latest/module/CMakePackageConfigHelpers.html). The [core and renderer exports](../cmake/SrvrBrowserConfig.cmake.in) can be loaded separately. Core-only clients do not need SrvrUI. No script or transport target is exported.
+
+- The [relocation check](../tests/check_install.cmake) moves the install tree into a path containing spaces and builds the [two-view program](../examples/embed/main.c) from the installed sources. It exercises pixels, text, allowed and rejected navigation, survival after destroying the other view, reflow and reinitialization. Desktop configurations also compile the [viewer sample](../cmake/ViewerExample.cmake.in) and run its link test out of tree.
+- A Release build with tests and the desktop host disabled used standalone SrvrUI `7ddcbd3` built without SDL. All three [C++17 consumer](../tests/package/smoke.cpp) modes passed against copies of the relocated packages. Dynamic dependencies showed no SDL linkage. The core test used a measurement callback, the site provider and accessibility. The other modes also linked the canvas and optional Core Text calls. A separate atlas-only Ninja Multi-Config build passed with custom library, include and data directories.
+- An independent Release viewer built from a moved installation passed the dummy driver test. On Cocoa, the keyboard and the wrapped link both reached offset 690 and returned to the top. The three captures show the original page, focus highlight and lighthouse. Its executable has no interpreter, curl transport or private font adapter.
+- The eleven Mac configurations ran **955 passed, 0 failed and 3 skipped**. All eleven relocated installation tests passed. Each AppKit configuration skipped `appkit_input` because the window could not gain foreground focus. The Mac session was locked and isolated retries also skipped. This check passed at the preceding checkpoint. Rerun it in an unlocked session. The other native checks passed. Both standalone interpreter suites passed 9/9.
+- The README builds ran from the installed samples. The C and C++ clients each reported zero leaked bytes under Mac `leaks`. A component probe rejected an incompatible minor, a newer patch, an unknown component and required Core Text on an atlas-only prefix. Optional Core Text and the default renderer behaved as documented.
+
+This qualifies the local development package on this Mac. Windows, Linux and SrvrOS builds remain unverified. A project license decision is still needed before external distribution. Human VoiceOver qualification remains open.
+
+### Trusted child renderer
+
+The [Mac command](../README.md#render-a-page-in-a-child-process) renders a local HTML file through a private child process. The [process boundary](architecture.md#renderer-process-boundary) separates application file access from page parsing and painting in this experiment. The installed library and interactive viewers are unchanged. The helper runs as the same user. No untrusted or remote content has been enabled.
+
+- [Wire tests](../tests/test_render_wire.c) check the message bytes, identity, dimensions, lengths, scroll and color format. A [separate Python sender](../tests/check_renderer_child.py) uses fragmented writes and checks three valid frames and sixteen rejected requests, including a truncated body and extra bytes.
+- [Host tests](../tests/test_renderer.c) compare every pixel against the in-process atlas at 800 × 600, 320 × 240 scrolled by 150 and 1024 × 768. An early build reported success with null pixels when spawning a directory failed. A probe reproduced the return value and verified the corrected failure status. The test keeps this case alongside stale replies, failed exits, partial frames, excessive lengths, invalid colors, timeouts before and after EOF, parser rejection, six fresh renders and descriptor and child cleanup.
+- [Cancellation](../tests/test_renderer_cancel.c) interrupts blocked reads and exit waits with an independent pipe. The caller keeps the signal and last complete frame. The [queue test](../tests/test_renderer_queue.c) supersedes a five-second stall with 100 submissions using the same ID. It checks the latest size, invalid submissions, copied input, reflow, wake callbacks, recovery and teardown while a child is stalled.
+- [CLI checks](../tests/check_render_cli.py) cover the exact 1 MiB boundary, regular files, dimensions, failure status and launching through a symlink from another directory. Four PPM captures were identical in Debug, headless Release and sanitizer builds. They show the wide and scrolled first page, a form and a scripted page that remains at “Scripts required”. The parent has no engine or SrvrUI symbols. Neither executable links SDL, a network transport or the interpreter.
+- All six process checks passed in each of eleven Mac configurations. The four full suites and seven focused runs, including the subsequent queue checks, recorded **437 passed, 0 failed and 1 skipped**. The locked Mac could not give `appkit_input` foreground focus. The five initial tests passed three ASan/UBSan repeats. The queue passed five ASan/UBSan repeats and a separate ThreadSanitizer run against Release helpers. Mac `leaks` found zero leaked bytes in the four C test hosts.
+
+### Read-only renderer window
+
+The [desktop preview](../README.md#render-a-page-in-a-child-process) now renders through the [queue](../apps/renderer/queue.h). File selection, input events, status, Stop, Retry and the last complete page stay in the parent. The [window host](../apps/renderer/window.c) links SrvrUI and SDL3 without the browser core, script runtime or transport. The ordinary viewer and installed package retain their existing behavior.
+
+- [Presentation checks](../tests/test_renderer_window.c) compare the child frame, SrvrUI canvas and a surface sample for every page pixel against an independent atlas render. They cover 800 × 600 and 320 × 240 windows, fractional wheel input, keyboard scrolling, direction changes, disabled wake events and a reflow that corrects the old end position. Cocoa used a 1600 × 1200 backing surface at startup. The dummy surface was 800 × 600.
+- [Recovery checks](../tests/test_renderer_window_errors.c) exercise startup failure, timeout, crash, rejection, stale reply, Stop, Escape, Retry and closing during a post-reply stall. They compare the retained frame and visible canvas after failure. Releasing a held Stop after completion leaves the finished page alone. The [executable test](../tests/check_renderer_window.py) checks file rejection, video startup failure, a dummy-driver BMP containing the page banner and clean shutdown.
+- In six one-second dummy-driver trials, 120 wheel events of two pixels each on a 300-paragraph page cancelled every intermediate render. The window now combines further movement in the same direction while letting the active render finish. The same trials showed 80–81 intermediate frames with a Debug child and 97–102 with a Release child. All six finished at 240 pixels with exact atlas output. These are local observations. The regression test checks intermediate progress and the final offset without a speed threshold.
+- Eleven full Mac suites recorded **1,045 passed, 0 failed and 3 skipped**. All 90 renderer checks and all eleven installation tests passed. Only `appkit_input` skipped in the three AppKit configurations while the Mac was locked. The desktop programs were absent in all three headless builds. The two builds with testing disabled excluded the process experiment.
+- After the wheel fix all 24 window checks passed again across eight desktop configurations. Both Cocoa tests passed and all three window checks passed three ASan/UBSan repetitions. ThreadSanitizer passed the fault and shutdown test. Mac `leaks` found zero leaked bytes in both dummy-driver C hosts.
+
+### Reload and child accounting
+
+[Reload or Command-R](../README.md#render-a-page-in-a-child-process) reads the original local path on the parent worker. The [window](../apps/renderer/window.c) commits the new bytes, frame and top position together. Stop, file errors, page rejection and failed children leave the earlier page intact. The [architecture record](architecture.md#renderer-process-boundary) covers path semantics, ownership, concurrent saves and measurement limits. The initial file read still precedes video startup. A filesystem call blocked inside the OS can delay the worker even after cancellation.
+
+- The [file queue](../tests/test_renderer_queue_file.c) checks source ownership, read failures, supersession and shutdown. The [real window test](../tests/test_renderer_window_reload.c) changes the working directory, removes and replaces the file, and tries empty, oversized, directory, FIFO and deeply nested input. It compares each successful page with the in-process atlas and checks the committed bytes after rejection. Retry and Command-R each reset a scrolled page to the top. Resizing after another disk edit still shows the committed version.
+- The [replacement test](../tests/test_renderer_window_replace.c) supersedes a stall and an unread completion. It changes the file again between a successful render and a resize. Only the previously read candidate reaches the new viewport. Escape discards a staged candidate. Cocoa and dummy runs of all four desktop C tests passed. Captures show the same scrolled content before and after file removal, followed by the updated report.
+- The [stress check](../tests/test_renderer_reload_stress.c) races 20 file jobs with atomic replacement by a writer thread. It compares every returned source and pixel to one of two known pages and checks cancellation and recovery with an input 128 bytes below 1 MiB. In the headless Release run 21 children started and all 21 were reaped. Together they used 48,642 microseconds of CPU. The largest individual peak resident size was 3,768,320 bytes. These observations depend on the workload and build.
+- The [measurement test](../tests/test_renderer_usage.c) checks per-child and cumulative accounting through invalid requests, failures, timeouts, cancellation and teardown. The parent collects final usage at reap. An unavailable file starts no process. All six repeated wheel trials still showed intermediate progress and exact final pixels at offset 240.
+- Eleven full Mac suites recorded **1,094 passed, 0 failed and 3 skipped**. All 139 renderer and eleven installed consumer checks passed. Only `appkit_input` skipped on the locked Mac. All 14 renderer checks passed three ASan/UBSan repetitions. The file queue, stress, usage and staged replacement tests passed ThreadSanitizer with Release helpers. Mac `leaks` reported zero leaked bytes in the five new C test hosts.
+
+### Sandboxed offscreen service
+
+The [optional Release build](../README.md#try-the-macos-xpc-renderer) produces an offscreen CLI and a protocol test bundle on macOS. The [architecture record](architecture.md#macos-xpc-renderer) describes the local signatures, entitlement, message validation and remaining trust assumptions. Both services reuse the [same painter](../apps/renderer/paint.c) as the single-use child. No XPC dependency enters the installed library or ordinary viewer.
+
+- The [bundle check](../tests/check_xpc_bundle.py) verified both nested services and both enclosing signatures. Each service had only the App Sandbox entitlement. Dependency and symbol checks found no SDL, curl or script runtime in the services and no engine or toolkit in the CLI parent.
+- The [protocol client](../tests/test_renderer_xpc.c) read a generated build-tree marker before connecting. Its service requires a permission error opening the same file before it accepts work. The client observed a different process ID. It compared every pixel with the in-process atlas at 800 × 600, scrolled 320 × 240, maximum 1024 × 768 and the 1 MiB input boundary. The test service also delayed a reply and dropped a connection. Both failures retained the earlier pixels and a fresh connection succeeded.
+- Malformed dictionaries, truncated data, invalid geometry and a page over the depth limit were rejected. The [reply tests](../tests/test_renderer_xpc_decode.c) checked stale or inconsistent metadata, field types, sizes and pixel encoding. Four PPM images from the CLI matched the single-use child byte for byte, including a form and a page whose script stayed inactive.
+- Twelve full Mac suites recorded **1,175 passed, 0 failed and 3 skipped**. All 152 renderer checks and twelve installed consumer checks passed. Only `appkit_input` skipped on the locked Mac. All four XPC tests passed five consecutive runs in the SDL-free configuration and passed with the README toolkit prefix. The protocol client passed ThreadSanitizer against a Release service. Mac `leaks` found zero leaked bytes in the client and decoder test. The original child, host and CLI checks passed three ASan/UBSan repetitions.
+
+This verifies one file denial in the protocol test service. It does not establish a general filesystem or network access policy. Both render paths remain restricted to trusted local content.
+
+### XPC window preview
+
+The [desktop build](../README.md#try-the-macos-xpc-renderer) adds `SrvrRenderWindow.app` and a separate window test bundle. The window uses the existing file and scrolling code. A [cancellable client](../apps/renderer/xpc/client.c) checks the borrowed pipe and one monotonic deadline through reply decoding. The [architecture record](architecture.md#macos-xpc-renderer) describes ownership and cancellation. The original window still uses single-use children. The installed API remains unchanged.
+
+- The [window tests](../tests/test_renderer_xpc_window.c) exercise a preexisting signal, a closed pipe writer, invalid descriptors, interrupted reply waits, Stop, replacement, lost connections, recovery and closing during a delayed reply. A rejected helper path and zero child counters check the XPC transport selection. Starting the unbundled executable separately on the dummy driver showed “Renderer failed” and Retry without a page. The bundled executable showed the expected banner.
+- Presentation and reload passed on both Cocoa and SDL's dummy driver. All 18 captured bitmaps matched the corresponding single-use window captures byte for byte. The Cocoa backing surface was 1600 × 1200. In three one-second dummy trials on a 300-paragraph page, the window presented all 120 two-pixel wheel updates during the trial and ended at offset 240 with exact atlas pixels. These are observations on this Mac.
+- Thirteen full Mac suites recorded **1,288 passed, 0 failed and 3 skipped**. All 174 renderer checks and thirteen installed consumer checks passed. Only `appkit_input` skipped while the Mac was locked. All eight desktop XPC tests passed three repeated runs, including checks of four bundles and their nested services. The instrumented host passed ThreadSanitizer for presentation, reload and recovery against a Release service. Mac `leaks` reported zero leaked bytes for those three host runs.
+
+**Backlog before admission control.** The service could continue working after the host stopped waiting. A local test client sent four requests with a simulated 1.3-second service delay and a 100 ms client deadline each. The following small page missed its three-second deadline as well. The old pixels remained intact. A final request with a longer deadline succeeded 5.37 seconds into the trial. Abandoned jobs delayed a later page.
+
+### Bounded service work
+
+The [XPC service](../apps/renderer/xpc/service.c) admits one active and one waiting job per process. New work beyond that gets an explicit busy reply. The [window](../README.md#try-the-macos-xpc-renderer) offers Retry. Disconnecting frees a waiting slot when the event arrives. Active work checks for cancellation between stages. See [ownership and limits](architecture.md#macos-xpc-renderer).
+
+- Repeating the four abandoned requests ten times, the next page took 876–892 ms in every trial and always met its three-second deadline. The simulated delay already underway still ran to completion.
+- The [admission test](../tests/test_renderer_xpc_admission.c) holds the active job, fills the waiting slot and observes the full response. Disconnecting the waiter admits a replacement. A separate run disconnects the active job and the queued page renders. Counters and peer identity check that the dropped waiter never started, the active cancellation was observed and recovery used the same process.
+- [Painter checks](../tests/test_renderer_paint.c) stop at each of five checkpoints, reject without a partial frame and recover with byte-identical pixels. A local preview service rendered all six test-control IDs as ordinary pages. The [decoder tests](../tests/test_renderer_xpc_decode.c) distinguish a valid busy response from plain rejection, stale identity, false flags, extra fields and wrong types.
+- With both slots full, a file reload at offset 40 retained the original document and displayed “Renderer busy”. Retry showed the new report at the top. Every page pixel in the busy capture matched the scrolled single-use renderer on Cocoa and the dummy driver. Three one-second wheel trials on the dummy driver each presented 120 updates with exact final pixels.
+- ThreadSanitizer initially reported a race during pending-job cleanup when handlers relied on a serial XPC target. The installed SDK documents that ordering, but the run did not establish it. Handlers now synchronously submit only admission and disconnect handling to the coordinator. Painting stays on its own queue. The same instrumented sandboxed service then passed 100 consecutive admission scenarios with ThreadSanitizer configured to halt on errors. The protocol and desktop clients passed separate ThreadSanitizer runs. Mac `leaks` reported zero leaked bytes across five test host runs.
+- Thirteen full Mac suites recorded **1,301 passed, 0 failed and 3 skipped**. All 187 renderer checks and thirteen installed consumer tests passed. Only `appkit_input` skipped while the Mac was locked. The two XPC suites were rerun after the synchronization change. The original process, child, CLI and painter passed three ASan/UBSan repeats.
+
+### CSS matching work
+
+The [renderer](../apps/renderer/paint.c) now limits selector matching and cascade work to 8,388,608 units per frame in the single-use child and the sandboxed service. The [accounting rules](architecture.md#renderer-process-boundary) cover selector groups, ancestors, term scans and declaration visits. The matcher polls for cancellation every 4,096 units. The public API and ordinary viewer retain their previous behavior.
+
+The choice of workload came from the headless Release build. With 1,024 paragraphs, 32 rules each containing a single nonmatching class selector took 0.77–0.82 ms to load in three trials. Grouping 32 selectors per rule took 13.65–25.18 ms. At 2,048 paragraphs and 64 groups of 32, loading took 50.97–60.61 ms and layout took 1.34–1.44 ms. A rule count alone misses that cost.
+
+- The [core tests](../tests/test_css_budget.c) measure work for individual documents and retry with the exact allowance, one unit less and zero. Failed replacements retain the previous text, selection, commands and memory usage. A failed media-query reflow leaves the original geometry in place. Both recover on the next successful operation.
+- The [generated document](../tests/renderer_css_work.h) contains 2,048 paragraphs and 64 rules of 32 selectors each. Its 79,119 bytes fit the existing file and structural limits. The ordinary viewer's core loads and lays it out. It costs 12,607,488 units. The largest cost across 26 single-file examples and fixtures at widths of 320 and 800 was 4,614 units. The renderer allowance leaves room for that corpus while rejecting the larger workload. It does not cap parsing, layout or painting time.
+- The [painter test](../tests/test_renderer_paint.c) checks that half of the repeated paragraphs fit in a single pass. A media query triggers a second pass which shares the same allowance and runs out. Both process transports reject the full page and subsequently render a valid one. The [window test](../tests/test_renderer_window_reload.c) retains the original page at offset 40 after rejection. On Cocoa and the dummy driver every displayed page pixel matched the scrolled reference. Retry displayed the replacement at offset zero.
+- The [XPC test](../tests/test_renderer_xpc_admission.c) waits for an explicit acknowledgement that the worker reached a poll during CSS matching. It then disconnects that client and verifies that the queued page completes in the same service. This scenario ran in 100 consecutive admission cycles with the sandboxed service instrumented by ThreadSanitizer. The separately instrumented protocol client also passed. All eight desktop XPC tests passed three repeats.
+- Both commands produced matching checksums for all 52 pre-change frames from the 26 files. In a separate seeded comparison, 4,096 combinations of selector lists, case, class whitespace and ID lengths around 64-byte boundaries matched the previous core byte for byte in both ordinary and budgeted rendering. The comparison included page height and all atlas pixels.
+- Thirteen Mac configurations recorded **1,314 passed, 0 failed and 3 skipped**, including 187 renderer and thirteen installed consumer checks. Only `appkit_input` skipped while the Mac was locked. CSS, media reflow, the budget test, the painter, the process host, the child and CLI tests each passed three ASan/UBSan runs. Mac `leaks` reported zero leaked bytes for the budget, painter and admission clients.
+
+### Paint work
+
+The child and XPC service now [charge for visible painting and command traversal](architecture.md#renderer-process-boundary). In five Release child CLI trials at 1024×768, 512 overlapping full-size fills took a median 401 ms before the change. Moving them beyond the right edge reduced the median to 11 ms. Both files fit in 6 KiB. With the allowance, the visible case produced no output and took a median 74 ms to reject in the child and 83 ms over XPC. These are local observations, not time limits.
+
+- Both transports painted 84 visible layers with every RGB byte checked and rejected 85. They also accepted 512 offscreen layers or 512 layers scrolled up by 704 pixels. Scrolling by only 512 pixels left enough visible to trigger rejection. A subsequent small page succeeded.
+- [Painter accounting tests](../tests/test_paint_budget.c) cover the exact limit, one unit short, nested clips, cancellation before a fill, equal logical cost at 1× and 2×, and 8,192 traversal commands. The [renderer tests](../tests/test_renderer_paint.c) use a [2,048-layer page](../tests/renderer_paint_work.h) to check rejection, cancellation and all output pixels for smaller visible regions.
+- The [XPC admission test](../tests/test_renderer_xpc_admission.c) pauses within painting, disconnects the client and checks the queued frame in the same service process. The XPC protocol and window reload tests passed 20 consecutive repeats each. [Window recovery](../tests/test_renderer_window_reload.c) retained the previous page and scroll on rejection. Retry showed the replacement. The child and XPC captures agreed byte for byte on each of Cocoa and the dummy driver. Seven leak checks reported zero leaked bytes.
+- An initial Release run failed in `renderer_queue_file` without identifying the job. Delaying the host half-close by 30 ms in a temporary build reproduced an unexpected failure on job 1 with “Socket is not connected”. The [test child](../tests/renderer_fault.c) could reply and exit before request EOF. It now waits for EOF like the [real renderer](../apps/renderer/main.c). The delayed case and five stock Release repeats passed. The original failure is consistent with this race. Production transport and test timeouts are unchanged.
+- Thirteen Mac configurations recorded **1,484 passed, 0 failed and 3 skipped**, including all 187 renderer and thirteen installed consumer tests. Only `appkit_input` skipped on the locked desktop. Thirty-three tests each passed three ASan/UBSan runs. All 70 stored frame checksums matched through both transports. Three report pages passed 6,253 layouts each in three builds.
+
+### Request completion
+
+One AppKit run of [reload stress](../tests/test_renderer_reload_stress.c) failed after 10.23 seconds without logging the result ID or status. Thirty isolated repeats and the full AppKit rerun passed. A temporary instrumented host reproduced a timeout once in 100 runs with four clients in parallel. The parent had already half-closed its socket and waited 9,998 ms for the reply header to a 1,048,448-byte request. In another 200 runs, a one-second diagnostic signal caught the child waiting for request EOF three times. All three replies arrived immediately after the signal.
+
+The [child and test helper](../apps/renderer/request_end.h) now check for EOF using a nonblocking receive. When the socket would block, they wait for readiness and recheck at least every 100 ms while scheduled. Only an actual EOF succeeds. The parent deadline is unchanged. The temporary build passed 400 parallel stress runs with the same host instrumentation. [Protocol tests](../tests/check_renderer_child.py) delay the half-close beyond a recheck interval on a large request and verify rejection of a late trailing byte. The stress test now reports the job, status, elapsed wait and child totals on failure. After integration, four concurrent clients completed 100 stock runs and reaped all 2,100 children.
+
+## Mac verification on December 23, 2026
+
+The final thirteen Mac configurations recorded **1,626 passed, 0 failed and 3 skipped**. This includes 189 renderer checks and thirteen installed consumer checks. Each AppKit configuration skipped only [foreground input](../tests/test_appkit_input.m) because its window could not gain focus while the session was locked. The remaining native checks passed.
+
+The browser uses standalone SrvrUI `7ddcbd3`. The [first local page](../tests/fixtures/first-page.html) still opens, reflows and scrolls in a clean Debug build. Cocoa and SDL’s dummy driver agreed on the page height at 800px (421px) and 320px (443px). The 320 × 240 viewport reached the last line at offset 203. The [window test](../tests/test_window.c) compared every backing pixel with an offscreen replay at 1× and 2×. All 133 clean-build tests passed.
+
+- **Rendering.** Both renderer transports reproduced 84 stored frame checksums and agreed with the SDL-free child on seven ferry views. The new [repeatable comparison](../tests/check_renderer_parity.py) checks 20 views of nine pages, including widths 440 and 441 at the ferry breakpoint. A one-pixel change and a truncated PPM both produced the expected diagnostics. A fresh build of only the documented [XPC bundle target](../README.md#try-the-macos-xpc-renderer) passed all five XPC checks.
+- **Repeated rendering.** The comparison passed three repeats in both XPC configurations. A further desktop run repeated the comparison, XPC window reload and child reload stress 30 times each. All 600 frame pairs matched, each window reloaded and each stress run reaped every child it started.
+- **Embedding.** The [relocation test](../tests/check_install.cmake) now compares the guide and both license notices to their source bytes. It also passed with custom install paths containing spaces. The [C++17 client](../tests/package/smoke.cpp) checked decoded text, accessibility and the hit boundaries of a right-aligned link in core, SrvrUI and Core Text modes. All three clients ran from the relocated Release package without SDL and reported zero leaked bytes.
+- **Mac paths.** Both installed applications built from a relocated `Musée 東京/lecteur local` prefix. The offscreen example wrote both views to one image. In the Cocoa sample, keyboard activation and a click on the wrapped link each reached offset 690 and returned to the top. Renaming the timetable to `Traversée 南.html` preserved all five viewer captures and the 440px child and XPC frames.
+- **Additional checks.** Each of 48 selected tests passed three ASan/UBSan runs. Sixteen atlas Release test programs reported zero leaked bytes. The Release and sanitizer builds of the standalone interpreter each passed all nine tests. These runs and the clean build are separate from the configuration totals.
+
+### Next Mac checkpoint
+
+Resume M6 in an unlocked Mac session. Run the [AppKit checks](../README.md#try-the-mac-accessibility-bridge), confirm that `appkit_input` runs, then try the report form with VoiceOver and a physical input method. Check spoken focus, composition cancellation, correction of invalid input, and announcement of the submission result. The in-process tests cannot establish these results.
+
+Keep the ordinary viewer on trusted local pages and the optional network host on controlled loopback. M8 still needs limits for other stages, web policy, peer and distribution review, and broader platform checks before untrusted browsing. Windows, Linux and SrvrOS remain unverified. A project license decision remains open before external distribution.

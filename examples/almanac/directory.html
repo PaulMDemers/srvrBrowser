@@ -1,0 +1,44 @@
+<!doctype html>
+<title>Evening directory / Night Almanac</title>
+<link rel="stylesheet" href="reading.css">
+<style>
+  header h1 { font-size: 26px; }
+  .entries { display: grid; grid-template-columns: 1fr; gap: 12px 16px; margin-top: 16px; }
+  .entry { background-color: #edf3f9; padding: 14px; }
+  .entry h2 { margin: 6px 0 10px; }
+  .entry p { margin: 0; }
+  .entry .label { font-size: 14px; color: #71401a; }
+  .field { background-color: #e7f3ef; }
+  .field a { color: #19554b; }
+  @media (min-width: 560px) {
+    .entries { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+<main>
+  <header>
+    <p>NIGHT ALMANAC / INDEX</p>
+    <h1>Evening directory</h1>
+  </header>
+  <div class="entries">
+    <section class="entry">
+      <p class="label">01 / ESSAY</p>
+      <h2><a href="index.html">The quiet hour</a></h2>
+      <p>Watch the swifts disappear over the orchard as the first stars come out.</p>
+    </section>
+    <section class="entry field">
+      <p class="label">02 / FIELDWORK</p>
+      <h2><a href="stations.html">Station guide</a></h2>
+      <p>Choose a spot to watch the ridge.</p>
+    </section>
+    <section class="entry">
+      <p class="label">03 / REFERENCE</p>
+      <h2><a href="key.html">Observation key</a></h2>
+      <p>Read the times and compass points in a field log.</p>
+    </section>
+    <section class="entry field">
+      <p class="label">04 / FIELDWORK</p>
+      <h2><a href="index.html#method">Sketch at dusk</a></h2>
+      <p>Draw the skyline twice and compare the light.</p>
+    </section>
+  </div>
+</main>

@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Framing the hills / Still</title>
+<style>
+  body { padding: 18px; color: #183f37; background-color: #faf7ef; }
+  main { max-width: 540px; margin: 0 auto; }
+  header { margin: 10px 0 18px; }
+  header p { color: #914725; font-size: 14px; margin-bottom: 6px; }
+  h1 { font-size: 28px; }
+  figure { margin-bottom: 28px; }
+  img { display: block; width: 100%; height: auto; }
+  figcaption { margin-top: 10px; }
+  h2 { font-size: 18px; margin-bottom: 4px; }
+  figcaption p { color: #405c57; }
+  .frame { height: 160px; }
+  .fit { object-fit: contain; background-color: #193f37; }
+  .crop { object-fit: cover; }
+  .strip { max-height: 56px; overflow: clip; }
+  a { color: #914725; }
+</style>
+<main id="start">
+  <header>
+    <p>STILL / VISUAL STUDY 03</p>
+    <h1>Framing the hills</h1>
+  </header>
+  <figure>
+    <a href="#crop"><img width="216" height="88" src="assets/landscape.bmp" alt="Amber sun above green hills"></a>
+    <figcaption>
+      <h2>The whole valley</h2>
+      <p>The print grows with the page. Select it to jump to the close crop.</p>
+    </figcaption>
+  </figure>
+  <figure>
+    <img class="frame fit" src="assets/landscape.bmp" alt="The full print on a dark mat">
+    <figcaption>
+      <h2>Inside a frame</h2>
+      <p>Keep all four edges. As the window narrows, the dark mat moves from the sides to the top and bottom.</p>
+    </figcaption>
+  </figure>
+  <figure id="crop">
+    <img class="frame crop" src="assets/landscape.bmp" alt="A closer view of the hills">
+    <figcaption>
+      <h2>A close crop</h2>
+      <p>Fill the same frame from edge to edge. Notice how the sun moves toward the edge as the view changes.</p>
+    </figcaption>
+  </figure>
+  <figure>
+    <div class="strip"><a href="#start"><img src="assets/landscape.bmp" alt="The top strip of the print"></a></div>
+    <figcaption>
+      <h2>A strip of sky</h2>
+      <p>Only the top of the print shows through this opening. Select the strip to return to the full view.</p>
+    </figcaption>
+  </figure>
+  <p style="margin-bottom:12px"><a href="ridge.html">Walk the West Ridge</a></p>
+  <a href="index.html">Read the field journal</a>
+</main>

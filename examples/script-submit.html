@@ -1,0 +1,18 @@
+<!doctype html>
+<title>Observation submission</title>
+<style>
+  body { background-color: #f4f5ef; color: #1c3634; padding: 20px; }
+  .pending { background-color: #d9e8db; color: #1c3634; padding: 12px; }
+  .required { background-color: #8c3928; color: #ffffff; padding: 12px; }
+  .complete { background-color: #246b4a; color: #ffffff; padding: 12px; }
+  #report { margin-bottom: 12px; }
+  form p { margin-bottom: 12px; }
+</style>
+<script defer src="script-submit.js"></script>
+<h1>Observation report</h1>
+<p id="report" class="pending">Pending</p>
+<form id="observation" method="post" action="/observations">
+  <p><input type="checkbox" id="moon" name="moon" value="yes">
+  <label for="moon">I confirm this observation</label></p>
+  <button id="record" name="action" value="record">Record observation</button>
+</form>

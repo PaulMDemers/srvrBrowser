@@ -1,0 +1,358 @@
+#include "binding.h"
+#include "core/utf8.h"
+#include <stdlib.h>
+#include <string.h>
+
+static bool attach(program *p, void *owner) {
+    sb_view *view = owner;
+    if (!view || !view->doc.count)
+        return js_fail(&p->s, SB_SCRIPT_INVALID, 0, "expected a committed document");
+    dom_binding *dom = js_reserve(p, 1, sizeof(*dom), 0);
+    if (!dom) return false;
+    sb_document_attach(view, &dom->ref);
+    p->host.context = dom;
+    return true;
+}
+
+static void detach(void *context) {
+    dom_binding *dom = context;
+    sb_document_detach(&dom->ref);
+    dom_free_listeners(dom);
+    dom_free_timers(dom);
+    dom_drop_jobs(dom);
+    free(dom->classes.bytes);
+    free(dom->text.bytes);
+    free(dom);
+}
+
+static bool valid(const void *context) {
+    const dom_binding *dom = context;
+    return dom->ref.view != NULL;
+}
+
+static const sb_document *document(const program *p) {
+    return &binding_for(p)->ref.view->doc;
+}
+
+static void discard(program *p) {
+    dom_binding *dom = binding_for(p);
+    p->live_bytes -= dom->classes.capacity + dom->text.capacity;
+    free(dom->classes.bytes);
+    free(dom->text.bytes);
+    dom->classes = dom->text = (replacement){0};
+    dom->target = 0;
+}
+
+static void running(program *p, bool active) {
+    binding_for(p)->ref.busy = active;
+    if (!active && p->s.status != SB_SCRIPT_OK) {
+        p->live_bytes -= dom_drop_jobs(binding_for(p));
+        discard(p);
+    }
+}
+
+/* During a task the caller owns its own busy flag. Other realms may
+ * still be polling in the middle of a borrowed string. */
+bool dom_busy(const dom_binding *dom) {
+    sb_view *view = dom->ref.view;
+    if (!view || view->dispatching) return true;
+    for (sb_document_ref *r = view->references; r; r = r->next)
+        if (r != &dom->ref && r->busy) return true;
+    return false;
+}
+
+static bool can_eval(const void *context) {
+    const dom_binding *dom = context;
+    return !dom_busy(dom) && !dom->jobs;
+}
+
+static sb_script_status flush(program *p) {
+    dom_binding *dom = binding_for(p);
+    if (dom_busy(dom) || dom->jobs) return SB_SCRIPT_INVALID;
+    sb_view *view = dom->ref.view;
+    if (!dom->target) return SB_SCRIPT_OK;
+    int failed = sb_document_update(view, dom->target, dom->classes.bytes, dom->text.bytes);
+    discard(p);
+    return failed ? SB_SCRIPT_LIMIT : SB_SCRIPT_OK;
+}
+
+/* Node zero is html. A subtree's descendants are not necessarily adjacent
+ * in storage (head and body are allocated before head's children). */
+static size_t next_node(const sb_document *doc, size_t root, size_t node) {
+    if (doc->nodes[node].first) return doc->nodes[node].first;
+    while (node != root && !doc->nodes[node].next) node = doc->nodes[node].parent;
+    return node == root ? 0 : doc->nodes[node].next;
+}
+
+/* Compare IDs directly against UTF-16 or size/fill a result. None of the
+ * three operations need an intermediate copy of a potentially large tree. */
+typedef struct {
+    const js_string *expected;
+    js_string *output;
+    size_t length;
+    bool mismatch;
+} text_cursor;
+
+static bool append_unit(program *p, text_cursor *c, uint16_t unit, size_t offset) {
+    if (c->expected && (c->length >= c->expected->length || c->expected->units[c->length] != unit))
+        c->mismatch = true;
+    if (c->length == SIZE_MAX || (c->output && c->length >= c->output->length))
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "document text too long");
+    if (c->output) c->output->units[c->length] = unit;
+    ++c->length;
+    return true;
+}
+
+static bool append_text(program *p, text_cursor *c, const char *text, size_t offset) {
+    size_t scalars = 0;
+    while (*text && !c->mismatch) {
+        if (!(scalars++ % 64) && !js_step(&p->s, offset)) return false;
+        size_t available = 0, used = 0;
+        while (available < 4 && text[available]) ++available;
+        uint32_t cp;
+        if (!js_utf8_next(text, available, &used, &cp))
+            return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document text");
+        text += used;
+        if (cp > 0xffff) {
+            cp -= 0x10000;
+            if (!append_unit(p, c, (uint16_t)(0xd800 + (cp >> 10)), offset)) return false;
+            cp = 0xdc00 + (cp & 0x3ff);
+        }
+        if (!append_unit(p, c, (uint16_t)cp, offset)) return false;
+    }
+    return true;
+}
+
+static bool text_content(program *p, size_t root, text_cursor *c, size_t offset) {
+    const sb_document *doc = document(p);
+    const dom_binding *dom = binding_for(p);
+    if (root == dom->target && dom->text.bytes)
+        return append_text(p, c, dom->text.bytes, offset);
+    for (size_t i = doc->nodes[root].first; i; i = next_node(doc, root, i)) {
+        if (!js_step(&p->s, offset)) return false;
+        const sb_node *node = &doc->nodes[i];
+        /* A previously cleared paragraph has no linked child. Count the
+         * replacement at its parent, skipping any old text at the next step. */
+        if (dom->text.bytes && i == dom->target) {
+            if (!append_text(p, c, dom->text.bytes, offset)) return false;
+        } else if (!node->tag && !(dom->text.bytes && node->parent == dom->target) &&
+                   !append_text(p, c, node->text, offset)) return false;
+    }
+    return true;
+}
+
+static bool read_property(program *p, const instruction *key, size_t id, js_value base,
+                          void *payload, js_value *out) {
+    if (payload) return dom_read_event(p, key, base, payload, out);
+    size_t offset = key->offset, length = key->name.length;
+    unsigned method = 0;
+    if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
+    if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
+    if (id >= 2 && js_matches(p, offset, length, "removeEventListener")) method = DOM_REMOVE_LISTENER;
+    if (method) {
+        /* Carry the receiver across argument evaluation, which can itself
+         * call another method or look up a different node. */
+        *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = method,
+                          .receiver = key->token == JS_LPAREN ? id : 0};
+        return true;
+    }
+    if (id < 2 || id - 2 >= document(p)->count)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported document property");
+    size_t index = id - 2;
+    const sb_node *node = &document(p)->nodes[index];
+    /* Reflect attribute presence even when the control is disabled. */
+    if (node->tag && js_matches(p, offset, length, "readOnly") && !strcmp(node->tag, "input")) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = node->readonly};
+        return true;
+    }
+    if (node->tag && js_matches(p, offset, length, "required") &&
+        (!strcmp(node->tag, "input") || !strcmp(node->tag, "select"))) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = node->required};
+        return true;
+    }
+    if (node->tag &&
+        ((js_matches(p, offset, length, "noValidate") && !strcmp(node->tag, "form")) ||
+         (js_matches(p, offset, length, "formNoValidate") &&
+          (!strcmp(node->tag, "button") || !strcmp(node->tag, "input"))))) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = node->novalidate};
+        return true;
+    }
+    if (node->field && (js_matches(p, offset, length, "minLength") ||
+                        js_matches(p, offset, length, "maxLength"))) {
+        int value = js_matches(p, offset, length, "minLength")
+                        ? node->field->min_length : node->field->max_length;
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = value};
+        return true;
+    }
+    if (node->checkbox && js_matches(p, offset, length, "checked")) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = node->checked};
+        return true;
+    }
+    if (node->choice && js_matches(p, offset, length, "selectedIndex")) {
+        size_t selected = node->choice->selected;
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER,
+                          .number = selected < node->choice->count ? (double)selected : -1};
+        return true;
+    }
+    char field[SB_FIELD_CAPACITY];
+    const char *attribute = NULL;
+    if (js_matches(p, offset, length, "id")) attribute = node->id;
+    else if (sb_control_node(node) && js_matches(p, offset, length, "value")) {
+        attribute = sb_control_value(node);
+        /* A host poll between conversion passes can edit the field in place.
+         * The other control strings live unchanged in the document arena. */
+        if (node->field) {
+            memcpy(field, attribute, strlen(attribute) + 1);
+            attribute = field;
+        }
+    } else if (js_matches(p, offset, length, "className")) {
+        const dom_binding *dom = binding_for(p);
+        attribute = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    } else if (!js_matches(p, offset, length, "textContent"))
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element property");
+
+    text_cursor count = {0};
+    if (!(attribute ? append_text(p, &count, attribute, offset)
+                    : text_content(p, index, &count, offset))) return false;
+    js_string *s = js_create_string(p, count.length, offset);
+    if (!s) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = s};
+    text_cursor copy = {.output = s};
+    if (!(attribute ? append_text(p, &copy, attribute, offset)
+                    : text_content(p, index, &copy, offset))) {
+        js_release(p, value);
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+/* Three bytes per UTF-16 unit also covers a four-byte surrogate pair.
+ * Reject values the core cannot store losslessly before handing them off. */
+static bool stage(program *p, replacement *slot, const js_string *s, size_t offset) {
+    if (s->length > (SIZE_MAX - 1) / 3)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "document string too long");
+    p->live_bytes -= slot->capacity;
+    free(slot->bytes);
+    *slot = (replacement){0};
+    size_t capacity = 3 * s->length + 1;
+    char *bytes = js_reserve(p, 1, capacity, offset);
+    if (!bytes) return false;
+    *slot = (replacement){bytes, capacity};
+    size_t used = 0, scalars = 0;
+    for (size_t i = 0; i < s->length; ++i) {
+        if (!(scalars++ % 64) && !js_step(&p->s, offset)) return false;
+        uint32_t cp = s->units[i];
+        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < s->length &&
+            s->units[i + 1] >= 0xdc00 && s->units[i + 1] <= 0xdfff)
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (s->units[++i] - 0xdc00);
+        if (!cp || (cp >= 0xd800 && cp <= 0xdfff))
+            return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "invalid document string");
+        used += sb_encode_utf8(bytes + used, cp);
+    }
+    bytes[used] = 0;
+    return true;
+}
+
+static bool write_property(program *p, const instruction *key, size_t id, js_value value) {
+    size_t offset = key->offset, length = key->name.length;
+    if (id == SIZE_MAX) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "read-only event");
+    if (id < 2 || id - 2 >= document(p)->count || value.kind != SB_SCRIPT_STRING)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected an element and a string");
+    size_t index = id - 2;
+    const sb_node *node = &document(p)->nodes[index];
+    size_t child = node->first ? node->first : node->mutation_text_node;
+    if (!node->tag || strcmp(node->tag, "p") || !child || node->first != node->last ||
+        document(p)->nodes[child].tag)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a text-only paragraph");
+    dom_binding *dom = binding_for(p);
+    if (dom->target && dom->target != index)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "one paragraph per update");
+    dom->target = index;
+    if (js_matches(p, offset, length, "className"))
+        return stage(p, &dom->classes, value.string, offset);
+    if (js_matches(p, offset, length, "textContent"))
+        return stage(p, &dom->text, value.string, offset);
+    return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element write");
+}
+
+static bool global(program *p, const instruction *key, bool write, js_value *value, bool *found) {
+    size_t offset = key->offset, length = key->name.length;
+    unsigned method = 0;
+    if (js_matches(p, offset, length, "setTimeout")) method = DOM_SET_TIMEOUT;
+    else if (js_matches(p, offset, length, "clearTimeout")) method = DOM_CLEAR_TIMEOUT;
+    else if (js_matches(p, offset, length, "queueMicrotask")) method = DOM_QUEUE_MICROTASK;
+    else if (!js_matches(p, offset, length, "document")) return true;
+    *found = true;
+    if (write) return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "read-only host global");
+    if (!method) return js_host_object(p, 1, offset, value);
+    *value = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX,
+                        .method = method, .receiver = 1};
+    return true;
+}
+
+static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
+                        size_t offset, js_value *out) {
+    if (callee.method == DOM_PREVENT_DEFAULT) {
+        dom_event *event = js_host_payload(callee);
+        if (!event) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid event receiver");
+        if (event->cancelable) event->prevented = true;
+        *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        return true;
+    }
+    if (callee.method == DOM_QUEUE_MICROTASK)
+        return dom_enqueue(p, args, argc, offset, out);
+    if (callee.method == DOM_SET_TIMEOUT || callee.method == DOM_CLEAR_TIMEOUT)
+        return dom_timeout(p, callee, args, argc, offset, out);
+    if (callee.method != DOM_GET_ELEMENT)
+        return dom_listen(p, callee, args, argc, offset, out);
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing element ID");
+    if (args[0].kind != SB_SCRIPT_STRING)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a string ID");
+    const js_string *name = args[0].string;
+    if (name->length) {
+        const sb_document *doc = document(p);
+        size_t i = 0;
+        do {
+            if (!js_step(&p->s, offset)) return false;
+            const sb_node *node = &doc->nodes[i];
+            if (!node->tag || !*node->id) continue;
+            text_cursor c = {.expected = name};
+            if (!append_text(p, &c, node->id, offset)) return false;
+            if (!c.mismatch && c.length == name->length)
+                return js_host_object(p, i + 2, offset, out);
+        } while ((i = next_node(doc, 0, i)) != 0);
+    }
+    *out = (js_value){.kind = SB_SCRIPT_NULL};
+    return true;
+}
+
+sb_script_status sb_script_dom_create(sb_view *view, const char *source, size_t length,
+                                      const sb_script_options *options,
+                                      sb_script_realm **out, sb_script_result *result) {
+    static const js_host host = {
+        .global = global, .attach = attach, .detach = detach,
+        .valid = valid, .can_eval = can_eval, .running = running, .flush = flush,
+        .read = read_property, .write = write_property, .call = call_method
+    };
+    return js_realm_create(source, length, options, &host, view, out, result);
+}
+
+sb_script_status sb_script_dom_flush(sb_script_realm *realm) {
+    return js_realm_flush(realm);
+}
+
+/* An escaping exception is reported to the host after delivery. Resource
+ * failures remain terminal, take precedence and roll back staged writes. */
+void dom_invoke(program *p, size_t function, size_t offset, const js_value *argument,
+                js_exception *first_error) {
+    js_invoke_callback(p, function, offset, argument);
+    if (!p->s.uncaught) return;
+    sb_script_result *result = p->s.result;
+    if (first_error->status == SB_SCRIPT_OK)
+        *first_error = (js_exception){p->s.status, result->offset, result->message};
+    p->s.status = SB_SCRIPT_OK;
+    p->s.uncaught = false;
+    result->offset = 0;
+    result->message = "";
+}

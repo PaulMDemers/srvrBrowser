@@ -1,0 +1,149 @@
+#include "core/internal.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static sb_metrics measure(void *context, int size, const char *text) {
+    (void)context;
+    return (sb_metrics){(int)strlen(text) * 8, size, 4};
+}
+static sb_view *base(void) {
+    const char *html = "<title>Old</title><p>Original text</p>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    assert(!sb_view_select(view, 0, 8));
+    return view;
+}
+static sb_style_budget budget(size_t amount) {
+    return (sb_style_budget){.remaining = amount, .until_poll = SB_STYLE_POLL};
+}
+static size_t cost(const char *html) {
+    sb_view *view = base();
+    const size_t allowance = 100000000;
+    sb_style_budget work = budget(allowance);
+    view->style_budget = &work;
+    assert(!sb_view_load_html(view, html, strlen(html)));
+    assert(work.remaining < allowance);
+    size_t used = allowance - work.remaining;
+    view->style_budget = NULL;
+    sb_view_destroy(view);
+    return used;
+}
+static void boundary(const char *html) {
+    size_t used = cost(html);
+    sb_view *view = base();
+    sb_style_budget exact = budget(used);
+    view->style_budget = &exact;
+    assert(!sb_view_load_html(view, html, strlen(html)) && exact.remaining == 0);
+    view->style_budget = NULL;
+    sb_view_destroy(view);
+
+    view = base();
+    sb_node *nodes = view->doc.nodes;
+    sb_command *commands = view->layout.commands;
+    size_t memory = view->used;
+    uint64_t parses = view->parses;
+    sb_style_budget short_by_one = budget(used - 1);
+    view->style_budget = &short_by_one;
+    assert(sb_view_load_html(view, html, strlen(html)) == -1);
+    assert(!strcmp(sb_view_error(view), "CSS work limit exceeded"));
+    assert(view->doc.nodes == nodes && view->layout.commands == commands && view->used == memory &&
+           view->parses == parses && !strcmp(sb_view_title(view), "Old") &&
+           strstr(sb_view_text(view), "Original text"));
+    size_t selection_length;
+    assert(sb_view_selection(view, &selection_length) && selection_length == 8);
+    sb_style_budget zero = budget(0);
+    view->style_budget = &zero;
+    assert(sb_view_load_html(view, html, strlen(html)) == -1);
+    assert(!strcmp(sb_view_error(view), "CSS work limit exceeded"));
+    assert(view->doc.nodes == nodes && view->layout.commands == commands && view->used == memory);
+    view->style_budget = NULL;
+    assert(!sb_view_load_html(view, html, strlen(html)));
+    sb_view_destroy(view);
+}
+static bool stop(void *context) {
+    ++*(unsigned *)context;
+    return true;
+}
+static void cancellation(void) {
+    char html[24000];
+    size_t used = (size_t)snprintf(html, sizeof html,
+        "<style>p,div,span,section,article,aside,h1,h2{color:#123456}</style>");
+    for (int i = 0; i < 600; ++i) {
+        int n = snprintf(html + used, sizeof html - used, "<p class='entry'>item</p>");
+        assert(n > 0 && (size_t)n < sizeof html - used);
+        used += (size_t)n;
+    }
+    sb_view *view = base();
+    sb_node *nodes = view->doc.nodes;
+    sb_command *commands = view->layout.commands;
+    size_t memory = view->used;
+    unsigned polls = 0;
+    sb_style_budget work = budget(100000000);
+    work.cancelled = stop;
+    work.context = &polls;
+    view->style_budget = &work;
+    assert(sb_view_load_html(view, html, used) == -1);
+    assert(polls == 1 && 100000000 - work.remaining >= SB_STYLE_POLL);
+    assert(!strcmp(sb_view_error(view), "CSS matching cancelled"));
+    assert(view->doc.nodes == nodes && view->layout.commands == commands && view->used == memory &&
+           strstr(sb_view_text(view), "Original text"));
+    view->style_budget = NULL;
+    assert(!sb_view_load_html(view, html, used));
+    sb_view_destroy(view);
+}
+static void media_reflow(void) {
+    const char *html = "<style>@media (max-width:250px){p,div{font-size:20px;color:#123456}}"
+                       "@media (min-width:251px){p{font-size:16px}}</style>"
+                       "<div><p>Responsive text</p></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    assert(!sb_view_select(view, 0, 5));
+    sb_node *nodes = view->doc.nodes;
+    sb_command *commands = view->layout.commands;
+    size_t memory = view->used;
+    uint64_t reflows = view->reflows;
+    int height = sb_view_height(view);
+    sb_style_budget zero = budget(0);
+    view->style_budget = &zero;
+    assert(sb_view_layout(view, 180) == -1);
+    assert(!strcmp(sb_view_error(view), "CSS work limit exceeded"));
+    assert(view->doc.nodes == nodes && view->layout.commands == commands && view->used == memory &&
+           view->layout.width == 320 && view->reflows == reflows && sb_view_height(view) == height &&
+           strstr(sb_view_text(view), "Responsive text"));
+    size_t selection_length;
+    assert(sb_view_selection(view, &selection_length) && selection_length == 5);
+    view->style_budget = NULL;
+    assert(!sb_view_layout(view, 180) && view->layout.width == 180);
+    sb_view_destroy(view);
+}
+int main(void) {
+    const char *simple = "<style>p{color:#123456}</style><div><div><p>x</p></div></div>";
+    const char *grouped = "<style>p,span,div{color:#123456}</style><div><div><p>x</p></div></div>";
+    const char *ancestors = "<style>div div p{color:#123456}</style><div><div><p>x</p></div></div>";
+    const char *declarations = "<style>p{color:#123456;background-color:#abcdef;font-size:20px;padding:1px}</style>"
+                               "<div><div><p>x</p></div></div>";
+    assert(cost(grouped) > cost(simple));
+    assert(cost(ancestors) > cost(simple));
+    assert(cost(declarations) > cost(simple));
+    boundary(grouped);
+    boundary(ancestors);
+    boundary(declarations);
+
+    char name[193], short_id[512], long_id[1024], short_class[512], long_class[1024];
+    memset(name, 'a', sizeof name - 1);
+    name[sizeof name - 1] = 0;
+    assert(snprintf(short_id, sizeof short_id, "<style>#a{color:#123456}</style><p id='a'>x</p>") > 0);
+    assert(snprintf(long_id, sizeof long_id, "<style>#%s{color:#123456}</style><p id='%s'>x</p>", name, name) > 0);
+    assert(snprintf(short_class, sizeof short_class, "<style>.needle{color:#123456}</style><p class='a needle'>x</p>") > 0);
+    assert(snprintf(long_class, sizeof long_class, "<style>.needle{color:#123456}</style><p class='%s needle'>x</p>", name) > 0);
+    assert(cost(long_id) > cost(short_id));
+    assert(cost(long_class) > cost(short_class));
+    boundary(long_id);
+    boundary(long_class);
+    cancellation();
+    media_reflow();
+    puts("CSS budget tests passed");
+    return 0;
+}

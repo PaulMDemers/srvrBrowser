@@ -1,0 +1,216 @@
+#include "program.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Charge one step per block of text read or copied, in addition to the
+ * instruction itself. Long comparisons and copies remain interruptible. */
+enum { TEXT_BLOCK = 64 };
+
+js_value js_retain(js_value value) {
+    if (value.kind == SB_SCRIPT_STRING) ++value.string->refs;
+    return value;
+}
+
+void js_release(program *p, js_value value) {
+    if (value.kind != SB_SCRIPT_STRING || --value.string->refs) return;
+    p->live_bytes -= sizeof(js_string) + value.string->length * sizeof(uint16_t);
+    free(value.string);
+}
+
+js_string *js_create_string(program *p, size_t length, size_t offset) {
+    if (length > (SIZE_MAX - sizeof(js_string)) / sizeof(uint16_t)) {
+        js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+        return NULL;
+    }
+    size_t bytes = sizeof(js_string) + length * sizeof(uint16_t);
+    js_string *s = js_reserve(p, 1, bytes, offset);
+    if (s) {
+        s->refs = 1;
+        s->length = length;
+    }
+    return s;
+}
+
+bool js_ascii_string(program *p, const char *text, size_t offset, js_value *out) {
+    size_t length = 0;
+    while (text[length]) {
+        if (!(length % TEXT_BLOCK) && !js_step(&p->s, offset)) return false;
+        if ((unsigned char)text[length] >= 128)
+            return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid diagnostic text");
+        ++length;
+    }
+    js_string *s = js_create_string(p, length, offset);
+    if (!s) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = s};
+    for (size_t i = 0; i < length; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) {
+            js_release(p, value);
+            return false;
+        }
+        s->units[i] = (unsigned char)text[i];
+    }
+    *out = value;
+    return true;
+}
+
+bool js_string_literal(program *p, js_token token, js_value *out) {
+    for (size_t i = 0; i < token.units; i += TEXT_BLOCK)
+        if (!js_step(&p->s, token.offset)) return false;
+    js_string *s = js_create_string(p, token.units, token.offset);
+    if (!s) return false;
+    js_value literal = {.kind = SB_SCRIPT_STRING, .string = s};
+    if (!js_decode_string(&p->s, token, s->units)) {
+        js_release(p, literal);
+        return false;
+    }
+    *out = literal;
+    return true;
+}
+
+/* A primitive's textual form fits in this scratch space for the supported
+ * safe integers and named constants. Avoid locale-dependent formatting. */
+typedef struct {
+    const uint16_t *units;
+    size_t length;
+    uint16_t scratch[24];
+} text;
+
+static bool as_text(program *p, js_value value, text *out, size_t offset) {
+    const char *ascii = NULL;
+    switch (value.kind) {
+        case SB_SCRIPT_STRING:
+            out->units = value.string->units;
+            out->length = value.string->length;
+            return true;
+        case SB_SCRIPT_BOOLEAN: ascii = value.number ? "true" : "false"; break;
+        case SB_SCRIPT_UNDEFINED: ascii = "undefined"; break;
+        case SB_SCRIPT_NULL: ascii = "null"; break;
+        case SB_SCRIPT_NUMBER: {
+            double n = value.number;
+            if (isnan(n)) ascii = "NaN";
+            else if (isinf(n)) ascii = n < 0 ? "-Infinity" : "Infinity";
+            else {
+                if (fabs(n) > 9007199254740991.0 || trunc(n) != n)
+                    return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported number formatting");
+                uint64_t digits = (uint64_t)fabs(n);
+                size_t end = sizeof(out->scratch) / sizeof(*out->scratch);
+                size_t at = end;
+                do {
+                    out->scratch[--at] = (uint16_t)('0' + digits % 10);
+                    digits /= 10;
+                } while (digits);
+                if (n < 0) out->scratch[--at] = '-';
+                out->units = out->scratch + at;
+                out->length = end - at;
+                return true;
+            }
+            break;
+        }
+        case SB_SCRIPT_OBJECT: case SB_SCRIPT_FUNCTION:
+            return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported object conversion");
+    }
+    out->units = out->scratch;
+    out->length = strlen(ascii);
+    for (size_t i = 0; i < out->length; ++i) out->scratch[i] = (uint16_t)ascii[i];
+    return true;
+}
+
+static bool copy_units(program *p, uint16_t *dest, const uint16_t *src, size_t length, size_t at) {
+    while (length) {
+        if (!js_step(&p->s, at)) return false;
+        size_t n = length < TEXT_BLOCK ? length : TEXT_BLOCK;
+        memcpy(dest, src, n * sizeof(uint16_t));
+        dest += n;
+        src += n;
+        length -= n;
+    }
+    return true;
+}
+
+static bool concatenate(program *p, js_value a, js_value b, size_t offset, js_value *out) {
+    text left, right;
+    if (!as_text(p, a, &left, offset) || !as_text(p, b, &right, offset)) return false;
+    if (left.length > SIZE_MAX - right.length)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+    js_string *s = js_create_string(p, left.length + right.length, offset);
+    if (!s) return false;
+    js_value result = {.kind = SB_SCRIPT_STRING, .string = s};
+    if (!copy_units(p, s->units, left.units, left.length, offset) ||
+        !copy_units(p, s->units + left.length, right.units, right.length, offset)) {
+        js_release(p, result);
+        return false;
+    }
+    *out = result;
+    return true;
+}
+
+bool js_string_binary(program *p, js_token_kind op, js_value a, js_value b,
+                      size_t offset, js_value *out) {
+    if (op == JS_PLUS) return concatenate(p, a, b, offset, out);
+    if (a.kind != b.kind && (op == JS_EQ || op == JS_NE)) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = op == JS_NE};
+        return true;
+    }
+    /* Two strings compare lexicographically. Other relational comparisons
+     * and the remaining arithmetic operators use numeric conversion. The
+     * caller still owns both operands while these temporary values change. */
+    if (a.kind != b.kind || op == JS_MINUS || op == JS_STAR || op == JS_SLASH || op == JS_PERCENT) {
+        if (a.kind == SB_SCRIPT_STRING) {
+            if (!js_string_number(p, a.string, offset, &a.number)) return false;
+            a.kind = SB_SCRIPT_NUMBER;
+        }
+        if (b.kind == SB_SCRIPT_STRING) {
+            if (!js_string_number(p, b.string, offset, &b.number)) return false;
+            b.kind = SB_SCRIPT_NUMBER;
+        }
+        *out = js_binary(op, a, b);
+        return true;
+    }
+    const js_string *x = a.string, *y = b.string;
+    int order = (x->length > y->length) - (x->length < y->length);
+    if (x != y && (order == 0 || (op != JS_EQ && op != JS_NE))) {
+        /* Byte order cannot be used for UTF-16 ordering on little-endian hosts. */
+        for (size_t i = 0; i < x->length && i < y->length; ++i) {
+            if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) return false;
+            if (x->units[i] != y->units[i]) {
+                order = x->units[i] < y->units[i] ? -1 : 1;
+                break;
+            }
+        }
+    }
+    bool value;
+    switch (op) {
+        case JS_EQ: value = order == 0; break;
+        case JS_NE: value = order != 0; break;
+        case JS_LT: value = order < 0; break;
+        case JS_GT: value = order > 0; break;
+        case JS_LE: value = order <= 0; break;
+        case JS_GE: value = order >= 0; break;
+        default: return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported string operation");
+    }
+    *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = value};
+    return true;
+}
+
+bool js_publish(program *p, js_value value) {
+    sb_script_result *result = p->s.result;
+    if (value.kind == SB_SCRIPT_STRING && value.string->length) {
+        size_t size = value.string->length;
+        uint16_t *units = js_reserve(p, size, sizeof(uint16_t), p->s.length);
+        if (!units) return false;
+        if (!copy_units(p, units, value.string->units, size, p->s.length)) {
+            free(units);
+            p->live_bytes -= size * sizeof(uint16_t);
+            return false;
+        }
+        /* The copy belongs to the caller from this point. Count it in the
+         * peak for this operation, never as retained realm storage. */
+        p->live_bytes -= size * sizeof(uint16_t);
+        result->string = units;
+        result->string_length = size;
+    }
+    result->kind = value.kind;
+    result->number = value.number;
+    return true;
+}

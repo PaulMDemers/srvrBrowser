@@ -1,0 +1,530 @@
+#include "core/internal.h"
+#include "srvrui/atlas.h"
+#include "srvrui/provider.h"
+#include "srvrui/paint_internal.h"
+#include <srvr_browser/srvrui.h>
+
+static sb_metrics measure(void *context, int size, const char *text) {
+    const sb_fallback *provider = context;
+    if (provider && !sb_atlas_covers(size, text)) return provider->measure(size, text);
+    return sb_atlas_measure(size, text);
+}
+
+sb_view *sb_srvrui_create(const sb_limits *limits) { return sb_view_create(measure, NULL, limits); }
+
+sb_view *sb_srvrui_with_fallback(const sb_limits *limits, sb_fallback *provider) {
+    sb_view *view = sb_view_create(measure, provider, limits);
+    if (view) {
+        view->run_advance = provider->advance;
+        view->run_caret = provider->caret;
+        view->boundaries = provider->boundaries;
+    }
+    return view;
+}
+
+static int draw_run(struct desk_canvas *canvas, const sb_fallback *provider,
+                    const sb_command *cmd, struct desk_rect r, uint32_t color, int underline) {
+    if (provider) {
+        if (provider->draw(canvas, cmd->font_size, r.x, r.y, cmd->text, color)) return -1;
+    } else {
+        sb_atlas_draw(canvas, cmd->font_size, r.x, r.y, cmd->text, color);
+    }
+    if (underline) {
+        int dy = provider ? r.h - underline : sb_atlas_measure(cmd->font_size, "").ascent + 2;
+        if (dy > r.h - underline) dy = r.h - underline;
+        desk_fill(canvas, (struct desk_rect){r.x, r.y + dy, r.w, underline}, color);
+    }
+    return 0;
+}
+
+/* Inverse mapping from logical pixel centers to source samples. Apply the
+ * position to the difference between fitted and available lengths. Split
+ * the product before multiplying by a percentage to stay within int64_t. */
+typedef struct {
+    int64_t bias, span, step, divisor;
+} sample_map;
+
+static sample_map map_axis(int box, int source, int numerator, int denominator, int position) {
+    int64_t span = (int64_t)source * numerator;
+    int64_t extra = span - (int64_t)box * denominator;
+    int percentage = 50 + position;
+    int64_t tail = (extra % 50) * percentage;
+    /* Coordinates are doubled so the first sample falls at 0.5px.
+     * Round toward -infinity even when the image is smaller than the box. */
+    int64_t bias = (extra / 50) * percentage + (tail - (tail < 0 ? 49 : 0)) / 50;
+    return (sample_map){bias + denominator, 2 * span, 2LL * denominator, 2LL * numerator};
+}
+
+static int sample_axis(sample_map map, int offset) {
+    int64_t point = offset * map.step + map.bias;
+    if (point < 0 || point >= map.span) return -1;
+    return (int)(point / map.divisor);
+}
+
+static void draw_image(struct desk_canvas *canvas, const sb_node *node, struct desk_rect box,
+                       struct desk_rect visible, bool focused) {
+    int w = node->image_width, h = node->image_height;
+    if (!node->pixels || w <= 0 || h <= 0 || !visible.w || !visible.h) return;
+    int nx = box.w, dx = w, ny = box.h, dy = h;
+    if (node->style.object_fit != SB_FIT_FILL) {
+        bool width_smaller = (int64_t)box.w * h < (int64_t)box.h * w;
+        if (width_smaller == (node->style.object_fit == SB_FIT_CONTAIN)) {
+            ny = nx;
+            dy = dx;
+        } else {
+            nx = ny;
+            dx = dy;
+        }
+    }
+    sample_map mx = map_axis(box.w, w, nx, dx, node->style.object_x);
+    sample_map my = map_axis(box.h, h, ny, dy, node->style.object_y);
+    int x0 = visible.x - box.x, y0 = visible.y - box.y;
+    for (int row = 0; row < visible.h; row++) {
+        int y = y0 + row, sy = sample_axis(my, y);
+        uint32_t last = 0;
+        int run = 0;
+        for (int col = 0; col < visible.w; col++) {
+            int x = x0 + col;
+            int sx = sample_axis(mx, x);
+            uint32_t color;
+            if (focused && (!x || !y || x == box.w - 1 || y == box.h - 1))
+                color = 0x102a43;
+            else if (sx >= 0 && sy >= 0)
+                color = node->pixels[(size_t)sy * w + sx];
+            else {
+                /* Leave the element's background visible outside a contained image. */
+                if (run) desk_fill(canvas, (struct desk_rect){visible.x + col - run,
+                                    visible.y + row, run, 1}, last);
+                run = 0;
+                continue;
+            }
+            if (run && color != last) {
+                desk_fill(canvas, (struct desk_rect){visible.x + col - run,
+                          visible.y + row, run, 1}, last);
+                run = 0;
+            }
+            last = color;
+            ++run;
+        }
+        if (run) desk_fill(canvas, (struct desk_rect){visible.x + visible.w - run,
+                           visible.y + row, run, 1}, last);
+    }
+}
+
+/* Draw inside the control's own box so the clip applies at every density.
+ * Keyboard focus uses a dark outer stroke and a gold inner stroke. */
+static void draw_checkbox(struct desk_canvas *canvas, const sb_node *node,
+                          struct desk_rect box, bool focused) {
+    int side = box.w, inset = 0, border, stroke, inner, x, y, i, mark_min, mark_max;
+    uint32_t frame = node->disabled ? 0x8897a6 : node->checked ? 0x164b8f : 0x475569;
+    uint32_t fill = node->disabled ? 0xe2e8f0 : node->checked ? 0x205ca8 : 0xffffff;
+    uint32_t check = node->disabled ? 0x64748b : 0xffffff;
+    if (side <= 0 || box.h != side) return;
+    border = (side + 17) / 18;
+    if (focused && !node->disabled) {
+        desk_fill(canvas, box, 0x102a43);
+        inset = border;
+        inner = side - inset * 2;
+        if (inner <= 0) return;
+        desk_fill(canvas, (struct desk_rect){box.x + inset, box.y + inset, inner, inner}, 0xffdc77);
+        inset += border;
+        inner = side - inset * 2;
+        if (inner <= 0) return;
+        desk_fill(canvas, (struct desk_rect){box.x + inset, box.y + inset, inner, inner}, fill);
+        mark_min = inset; mark_max = side - inset;
+    } else {
+        inner = side;
+        x = box.x; y = box.y;
+        desk_fill(canvas, (struct desk_rect){x, y, inner, inner}, frame);
+        if (inner <= border * 2) return;
+        desk_fill(canvas, (struct desk_rect){x + border, y + border,
+                  inner - border * 2, inner - border * 2}, fill);
+        mark_min = border; mark_max = side - border;
+    }
+    if (!node->checked) return;
+    /* Two diagonals, with a longer upstroke and a 2px stroke at 100%. */
+    stroke = (side + 8) / 9;
+    if (stroke > mark_max - mark_min) stroke = mark_max - mark_min;
+    if (stroke <= 0) return;
+    for (i = 0; i <= 10; ++i) {
+        int px = (int)((int64_t)(4 + i) * side / 18);
+        int py = (int)((int64_t)(i <= 4 ? 9 + i : 13 - (i - 4) * 3 / 2) * side / 18);
+        if (px < mark_min) px = mark_min;
+        if (py < mark_min) py = mark_min;
+        if (px > mark_max - stroke) px = mark_max - stroke;
+        if (py > mark_max - stroke) py = mark_max - stroke;
+        desk_fill(canvas, (struct desk_rect){box.x + px, box.y + py, stroke, stroke}, check);
+    }
+}
+
+/* Shared framing for single-line controls. */
+static void draw_control_frame(const sb_view *v, struct desk_canvas *canvas,
+                               const sb_node *node, size_t index, struct desk_rect box,
+                               uint32_t fill, uint32_t border) {
+    bool focused = v->focused == index && !node->disabled;
+    int ring = sb_scaled(&v->layout, 1);
+    if (ring < 1) ring = 1;
+    desk_fill(canvas, box, focused ? 0x102a43 : border);
+    if (focused && box.w > ring * 2 && box.h > ring * 2) {
+        desk_fill(canvas, (struct desk_rect){box.x + ring, box.y + ring,
+                  box.w - ring * 2, box.h - ring * 2}, 0xffdc77);
+        ring += ring;
+    }
+    if (box.w > ring * 2 && box.h > ring * 2)
+        desk_fill(canvas, (struct desk_rect){box.x + ring, box.y + ring,
+                  box.w - ring * 2, box.h - ring * 2}, fill);
+}
+
+/* Text fields keep their value and selection outside the document text tape.
+ * The shared geometry supplies the same horizontal scroll used by hit tests. */
+static int draw_field(const sb_view *v, struct desk_canvas *canvas, const sb_command *cmd,
+                      struct desk_rect box, struct desk_rect frame, int scroll_y) {
+    const sb_node *node = &v->doc.nodes[cmd->node];
+    const sb_fallback *provider;
+    bool focused = v->focused == cmd->node && !node->disabled;
+    const sb_field *field = focused && v->composing ? &v->preview : node->field;
+    int unit = sb_scaled(&v->layout, 1), pad_x = sb_scaled(&v->layout, 6);
+    int pad_y = sb_scaled(&v->layout, 2), anchor_x, focus_x;
+    int64_t run_x, run_y, ax, fx;
+    sb_command run;
+    struct desk_rect saved, inner, r;
+    int result = 0;
+    if (!field || box.w <= 0 || box.h <= 0) return 0;
+    if (unit < 1) unit = 1;
+    draw_control_frame(v, canvas, node, cmd->node, box,
+                       node->disabled ? 0xe2e8f0 : 0xffffff,
+                       node->disabled ? 0x8897a6 : 0x475569);
+    if ((int64_t)pad_x * 2 >= box.w || (int64_t)pad_y * 2 >= box.h) return 0;
+    if (sb_field_geometry(v, cmd, &run, &anchor_x, &focus_x)) return -1;
+    run_x = (int64_t)frame.x + run.x;
+    run_y = (int64_t)frame.y + run.y - scroll_y;
+    ax = (int64_t)frame.x + anchor_x; fx = (int64_t)frame.x + focus_x;
+    if (run_x < INT32_MIN || run_x > INT32_MAX || run_y < INT32_MIN || run_y > INT32_MAX)
+        return 0;
+    r = (struct desk_rect){(int)run_x, (int)run_y, run.w, run.h};
+    inner = (struct desk_rect){box.x + pad_x, box.y + pad_y,
+                               box.w - pad_x * 2, box.h - pad_y * 2};
+    saved = canvas->clip;
+    desk_clip(canvas, desk_intersect(saved, inner));
+    provider = v->measure == measure ? v->context : NULL;
+    if (provider && sb_atlas_covers(run.font_size, run.text)) provider = NULL;
+    result = draw_run(canvas, provider, &run, r, node->disabled ? 0x64748b : 0x102a43, 0);
+    if (!result && focused && field->anchor != field->focus) {
+        int64_t lo = ax < fx ? ax : fx, hi = ax < fx ? fx : ax;
+        int64_t lo_clip = inner.x, hi_clip = (int64_t)inner.x + inner.w;
+        if (lo < lo_clip) lo = lo_clip;
+        if (hi > hi_clip) hi = hi_clip;
+        if (hi > lo && lo >= INT32_MIN && lo <= INT32_MAX && hi - lo <= INT32_MAX) {
+            struct desk_rect selection = {(int)lo, r.y, (int)(hi - lo), r.h};
+            struct desk_rect old_clip = canvas->clip;
+            desk_fill(canvas, selection, 0x205ca8);
+            desk_clip(canvas, desk_intersect(old_clip, selection));
+            result = draw_run(canvas, provider, &run, r, 0xffffff, 0);
+            canvas->clip = old_clip;
+        }
+    } else if (!result && focused && field->anchor == field->focus &&
+               fx >= INT32_MIN && fx <= INT32_MAX) {
+        desk_fill(canvas, (struct desk_rect){(int)fx, r.y, unit, r.h}, 0x102a43);
+    }
+    if (!result && focused && v->composing) {
+        const sb_field *committed = node->field;
+        size_t start = committed->anchor < committed->focus ? committed->anchor : committed->focus;
+        size_t end = v->preview.focus;
+        if (start <= end && end <= strlen(run.text)) {
+            int first = sb_text_advance(v, &run, start), last = sb_text_advance(v, &run, end);
+            if (first >= 0 && last > first) {
+                int64_t lo = run_x + first, hi = run_x + last;
+                int64_t clip_left = inner.x, clip_right = (int64_t)inner.x + inner.w;
+                int thickness = unit < inner.h ? unit : inner.h;
+                if (lo < clip_left) lo = clip_left;
+                if (hi > clip_right) hi = clip_right;
+                if (hi > lo && lo >= INT32_MIN && lo <= INT32_MAX && hi - lo <= INT32_MAX)
+                    desk_fill(canvas, (struct desk_rect){(int)lo, inner.y + inner.h - thickness,
+                              (int)(hi - lo), thickness}, 0x205ca8);
+            }
+        }
+    }
+    canvas->clip = saved;
+    return result;
+}
+
+/* A select is a single clipped label and chevron; opening a native popup is
+ * the host's responsibility. No option text enters the document tape. */
+static int draw_choice(const sb_view *v, struct desk_canvas *canvas, const sb_command *cmd,
+                       struct desk_rect box) {
+    const sb_node *node = &v->doc.nodes[cmd->node];
+    const sb_choice *choice = node->choice;
+    const sb_fallback *provider;
+    const char *label = "";
+    char display[516];
+    int pad_x = sb_scaled(&v->layout, 6), pad_y = sb_scaled(&v->layout, 2);
+    int arrow_w = sb_scaled(&v->layout, 10), arrow_h = sb_scaled(&v->layout, 5);
+    int arrow_area = sb_scaled(&v->layout, 20), stroke = sb_scaled(&v->layout, 2);
+    int text_width, i, y;
+    int64_t line_height;
+    sb_metrics metrics;
+    sb_command run = {0};
+    struct desk_rect saved, inner;
+    uint32_t ink = node->disabled ? 0x64748b : 0x102a43;
+    if (!choice || box.w <= 0 || box.h <= 0) return 0;
+    draw_control_frame(v, canvas, node, cmd->node, box,
+                       node->disabled ? 0xe2e8f0 : 0xffffff,
+                       node->disabled ? 0x8897a6 : 0x475569);
+    if (choice->selected < choice->count && choice->options[choice->selected].label)
+        label = choice->options[choice->selected].label;
+    if (stroke < 1) stroke = 1;
+    if ((int64_t)pad_x * 2 >= box.w || (int64_t)pad_y * 2 >= box.h) return 0;
+    saved = canvas->clip;
+    inner = (struct desk_rect){box.x + pad_x, box.y + pad_y,
+                               box.w - pad_x * 2, box.h - pad_y * 2};
+    desk_clip(canvas, desk_intersect(saved, inner));
+    text_width = box.w - pad_x - arrow_area;
+    if (text_width > 0 && *label) {
+        if (sb_ellipsize(label, display, sizeof display, cmd->font_size, text_width,
+                         v->measure, v->context, v->boundaries)) {
+            canvas->clip = saved;
+            return -1;
+        }
+        label = display;
+        metrics = v->measure(v->context, cmd->font_size, label);
+        line_height = (int64_t)metrics.ascent + metrics.descent;
+        if (metrics.width < 0 || metrics.ascent < 0 || metrics.descent < 0 || line_height > INT32_MAX) {
+            canvas->clip = saved;
+            return -1;
+        }
+        struct desk_rect label_clip = {box.x + pad_x, inner.y, text_width, inner.h};
+        struct desk_rect old_clip = canvas->clip;
+        struct desk_rect r = {box.x + pad_x, box.y + (box.h - (int)line_height) / 2,
+                              metrics.width, (int)line_height};
+        run.op = SB_TEXT; run.node = cmd->node; run.text = label;
+        run.font_size = cmd->font_size; run.w = metrics.width; run.h = (int)line_height;
+        desk_clip(canvas, desk_intersect(old_clip, label_clip));
+        provider = v->measure == measure ? v->context : NULL;
+        if (provider && sb_atlas_covers(run.font_size, run.text)) provider = NULL;
+        int result = draw_run(canvas, provider, &run, r, ink, 0);
+        canvas->clip = old_clip;
+        if (result) { canvas->clip = saved; return -1; }
+    }
+    if (arrow_w > 1 && arrow_h > 0 && (int64_t)arrow_w + stroke - 1 <= inner.w &&
+        (int64_t)arrow_h + stroke <= inner.h) {
+        int x = box.x + box.w - pad_x - arrow_w - stroke + 1;
+        int mid = (arrow_w - 1) / 2;
+        y = box.y + (box.h - arrow_h - stroke) / 2;
+        for (i = 0; i < arrow_w; ++i) {
+            int step = i < arrow_w - 1 - i ? i : arrow_w - 1 - i;
+            int down = mid ? (int)((int64_t)step * arrow_h / mid) : 0;
+            desk_fill(canvas, (struct desk_rect){x + i, y + down, stroke, stroke}, ink);
+        }
+    }
+    canvas->clip = saved;
+    return 0;
+}
+
+/* The caption is bounded and centered within the control's own clip. */
+static int draw_button(const sb_view *v, struct desk_canvas *canvas, const sb_command *cmd,
+                       struct desk_rect box) {
+    const sb_node *node = &v->doc.nodes[cmd->node];
+    const sb_fallback *provider;
+    bool pressed = v->pressed_button == cmd->node && !node->disabled;
+    uint32_t fill = node->disabled ? 0xcbd5d5 : pressed ? 0x103f41 : 0x18575a;
+    uint32_t ink = node->disabled ? 0x536667 : 0xffffff;
+    int pad_x = sb_scaled(&v->layout, 12), pad_y = sb_scaled(&v->layout, 2);
+    int width;
+    char label[516];
+    sb_metrics m;
+    sb_command run = {0};
+    struct desk_rect saved, inner, r;
+    int result;
+    if (!node->button || box.w <= 0 || box.h <= 0) return 0;
+    draw_control_frame(v, canvas, node, cmd->node, box, fill,
+                       node->disabled ? 0x8897a6 : 0x103f41);
+    if ((int64_t)pad_x * 2 >= box.w || (int64_t)pad_y * 2 >= box.h) return 0;
+    width = box.w - pad_x * 2;
+    if (sb_ellipsize(node->button, label, sizeof label, cmd->font_size, width,
+                     v->measure, v->context, v->boundaries)) return -1;
+    if (!*label) return 0;
+    m = v->measure(v->context, cmd->font_size, label);
+    if (m.width < 0 || m.ascent < 0 || m.descent < 0 ||
+        (int64_t)m.ascent + m.descent > INT32_MAX) return -1;
+    run.op = SB_TEXT; run.node = cmd->node; run.text = label;
+    run.font_size = cmd->font_size; run.w = m.width; run.h = m.ascent + m.descent;
+    r = (struct desk_rect){box.x + (box.w - run.w) / 2,
+                           box.y + (box.h - run.h) / 2, run.w, run.h};
+    inner = (struct desk_rect){box.x + pad_x, box.y + pad_y, width, box.h - pad_y * 2};
+    saved = canvas->clip;
+    desk_clip(canvas, desk_intersect(saved, inner));
+    provider = v->measure == measure ? v->context : NULL;
+    if (provider && sb_atlas_covers(run.font_size, run.text)) provider = NULL;
+    result = draw_run(canvas, provider, &run, r, ink, 0);
+    canvas->clip = saved;
+    return result;
+}
+
+static bool document_point(const sb_view *v, struct desk_rect frame, int scroll_y,
+                           int x, int y, int *doc_x, int *doc_y) {
+    int64_t dx = (int64_t)x - frame.x, dy = (int64_t)y - frame.y;
+    if (!v || frame.w != v->layout.width || scroll_y < 0 || dx < 0 || dy < 0 || dx >= frame.w ||
+        dy >= frame.h || dy + scroll_y > INT32_MAX) return false;
+    *doc_x = (int)dx; *doc_y = (int)(dy + scroll_y);
+    return true;
+}
+size_t sb_srvrui_link_at(const sb_view *v, struct desk_rect frame, int scroll_y, int x, int y) {
+    int doc_x, doc_y;
+    return document_point(v, frame, scroll_y, x, y, &doc_x, &doc_y)
+        ? sb_view_link_at(v, doc_x, doc_y) : 0;
+}
+size_t sb_srvrui_target_at(const sb_view *v, struct desk_rect frame, int scroll_y, int x, int y) {
+    int doc_x, doc_y;
+    return document_point(v, frame, scroll_y, x, y, &doc_x, &doc_y)
+        ? sb_view_target_at(v, doc_x, doc_y) : 0;
+}
+
+static uint64_t paint_area(struct desk_rect rect) {
+    return rect.w > 0 && rect.h > 0 ? (uint64_t)rect.w * (uint64_t)rect.h : 0;
+}
+static int paint_charge(sb_paint_budget *budget, uint64_t amount) {
+    if (amount > budget->remaining) return -1;
+    budget->remaining -= amount;
+    if (!budget->until_poll || budget->until_poll > SB_PAINT_POLL)
+        budget->until_poll = SB_PAINT_POLL;
+    if (!budget->cancelled) {
+        if (amount >= budget->until_poll) {
+            amount = (amount - budget->until_poll) % SB_PAINT_POLL;
+            budget->until_poll = SB_PAINT_POLL;
+        }
+        budget->until_poll -= amount;
+        return 0;
+    }
+    while (amount >= budget->until_poll) {
+        amount -= budget->until_poll;
+        budget->until_poll = SB_PAINT_POLL;
+        if (budget->cancelled(budget->context)) return -1;
+    }
+    budget->until_poll -= amount;
+    return 0;
+}
+static bool paint_draw_op(sb_op op) {
+    return op == SB_FILL || op == SB_TEXT || op == SB_IMAGE || sb_control_op(op);
+}
+int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struct desk_rect frame,
+                             int scroll_y, sb_paint_budget *budget) {
+    if (!v || !canvas || frame.w <= 0 || frame.h <= 0 || frame.w != v->layout.width || scroll_y < 0)
+        return -1;
+
+    struct desk_rect saved = canvas->clip;
+    struct desk_rect clips[130]; /* at most one content clip per open element */
+    size_t depth = 0;
+    int result = 0;
+    desk_clip(canvas, desk_intersect(saved, frame));
+    if (budget && paint_charge(budget, paint_area(canvas->clip))) {
+        result = -1;
+        goto done;
+    }
+    uint32_t background = 0xffffff;
+    if (v->layout.canvas_source && v->layout.canvas_source <= v->doc.count)
+        background = v->doc.nodes[v->layout.canvas_source - 1].style.background;
+    desk_fill(canvas, frame, background);
+    for (size_t i = 0; i < v->layout.count; i++) {
+        const sb_command *cmd = sb_paint_at(&v->layout, i);
+        if (budget && paint_charge(budget, SB_PAINT_COMMAND)) { result = -1; break; }
+        if (cmd->op == SB_POP_CLIP) {
+            if (!depth) {
+                result = -1;
+                break;
+            }
+            canvas->clip = clips[--depth];
+            continue;
+        }
+        int64_t x = (int64_t)frame.x + cmd->x;
+        int64_t y = (int64_t)frame.y + cmd->y - scroll_y;
+        struct desk_rect r = {0};
+        if (x >= INT32_MIN && x <= INT32_MAX && y >= INT32_MIN && y <= INT32_MAX)
+            r = (struct desk_rect){(int)x, (int)y, cmd->w, cmd->h};
+        struct desk_rect visible = desk_intersect(canvas->clip, r);
+        if (budget && paint_draw_op(cmd->op) && paint_charge(budget, paint_area(visible))) {
+            result = -1;
+            break;
+        }
+        if (cmd->op == SB_PUSH_CLIP) {
+            if (depth == sizeof(clips) / sizeof(*clips)) {
+                result = -1;
+                break;
+            }
+            clips[depth++] = canvas->clip;
+            canvas->clip = visible;
+        } else if (cmd->op == SB_FILL) {
+            if (visible.w)
+                desk_fill(canvas, visible, cmd->color);
+        } else if (cmd->op == SB_IMAGE && visible.w > 0 && visible.h > 0 &&
+                   cmd->node < v->doc.count) {
+            draw_image(canvas, &v->doc.nodes[cmd->node], r, visible,
+                       cmd->link && cmd->link == v->focused);
+        } else if (cmd->op == SB_CHECKBOX && visible.w > 0 && visible.h > 0 &&
+                   cmd->node < v->doc.count) {
+            draw_checkbox(canvas, &v->doc.nodes[cmd->node], r, v->focused == cmd->node);
+        } else if (cmd->op == SB_FIELD && visible.w > 0 && visible.h > 0 &&
+                   cmd->node < v->doc.count) {
+            result = draw_field(v, canvas, cmd, r, frame, scroll_y);
+            if (result) break;
+        } else if (cmd->op == SB_CHOICE && visible.w > 0 && visible.h > 0 &&
+                   cmd->node < v->doc.count) {
+            result = draw_choice(v, canvas, cmd, r);
+            if (result) break;
+        } else if (cmd->op == SB_BUTTON && visible.w > 0 && visible.h > 0 &&
+                   cmd->node < v->doc.count) {
+            result = draw_button(v, canvas, cmd, r);
+            if (result) break;
+        } else if (cmd->op == SB_TEXT && canvas->clip.w && r.h &&
+                   y < (int64_t)canvas->clip.y + canvas->clip.h && y + r.h > canvas->clip.y) {
+            /* Paint against the actual clip, including possible glyph overhang. */
+            bool focused = cmd->link && cmd->link == v->focused;
+            uint32_t ink = focused ? 0x102a43 : cmd->color;
+            if (focused)
+                desk_fill(canvas, visible, 0xffdc77);
+            const sb_fallback *provider = v->measure == measure ? v->context : NULL;
+            if (provider && sb_atlas_covers(cmd->font_size, cmd->text)) provider = NULL;
+            int underline = cmd->link && visible.w ? (focused ? 2 : 1) : 0;
+            if (draw_run(canvas, provider, cmd, r, ink, underline)) { result = -1; break; }
+            if (cmd->text_offset != SIZE_MAX && v->anchor != v->focus) {
+                size_t start = v->anchor < v->focus ? v->anchor : v->focus;
+                size_t end = v->anchor < v->focus ? v->focus : v->anchor;
+                size_t length = strlen(cmd->text);
+                if (cmd->text_offset <= SIZE_MAX - length) {
+                    size_t text_end = cmd->text_offset + length;
+                    if (start < text_end && end > cmd->text_offset) {
+                        size_t first = start > cmd->text_offset ? start - cmd->text_offset : 0;
+                        size_t last = end < text_end ? end - cmd->text_offset : length;
+                        /* Cover the entire rounded advance for whole runs,
+                         * including the last fractional pixel of each glyph. */
+                        bool whole = !first && last == length;
+                        int left = whole ? 0 : sb_text_advance(v, cmd, first);
+                        int right = whole ? cmd->w : sb_text_advance(v, cmd, last);
+                        if (left > right) {
+                            int tmp = left;
+                            left = right;
+                            right = tmp;
+                        }
+                        int64_t sx = x + left;
+                        if (left >= 0 && right > left && sx >= INT32_MIN && sx <= INT32_MAX) {
+                            struct desk_rect selection = {(int)sx, r.y, right - left, r.h};
+                            struct desk_rect old_clip = canvas->clip;
+                            desk_clip(canvas, desk_intersect(old_clip, selection));
+                            desk_fill(canvas, selection, 0x205ca8);
+                            result = draw_run(canvas, provider, cmd, r, 0xffffff, underline);
+                            canvas->clip = old_clip;
+                            if (result) break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+done:
+    canvas->clip = saved;
+    return depth ? -1 : result;
+}
+
+int sb_srvrui_paint(const sb_view *v, struct desk_canvas *canvas, struct desk_rect frame,
+                    int scroll_y) {
+    return sb_srvrui_paint_budgeted(v, canvas, frame, scroll_y, NULL);
+}

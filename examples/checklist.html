@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+  <title>Night Almanac / Field Checklist</title>
+  <style>
+    body { background-color:#e9eee9; color:#283b39; }
+    #masthead { background-color:#183a3c; color:#f7f4e9; padding:20px; }
+    #masthead h1 { margin:6px 0; }
+    #page { background-color:#f7f5ed; padding:20px; max-width:720px; margin:0 auto; }
+    .note { color:#54736c; }
+    .rule { background-color:#d9e8db; padding:12px; margin:6px 0; }
+    .task { padding:8px; }
+    #guide { margin:6px 0 0; font-size:16px; }
+    form { display:block; }
+    a { color:#a14f37; }
+    @media (max-width:500px) { #masthead {padding:12px;} #page {padding:12px;} }
+    @media (max-width:154px) {
+      body { font-size:10px; }
+      #masthead, #page { padding:3px; }
+      #masthead h1 { font-size:12px; margin:3px 0; }
+      .rule, .task { padding:3px; }
+      #guide { font-size:10px; }
+    }
+  </style>
+</head>
+<body>
+  <header id="masthead">
+    <p>NIGHT ALMANAC / FIELD NOTES</p>
+    <h1>A moment under the sky</h1>
+    <p>A short checklist for an evening outside.</p>
+  </header>
+  <main id="page">
+    <p class="note">FIELD CHECKLIST / 01</p>
+    <p><a href="#guide">Read the field guide</a></p>
+    <div class="rule">
+      <p>Before you leave, gather what you need. Keep a little room for the unexpected.</p>
+    </div>
+    <form>
+      <div class="task">
+        <input type="checkbox" id="lamp" name="lamp" value="packed"><label for="lamp"> Pack a red light</label>
+      </div>
+      <div class="task">
+        <label><input type="checkbox" name="warmth" value="packed" checked> Bring a warm layer and a notebook for the evening</label>
+      </div>
+      <div class="task">
+        <label><input type="checkbox" name="key" value="reserved" disabled> Observatory key (staff only)</label>
+      </div>
+    </form>
+    <p id="guide">Look up slowly. Give your eyes a few minutes to adjust, then follow the brightest stars across the sky.</p>
+    <p><a href="#masthead">Return to the beginning</a></p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.21)
+project(SrvrBrowserConsumer LANGUAGES CXX)
+
+option(EMBED_UI "Exercise the SrvrUI adapter" OFF)
+option(EMBED_CORETEXT "Exercise the macOS Core Text adapter" OFF)
+
+find_package(SrvrBrowser 0.1 CONFIG REQUIRED COMPONENTS core)
+if(NOT EMBED_UI AND NOT EMBED_CORETEXT)
+    if(TARGET SrvrUI::srvrui OR SrvrUI_FOUND)
+        message(FATAL_ERROR "The core-only package unexpectedly resolved SrvrUI")
+    endif()
+endif()
+
+add_executable(smoke smoke.cpp)
+target_compile_features(smoke PRIVATE cxx_std_17)
+
+if(EMBED_UI OR EMBED_CORETEXT)
+    find_package(SrvrBrowser 0.1 CONFIG REQUIRED COMPONENTS srvrui)
+    target_compile_definitions(smoke PRIVATE EMBED_UI=1)
+endif()
+if(EMBED_CORETEXT)
+    find_package(SrvrBrowser 0.1 CONFIG REQUIRED COMPONENTS coretext)
+    target_compile_definitions(smoke PRIVATE EMBED_CORETEXT=1)
+endif()
+
+if(EMBED_CORETEXT)
+    target_link_libraries(smoke PRIVATE SrvrBrowser::coretext)
+elseif(EMBED_UI)
+    target_link_libraries(smoke PRIVATE SrvrBrowser::srvrui)
+else()
+    target_link_libraries(smoke PRIVATE SrvrBrowser::core)
+endif()

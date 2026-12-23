@@ -1,0 +1,280 @@
+#include "program.h"
+#include <stdlib.h>
+#include <string.h>
+
+/* Source keys use offsets because a realm can relocate its source. Error
+ * property keys instead borrow static strings for the entire process. */
+typedef struct property {
+    struct property *next;
+    const char *static_key;
+    size_t offset, length;
+    js_value value;
+} property;
+
+typedef struct js_object {
+    struct js_object *next, *pending;
+    property *fields;
+    size_t host_id;
+    bool marked;
+} js_object;
+
+/* Payload objects alone pay for the size field and alignment padding. */
+typedef struct {
+    js_object object;
+    size_t bytes;
+    _Alignas(max_align_t) unsigned char data[];
+} host_payload;
+
+bool js_new_object(program *p, size_t offset, js_value *out) {
+    js_object *obj = js_reserve(p, 1, sizeof(*obj), offset);
+    if (!obj) return false;
+    obj->next = p->objects;
+    p->objects = obj;
+    *out = (js_value){.kind = SB_SCRIPT_OBJECT, .object = obj};
+    return true;
+}
+
+/* The object list is a weak cache: it keeps no extra GC roots, so a later
+ * lookup can create a new wrapper after an unreachable one is collected. */
+bool js_host_object(program *p, size_t host_id, size_t offset, js_value *out) {
+    if (!host_id || host_id == SIZE_MAX)
+        return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid host identity");
+    for (js_object *obj = p->objects; obj; obj = obj->next) {
+        if (!js_step(&p->s, offset)) return false;
+        if (obj->host_id == host_id) {
+            *out = (js_value){.kind = SB_SCRIPT_OBJECT, .object = obj};
+            return true;
+        }
+    }
+    if (!js_new_object(p, offset, out)) return false;
+    out->object->host_id = host_id;
+    return true;
+}
+
+void *js_new_host_payload(program *p, size_t bytes, size_t offset, js_value *out) {
+    if (bytes > SIZE_MAX - sizeof(host_payload)) {
+        js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "host payload too large");
+        return NULL;
+    }
+    /* Keep weak-wrapper searches bounded during long-lived event churn. */
+    if (p->payloads_since_gc >= 32 && !js_collect(p, offset)) return NULL;
+    host_payload *payload = js_reserve(p, 1, sizeof(*payload) + bytes, offset);
+    if (!payload) return NULL;
+    ++p->payloads_since_gc;
+    payload->bytes = bytes;
+    payload->object.host_id = SIZE_MAX;
+    payload->object.next = p->objects;
+    p->objects = &payload->object;
+    *out = (js_value){.kind = SB_SCRIPT_OBJECT, .object = &payload->object};
+    return payload->data;
+}
+
+void *js_host_payload(js_value base) {
+    if ((base.kind != SB_SCRIPT_OBJECT && base.kind != SB_SCRIPT_FUNCTION) ||
+        (base.kind == SB_SCRIPT_FUNCTION && !base.object_receiver) ||
+        !base.object || base.object->host_id != SIZE_MAX) return NULL;
+    return ((host_payload *)base.object)->data;
+}
+
+static bool lookup(program *p, const char *key, size_t length, size_t offset,
+                   js_value base, property **found) {
+    for (property *field = base.object->fields; field; field = field->next) {
+        if (!js_step(&p->s, offset)) return false;
+        if (field->length != length) continue;
+        size_t i = 0;
+        while (i < field->length) {
+            if (i && !js_step(&p->s, offset)) return false;
+            size_t count = field->length - i;
+            if (count > 64) count = 64;
+            const char *stored = field->static_key ? field->static_key : p->s.source + field->offset;
+            if (memcmp(stored + i, key + i, count)) break;
+            i += count;
+        }
+        if (i == field->length) {
+            *found = field;
+            return true;
+        }
+    }
+    *found = NULL;
+    return true;
+}
+
+bool js_read_property(program *p, const instruction *key, js_value base, js_value *out) {
+    if (base.kind == SB_SCRIPT_NULL || base.kind == SB_SCRIPT_UNDEFINED)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, key->offset, "expected plain object");
+    if (base.kind != SB_SCRIPT_OBJECT) {
+        /* Own named fields only. Primitive reads need no wrapper allocation.
+         * Leave unimplemented function metadata explicit. */
+        size_t at = key->offset, length = key->name.length;
+        bool is_length = js_matches(p, at, length, "length");
+        if (base.kind == SB_SCRIPT_FUNCTION) {
+            if (base.function == SIZE_MAX || js_matches(p, at, length, "name") ||
+                js_matches(p, at, length, "prototype") || js_matches(p, at, length, "caller") ||
+                js_matches(p, at, length, "arguments"))
+                return js_fail(&p->s, SB_SCRIPT_TYPE, at, "unsupported function property");
+            if (is_length) {
+                *out = (js_value){.kind = SB_SCRIPT_NUMBER,
+                                  .number = (double)p->functions[base.function].parameters};
+                return true;
+            }
+        } else if (base.kind == SB_SCRIPT_STRING && is_length) {
+            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)base.string->length};
+            return true;
+        }
+        *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        return true;
+    }
+    if (base.object->host_id) {
+        if (!p->host.read)
+            return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "unsupported host property");
+        return p->host.read(p, key, base.object->host_id, base,
+                            js_host_payload(base), out);
+    }
+    property *field;
+    if (!lookup(p, p->s.source + key->offset, key->name.length, key->offset, base, &field)) return false;
+    *out = field ? js_retain(field->value) : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    return true;
+}
+
+static bool write_property(program *p, const char *static_key, size_t length, size_t offset,
+                           js_value base, js_value value) {
+    property *field;
+    const char *key = static_key ? static_key : p->s.source + offset;
+    if (!lookup(p, key, length, offset, base, &field)) return false;
+    if (!field) {
+        /* The caller keeps both operands rooted until the write completes. */
+        field = js_reserve(p, 1, sizeof(*field), offset);
+        if (!field) return false;
+        field->static_key = static_key;
+        field->offset = offset;
+        field->length = length;
+        field->next = base.object->fields;
+        base.object->fields = field;
+    } else js_release(p, field->value);
+    field->value = js_retain(value);
+    return true;
+}
+
+bool js_write_property(program *p, const instruction *key, js_value base, js_value value) {
+    if (base.kind == SB_SCRIPT_FUNCTION)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "expected plain object");
+    if (base.kind != SB_SCRIPT_OBJECT)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, key->offset, "expected plain object");
+    if (base.object->host_id) {
+        if (!p->host.write)
+            return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "read-only host property");
+        return p->host.write(p, key, base.object->host_id, value);
+    }
+    return write_property(p, NULL, key->name.length, key->offset, base, value);
+}
+
+bool js_error_object(program *p, sb_script_status status, const char *message,
+                     size_t offset, js_value *out) {
+    if (!js_new_object(p, offset, out)) return false;
+    const char *names[] = {"name", "message"};
+    const char *values[] = {sb_script_status_name(status), message};
+    for (size_t i = 0; i < 2; ++i) {
+        js_value value;
+        if (!js_ascii_string(p, values[i], offset, &value)) return false;
+        bool ok = write_property(p, names[i], strlen(names[i]), offset, *out, value);
+        js_release(p, value);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* Use the objects themselves as the worklist. No allocation or recursion
+ * is needed when memory is already tight, even for deeply cyclic graphs. */
+static void mark(js_object **pending, js_value value) {
+    if (value.kind != SB_SCRIPT_OBJECT &&
+        !(value.kind == SB_SCRIPT_FUNCTION && value.object_receiver)) return;
+    if (!value.object || value.object->marked) return;
+    js_object *obj = value.object;
+    obj->marked = true;
+    obj->pending = *pending;
+    *pending = obj;
+}
+
+static void drop_field(program *p, js_object *obj) {
+    property *field = obj->fields;
+    obj->fields = field->next;
+    if (field->value.kind == SB_SCRIPT_STRING) js_release(p, field->value);
+    p->live_bytes -= sizeof(*field);
+    free(field);
+}
+
+static void unlink_object(program *p, js_object **link) {
+    js_object *obj = *link;
+    *link = obj->next;
+    if (obj->host_id == SIZE_MAX) {
+        host_payload *payload = (host_payload *)obj;
+        p->live_bytes -= sizeof(*payload) + payload->bytes;
+    } else p->live_bytes -= sizeof(*obj);
+    free(obj);
+}
+
+bool js_collect(program *p, size_t offset) {
+    js_object *pending = NULL;
+    mark(&pending, p->host_root);
+    for (size_t i = 0; i < p->used; ++i) {
+        if (!js_step(&p->s, offset)) goto aborted;
+        cell *c = &p->bindings[i].global;
+        if (c->initialized) mark(&pending, c->value);
+    }
+    for (frame *f = p->active; f; f = f->caller) {
+        if (!js_step(&p->s, offset)) goto aborted;
+        mark(&pending, f->completion);
+        for (size_t i = 0; i < f->top; ++i) {
+            if (!js_step(&p->s, offset)) goto aborted;
+            mark(&pending, f->stack[i]);
+        }
+        for (size_t i = 0; i < f->local_count; ++i) {
+            if (!js_step(&p->s, offset)) goto aborted;
+            if (f->locals[i].initialized) mark(&pending, f->locals[i].value);
+        }
+    }
+    while (pending) {
+        js_object *obj = pending;
+        pending = obj->pending;
+        obj->pending = NULL;
+        for (property *field = obj->fields; field; field = field->next) {
+            if (!js_step(&p->s, offset)) goto aborted;
+            mark(&pending, field->value);
+        }
+    }
+
+    /* Keep the list valid after every removal, including a partial sweep. */
+    js_object **link = &p->objects;
+    while (*link) {
+        if (!js_step(&p->s, offset)) goto aborted;
+        js_object *obj = *link;
+        if (obj->marked) {
+            obj->marked = false;
+            link = &obj->next;
+        } else {
+            while (obj->fields) {
+                if (!js_step(&p->s, offset)) goto aborted;
+                drop_field(p, obj);
+            }
+            unlink_object(p, link);
+        }
+    }
+    p->payloads_since_gc = 0;
+    return true;
+
+aborted:
+    /* A later call can reuse the realm. Reset every surviving object even
+     * when work or cancellation budgets have already been exhausted. */
+    for (js_object *obj = p->objects; obj; obj = obj->next) {
+        obj->marked = false;
+        obj->pending = NULL;
+    }
+    return false;
+}
+
+void js_free_objects(program *p) {
+    while (p->objects) {
+        while (p->objects->fields) drop_field(p, p->objects);
+        unlink_object(p, &p->objects);
+    }
+}

@@ -1,0 +1,150 @@
+#ifndef SB_SCRIPT_PROGRAM_H
+#define SB_SCRIPT_PROGRAM_H
+
+#include "internal.h"
+
+/* The compiler emits stack instructions with absolute jump targets.
+ * Execution and cleanup are iterative. A realm keeps the compiled code. */
+typedef enum {
+    PUSH, READ_NAME, STORE_NAME, INITIALIZE, UNARY, BINARY, COMPLETE,
+    ENTER_BLOCK, LEAVE_SCOPES, CLEAR_VALUE, JUMP, JUMP_FALSE, SHORT_CIRCUIT,
+    CALL, RETURN_VALUE, RETURN_VOID, THROW_VALUE,
+    NEW_OBJECT, DEFINE_PROPERTY, READ_PROPERTY, STORE_PROPERTY, NEW_FUNCTION
+} operation;
+
+/* Scope zero is the script. Each block is identified by the one-based
+ * position of its ENTER_BLOCK instruction. Binding chains are one-based. */
+typedef struct {
+    size_t length, scope, cached;
+} reference;
+
+typedef struct {
+    operation op;
+    js_token_kind token;
+    size_t offset;
+    union {
+        js_value literal;
+        reference name;
+        struct { size_t parent, first, handler; } block;
+        struct { size_t from, until; } unwind;
+        size_t target; /* Zero-based instruction index, or count for exit. */
+        size_t argc;
+        size_t slot;   /* Zero-based lexical declaration index. */
+    };
+} instruction;
+
+typedef struct {
+    bool initialized;
+    js_value value;
+} cell;
+
+typedef struct {
+    size_t offset, length, scope, next, sibling;
+    bool immutable, function_declaration;
+    size_t local; /* One-based slot in the current invocation, or zero for script storage. */
+    cell global;
+} binding;
+
+typedef struct {
+    size_t start, parameters, locals, stack_size;
+} routine;
+
+typedef struct js_string {
+    size_t refs, length;
+    uint16_t units[];
+} js_string;
+
+typedef struct frame {
+    struct frame *caller;
+    size_t pc, top, depth, frame_bytes, local_count, scope;
+    js_value *stack;
+    cell *locals;
+    js_value completion;
+} frame;
+
+typedef struct {
+    size_t test, scope;
+    size_t exits; /* One-based chain of jumps awaiting the loop end. */
+} loop_context;
+
+/* Optional host hooks. The standalone library has no dependency on a
+ * view or its toolkit. */
+typedef struct program program;
+typedef struct js_host {
+    bool (*global)(program *p, const instruction *key, bool write, js_value *value, bool *found);
+    void *context;
+    bool (*attach)(program *p, void *owner);
+    void (*detach)(void *context);
+    bool (*valid)(const void *context);
+    bool (*can_eval)(const void *context);
+    void (*running)(program *p, bool active);
+    sb_script_status (*flush)(program *p);
+    bool (*read)(program *p, const instruction *key, size_t id, js_value base,
+                 void *payload, js_value *out);
+    bool (*write)(program *p, const instruction *key, size_t id, js_value value);
+    bool (*call)(program *p, js_value callee, const js_value *args, size_t argc,
+                 size_t offset, js_value *out);
+} js_host;
+
+struct program {
+    js_state s;
+    js_host host;
+    js_token current;
+    instruction *code;
+    size_t capacity, count, height, stack_size;
+    size_t *buckets;
+    binding *bindings;
+    size_t slots, used, scope;
+    loop_context loop;
+    routine *functions, *compiling;
+    size_t function_count, last_instance, live_bytes;
+    frame root, *active;
+    struct js_object *objects;
+    js_value host_root; /* Shared argument across callbacks in one host task. */
+    size_t payloads_since_gc; /* Limit the cost of scanning discarded host events. */
+};
+
+sb_script_status js_realm_create(const char *source, size_t length,
+                                 const sb_script_options *options, const js_host *host,
+                                 void *owner, sb_script_realm **out, sb_script_result *result);
+sb_script_status js_realm_flush(sb_script_realm *realm);
+sb_script_status js_realm_enter(sb_script_realm *realm, void (*task)(program *, void *),
+                                void *context, js_exception *reported, sb_script_result *result);
+bool js_host_object(program *p, size_t host_id, size_t offset, js_value *out);
+/* Host payloads contain only native data and no pointers to GC objects. */
+void *js_new_host_payload(program *p, size_t bytes, size_t offset, js_value *out);
+void *js_host_payload(js_value base);
+js_string *js_create_string(program *p, size_t length, size_t offset);
+bool js_poll_cancel(js_state *s, size_t at);
+bool js_step(js_state *s, size_t at);
+void *js_reserve(program *p, size_t count, size_t stride, size_t offset);
+bool js_matches(const program *p, size_t offset, size_t length, const char *name);
+bool js_builtin(const program *p, size_t offset, size_t length, js_value *value);
+bool js_lookup(program *p, size_t offset, size_t length, size_t scope,
+               bool parents, size_t *bucket, size_t *found);
+/* Allocations can trigger collection. Hold object values in frame stacks,
+ * completions, initialized bindings or reachable fields across js_reserve. */
+bool js_collect(program *p, size_t offset);
+void js_free_objects(program *p);
+bool js_new_object(program *p, size_t offset, js_value *out);
+bool js_error_object(program *p, sb_script_status status, const char *message,
+                     size_t offset, js_value *out);
+bool js_unary(program *p, const instruction *code, js_value operand, js_value *out);
+bool js_ascii_string(program *p, const char *text, size_t offset, js_value *out);
+bool js_read_property(program *p, const instruction *key, js_value base, js_value *out);
+bool js_write_property(program *p, const instruction *key, js_value base, js_value value);
+/* Strings have one reference per live owner, including object properties.
+ * A move transfers ownership. A copy needs js_retain. */
+js_value js_retain(js_value value);
+void js_release(program *p, js_value value);
+bool js_string_literal(program *p, js_token token, js_value *out);
+bool js_string_number(program *p, const js_string *s, size_t offset, double *out);
+bool js_string_binary(program *p, js_token_kind op, js_value a, js_value b,
+                      size_t offset, js_value *out);
+bool js_publish(program *p, js_value value);
+bool js_compile(program *p);
+void js_execute(program *p);
+void js_call(program *p, js_value function, size_t offset);
+void js_invoke_callback(program *p, size_t function, size_t offset, const js_value *argument);
+
+#endif

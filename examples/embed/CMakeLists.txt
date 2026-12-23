@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.21)
+project(SrvrBrowserEmbed LANGUAGES C)
+
+option(EMBED_CORETEXT "Use the optional macOS CoreText renderer" OFF)
+if(EMBED_CORETEXT)
+    find_package(SrvrBrowser 0.1 CONFIG REQUIRED COMPONENTS srvrui coretext)
+else()
+    find_package(SrvrBrowser 0.1 CONFIG REQUIRED COMPONENTS srvrui)
+endif()
+
+add_executable(embed main.c)
+set_target_properties(embed PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+if(EMBED_CORETEXT)
+    target_compile_definitions(embed PRIVATE EMBED_CORETEXT=1)
+    target_link_libraries(embed PRIVATE SrvrBrowser::coretext)
+else()
+    target_link_libraries(embed PRIVATE SrvrBrowser::srvrui)
+endif()

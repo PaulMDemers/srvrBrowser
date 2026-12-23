@@ -1,0 +1,259 @@
+#include <srvr_browser/script_dom.h>
+#include <srvr_browser/srvrui.h>
+#ifdef SB_TEST_LOCAL
+#include "local.h"
+#include "deferred.h"
+#endif
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#define STYLE "<style>.pending{background-color:#d9e8db;font-size:16px;}" \
+              ".accepted{background-color:#246b4a;color:#ffffff;font-size:32px;}" \
+              ".complete{background-color:#194e87;color:#ffffff;font-size:24px;}</style>"
+static const char initial_reference[] = STYLE "<p id=report class=pending>Pending</p>"
+                                    "<input type=checkbox id=moon>";
+static const char pending_checked[] = STYLE "<p id=report class=pending>Pending</p>"
+                                            "<input type=checkbox id=moon checked>";
+static const char updated[] = STYLE "<p id=report class=accepted>Accepted</p>"
+                                    "<input type=checkbox id=moon checked>";
+static const char completed[] = STYLE "<p id=report class=complete>Complete</p>"
+                                      "<input type=checkbox id=moon checked>";
+
+enum { WIDTH = 220, HEIGHT = 160 };
+static uint32_t pixels[WIDTH * HEIGHT], reference[WIDTH * HEIGHT];
+
+typedef struct { sb_script_realm *realm; unsigned changes, cancelled; } host;
+static unsigned observe(void *context, const sb_view *view, const sb_event *event) {
+    host *h = context;
+    if (event->phase != SB_AT_TARGET) return 0;
+    sb_script_result result = {0};
+    unsigned flags = 0;
+    assert(sb_script_dom_dispatch_with_flags(h->realm, view, event, &flags, &result) == SB_SCRIPT_OK);
+    assert(result.kind == SB_SCRIPT_UNDEFINED);
+    sb_script_result_dispose(&result);
+    if (event->type == SB_CHANGE) ++h->changes;
+    if (flags & SB_PREVENT_DEFAULT) ++h->cancelled;
+    return flags;
+}
+
+static sb_view *page(const char *html, int width) {
+    sb_view *view = sb_srvrui_create(NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, width));
+    return view;
+}
+static void paint(sb_view *view, struct desk_rect frame, uint32_t *buffer) {
+    struct desk_canvas canvas;
+    for (size_t i = 0; i < WIDTH * HEIGHT; ++i) buffer[i] = 0xe8eaed;
+    assert(!desk_canvas_init_scaled(&canvas, buffer, WIDTH, HEIGHT, WIDTH, 1));
+    assert(!sb_srvrui_paint(view, &canvas, frame, 0));
+}
+static size_t find_checkbox(const sb_view *view, struct desk_rect frame) {
+    for (int y = frame.y; y < frame.y + frame.h; ++y) {
+        for (int x = frame.x; x < frame.x + frame.w; ++x) {
+            size_t hit = sb_srvrui_target_at(view, frame, 0, x, y);
+            const char *id = hit ? sb_view_element_id(view, hit) : NULL;
+            if (id && !strcmp(id, "moon")) return hit;
+        }
+    }
+    assert(!"checkbox not found");
+    return 0;
+}
+static void assert_hit(sb_view *view, struct desk_rect frame, size_t target) {
+    int x, y, w, h;
+    assert(!sb_view_control_box(view, target, &x, &y, &w, &h));
+    assert(w > 0 && h > 0);
+    assert(sb_srvrui_target_at(view, frame, 0, frame.x + x + w / 2, frame.y + y + h / 2) == target);
+}
+static void write_ppm(const char *path, const uint32_t *buffer) {
+    FILE *file = fopen(path, "wb");
+    assert(file && fprintf(file, "P6\n%d %d\n255\n", WIDTH, HEIGHT) > 0);
+    for (size_t i = 0; i < WIDTH * HEIGHT; ++i) {
+        unsigned char rgb[3] = {(unsigned char)(buffer[i] >> 16),
+                                (unsigned char)(buffer[i] >> 8), (unsigned char)buffer[i]};
+        assert(fwrite(rgb, 1, sizeof rgb, file) == sizeof rgb);
+    }
+    assert(!fclose(file));
+}
+
+static void report_is(sb_script_realm *realm, const char *expected) {
+    sb_script_result result = {0};
+    assert(sb_script_realm_call(realm, "reportText", 10, &result) == SB_SCRIPT_OK);
+    assert(result.kind == SB_SCRIPT_STRING && result.string_length == strlen(expected));
+    for (size_t i = 0; i < result.string_length; ++i)
+        assert(result.string[i] == (unsigned char)expected[i]);
+    sb_script_result_dispose(&result);
+}
+static void pump(sb_script_realm *realm, uint64_t now, int expected) {
+    int fired = -1;
+    sb_script_result result = {0};
+    assert(sb_script_dom_pump(realm, now, &fired, &result) == SB_SCRIPT_OK && fired == expected);
+    sb_script_result_dispose(&result);
+}
+
+static size_t read_file(const char *path, char *buffer, size_t capacity) {
+    FILE *file = fopen(path, "rb");
+    assert(file && capacity > 0);
+    size_t length = fread(buffer, 1, capacity - 1, file);
+    assert(!ferror(file) && feof(file) && !fclose(file));
+    assert(!memchr(buffer, 0, length));
+    buffer[length] = 0;
+    return length;
+}
+
+int main(int argc, char **argv) {
+    int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
+    int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
+    int output_index = local_mode ? 4 : 3;
+    assert(argc == output_index || argc == output_index + 3);
+#ifndef SB_TEST_LOCAL
+    assert(!local_mode);
+#endif
+    char source[8192], initial[8192];
+    size_t initial_length = 0;
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *view;
+    sb_script_result result = {0};
+    host h = {0};
+#ifdef SB_TEST_LOCAL
+    int root_fd = -1;
+    if (local_mode) {
+        root_fd = local_open_root(argv[2]);
+        assert(root_fd >= 0);
+        view = sb_srvrui_create(NULL);
+        assert(view && sb_script_local_load(view, root_fd, argv[3], frame.w, NULL,
+                                            &h.realm, &result) == SB_SCRIPT_OK);
+    } else
+#endif
+    {
+        size_t source_length = read_file(argv[1], source, sizeof source);
+        initial_length = read_file(argv[2], initial, sizeof initial);
+        view = page(initial, frame.w);
+        assert(sb_script_dom_create(view, source, source_length, NULL, &h.realm, &result) == SB_SCRIPT_OK);
+    }
+    sb_script_result_dispose(&result);
+    sb_view_set_event_handler(view, observe, &h);
+    size_t target = find_checkbox(view, frame);
+    int x, before_y, w, height;
+    assert(!sb_view_control_box(view, target, &x, &before_y, &w, &height));
+    assert_hit(view, frame, target);
+    paint(view, frame, pixels);
+    sb_view *static_view = page(initial_reference, frame.w);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    sb_view_destroy(static_view);
+    assert(!strstr(sb_view_text(view), "must stay inert"));
+    if (argc == output_index + 3) write_ppm(argv[output_index], pixels);
+    if (cancel_mode) {
+        assert(sb_view_activate(view, target) == SB_HANDLED && sb_view_checked(view, target) == 0);
+        assert(h.cancelled == 1 && h.changes == 0);
+        paint(view, frame, pixels);
+        assert(!memcmp(pixels, reference, sizeof pixels));
+        assert(strstr(sb_view_text(view), "Pending"));
+    }
+    assert(sb_view_activate(view, target) == SB_HANDLED && sb_view_checked(view, target) == 1);
+    assert(h.changes == 1 && strstr(sb_view_text(view), "Pending"));
+    static_view = page(pending_checked, frame.w);
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    sb_view_destroy(static_view);
+    assert(sb_script_dom_flush(h.realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Accepted") && !strstr(sb_view_text(view), "Pending"));
+    assert(sb_view_find(view, "Accepted", 0) == 1);
+    assert(!sb_view_select(view, 0, 0));
+    int after_y;
+    assert(!sb_view_control_box(view, target, &x, &after_y, &w, &height) && after_y > before_y);
+    assert_hit(view, frame, target);
+    static_view = page(updated, frame.w);
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    int colored = 0;
+    for (size_t i = 0; i < WIDTH * HEIGHT; ++i) if (pixels[i] == 0x246b4a) ++colored;
+    assert(colored > 0);
+    if (argc == output_index + 3) write_ppm(argv[output_index + 1], pixels);
+    frame.w = 130;
+    assert(!sb_view_layout(view, frame.w) && !sb_view_layout(static_view, frame.w));
+    assert_hit(view, frame, target);
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    sb_view_destroy(static_view);
+
+    pump(h.realm, 24, 0);
+    report_is(h.realm, "Accepted");
+    assert(strstr(sb_view_text(view), "Accepted"));
+    pump(h.realm, 25, 1);
+    report_is(h.realm, "Complete");
+    assert(strstr(sb_view_text(view), "Accepted") && !strstr(sb_view_text(view), "Complete"));
+    assert(sb_script_dom_flush(h.realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Complete") && !strstr(sb_view_text(view), "Accepted"));
+    assert_hit(view, frame, target);
+    static_view = page(completed, frame.w);
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    frame.w = 180;
+    assert(!sb_view_layout(view, frame.w) && !sb_view_layout(static_view, frame.w));
+    assert_hit(view, frame, target);
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    if (argc == output_index + 3) write_ppm(argv[output_index + 2], pixels);
+    sb_view_destroy(static_view);
+
+    assert(sb_script_realm_call(h.realm, "scheduleAgain", 13, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    sb_view_set_event_handler(view, NULL, NULL);
+#ifdef SB_TEST_LOCAL
+    sb_script_realm *replacement = NULL;
+    if (local_mode) {
+        assert(sb_script_local_load(view, root_fd, argv[3], frame.w, NULL,
+                                    &replacement, &result) == SB_SCRIPT_OK);
+        assert(replacement);
+        sb_script_result_dispose(&result);
+    } else
+#endif
+        assert(!sb_view_load_html(view, initial, initial_length) && !sb_view_layout(view, frame.w));
+    int fired = -1;
+    assert(sb_script_dom_pump(h.realm, 50, &fired, &result) == SB_SCRIPT_INVALID && fired == 0);
+    sb_script_result_dispose(&result);
+    assert(strstr(sb_view_text(view), "Pending") && !strstr(sb_view_text(view), "Complete"));
+    static_view = page(initial_reference, frame.w);
+    paint(view, frame, pixels);
+    paint(static_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    sb_view_destroy(static_view);
+    assert(sb_script_realm_destroy(h.realm) == SB_SCRIPT_OK);
+#ifdef SB_TEST_LOCAL
+    if (local_mode) {
+        h.realm = replacement;
+        h.changes = 0;
+        h.cancelled = 0;
+        sb_view_set_event_handler(view, observe, &h);
+        target = find_checkbox(view, frame);
+        if (cancel_mode) {
+            assert(sb_view_activate(view, target) == SB_HANDLED && sb_view_checked(view, target) == 0);
+            assert(h.cancelled == 1 && h.changes == 0);
+            paint(view, frame, pixels);
+            assert(!memcmp(pixels, reference, sizeof pixels));
+        }
+        assert(sb_view_activate(view, target) == SB_HANDLED && h.changes == 1 &&
+               sb_view_checked(view, target) == 1);
+        assert(sb_script_dom_flush(h.realm) == SB_SCRIPT_OK);
+        assert(strstr(sb_view_text(view), "Accepted"));
+        static_view = page(updated, frame.w);
+        paint(view, frame, pixels);
+        paint(static_view, frame, reference);
+        assert(!memcmp(pixels, reference, sizeof pixels));
+        sb_view_destroy(static_view);
+        sb_view_set_event_handler(view, NULL, NULL);
+        assert(sb_script_realm_destroy(h.realm) == SB_SCRIPT_OK);
+        local_close_root(root_fd);
+    }
+#endif
+    sb_view_destroy(view);
+    puts("script DOM offscreen paint passed");
+    return 0;
+}

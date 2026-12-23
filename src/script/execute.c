@@ -1,0 +1,358 @@
+#include "program.h"
+#include <stdlib.h>
+
+bool js_raise(js_state *s, sb_script_status status, size_t offset, const char *message) {
+    s->pending = (js_exception){.status = status, .offset = offset, .message = message};
+    return false;
+}
+
+/* Cached name resolution identifies a declaration. Only the active frame
+ * determines where a local lives, including during recursive calls. */
+static cell *storage(program *p, binding *b) {
+    return b->local ? &p->active->locals[b->local - 1] : &b->global;
+}
+
+static bool access_name(program *p, instruction *code, js_value *value) {
+    reference *name = &code->name;
+    bool write = code->op == STORE_NAME;
+    /* The location is fixed for this instruction. Initialization and
+     * value change on each block entry, so never cache either of them. */
+    size_t bucket;
+    if (!name->cached && !js_lookup(p, code->offset, name->length, name->scope,
+                                    true, &bucket, &name->cached)) return false;
+    if (!name->cached) {
+        if (p->host.global) {
+            bool found = false;
+            if (!p->host.global(p, code, write, value, &found)) return false;
+            if (found) return true;
+        }
+        js_value constant;
+        if (!js_builtin(p, code->offset, name->length, &constant)) {
+            if (code->token != JS_TYPEOF)
+                return js_raise(&p->s, SB_SCRIPT_REFERENCE, code->offset, "unknown identifier");
+            /* A later script may declare this name. Leave the cache empty. */
+            constant = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        }
+        if (write) return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "read-only global");
+        *value = constant;
+        return true;
+    }
+    binding *b = &p->bindings[name->cached - 1];
+    cell *location = storage(p, b);
+    if (!location->initialized)
+        return js_raise(&p->s, SB_SCRIPT_REFERENCE, code->offset, "uninitialized binding");
+    else if (!write) *value = js_retain(location->value);
+    else if (b->immutable)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "assignment to constant");
+    else {
+        js_release(p, location->value);
+        location->value = js_retain(*value);
+    }
+    return true;
+}
+
+/* Link before allocating locals so partially constructed calls follow the
+ * same teardown path on cancellation, allocation failure and normal return. */
+static bool invoke(program *p, const instruction *code) {
+    frame *caller = p->active;
+    size_t base = caller->top - code->argc - 1;
+    js_value callee = caller->stack[base];
+    if (callee.kind != SB_SCRIPT_FUNCTION)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "value is not callable");
+    if (caller->depth >= p->s.limits.call_depth)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, code->offset, "call depth exceeded");
+
+    if (callee.function == SIZE_MAX) {
+        if (!p->host.call || (callee.object_receiver ? !callee.object : !callee.receiver))
+            return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid method receiver");
+        js_value result;
+        if (!p->host.call(p, callee, caller->stack + base + 1, code->argc, code->offset, &result))
+            return false;
+        while (caller->top > base) js_release(p, caller->stack[--caller->top]);
+        caller->stack[caller->top++] = result;
+        return true;
+    }
+
+    const routine *fn = &p->functions[callee.function];
+    frame *f = js_reserve(p, 1, sizeof(frame), code->offset);
+    if (!f) return false;
+    *f = (frame){.caller = caller, .pc = fn->start, .scope = fn->start,
+                 .depth = caller->depth + 1,
+                 .frame_bytes = sizeof(frame)};
+    p->active = f;
+    if (fn->locals) {
+        f->locals = js_reserve(p, fn->locals, sizeof(cell), code->offset);
+        if (!f->locals) return false;
+        f->local_count = fn->locals;
+        f->frame_bytes += fn->locals * sizeof(cell);
+    }
+    if (fn->stack_size) {
+        f->stack = js_reserve(p, fn->stack_size, sizeof(js_value), code->offset);
+        if (!f->stack) return false;
+        f->frame_bytes += fn->stack_size * sizeof(js_value);
+    }
+    /* Parameters occupy the first local slots. Missing arguments start
+     * as undefined. Other locals stay uninitialized until their declaration. */
+    for (size_t i = 0; i < fn->locals; ++i) {
+        if (!js_step(&p->s, code->offset)) return false;
+        if (i < fn->parameters) {
+            f->locals[i].initialized = true;
+            if (i < code->argc) f->locals[i].value = js_retain(caller->stack[base + 1 + i]);
+        }
+    }
+    while (caller->top > base) js_release(p, caller->stack[--caller->top]);
+    return true;
+}
+
+static void clear_values(program *p, frame *f) {
+    while (f->top) js_release(p, f->stack[--f->top]);
+    for (size_t i = 0; i < f->local_count; ++i)
+        if (f->locals[i].initialized) js_release(p, f->locals[i].value);
+    js_release(p, f->completion);
+}
+
+static void pop_frame(program *p) {
+    frame *f = p->active;
+    p->active = f->caller;
+    clear_values(p, f);
+    /* Only the frame's own allocations are released here. A returned
+     * string or global assignment can keep a callee allocation alive. */
+    p->live_bytes -= f->frame_bytes;
+    free(f->stack);
+    free(f->locals);
+    free(f);
+}
+
+/* Cells start uninitialized. Release their contents on every way out of
+ * the block so a later iteration can reuse them without retaining text. */
+static bool leave_scopes(program *p, size_t scope, size_t until) {
+    while (scope != until) {
+        const instruction *entry = &p->code[scope - 1];
+        if (!js_step(&p->s, entry->offset)) return false;
+        for (size_t i = entry->block.first; i; i = p->bindings[i - 1].sibling) {
+            binding *b = &p->bindings[i - 1];
+            if (!js_step(&p->s, b->offset)) return false;
+            cell *location = storage(p, b);
+            if (location->initialized) js_release(p, location->value);
+            location->initialized = false;
+        }
+        scope = entry->block.parent;
+    }
+    return true;
+}
+
+/* A try statement starts at an empty operand stack. Drop any incomplete
+ * expression in the receiving frame, including operands awaiting a call.
+ * The thrown value owns its reference while frames are unwound. No heap
+ * allocation can occur between popping it and rooting it in the handler. */
+static bool dispatch_throw(program *p, js_value thrown, js_exception reason) {
+    size_t offset = reason.offset;
+    for (;;) {
+        frame *f = p->active;
+        for (size_t scope = f->scope; scope; ) {
+            if (!js_step(&p->s, offset)) return false;
+            const instruction *entry = &p->code[scope - 1];
+            if (entry->block.handler) {
+                if (!leave_scopes(p, f->scope, entry->block.parent)) return false;
+                while (f->top) js_release(p, f->stack[--f->top]);
+                js_release(p, f->completion);
+                f->completion = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+                f->scope = entry->block.parent;
+                f->pc = entry->block.handler;
+                /* Construct a runtime error only when caught. Root its slot
+                 * before allocating either string or field so collection can
+                 * run even while the object is partially initialized. */
+                f->stack[f->top++] = thrown;
+                if (reason.status == SB_SCRIPT_UNCAUGHT) return true;
+                return js_error_object(p, reason.status, reason.message, offset, &f->stack[0]);
+            }
+            scope = entry->block.parent;
+        }
+        if (!f->caller) {
+            p->s.uncaught = true;
+            return js_fail(&p->s, reason.status, offset, reason.message);
+        }
+        if (!js_step(&p->s, offset)) return false;
+        pop_frame(p);
+    }
+}
+
+static bool needs_conversion(js_value value) {
+    return value.kind == SB_SCRIPT_FUNCTION || value.kind == SB_SCRIPT_OBJECT;
+}
+
+static bool execute(program *p) {
+    while (p->active->pc < p->count) {
+        frame *f = p->active;
+        js_value *stack = f->stack;
+        instruction *code = &p->code[f->pc++];
+        if (!js_step(&p->s, code->offset)) return false;
+        switch (code->op) {
+            case PUSH: stack[f->top++] = js_retain(code->literal); break;
+            case READ_NAME:
+                if (!access_name(p, code, &stack[f->top])) return false;
+                ++f->top;
+                break;
+            case STORE_NAME:
+                if (!access_name(p, code, &stack[f->top - 1])) return false;
+                break;
+            case INITIALIZE: {
+                cell *location = storage(p, &p->bindings[code->slot]);
+                location->value = stack[--f->top];
+                location->initialized = true;
+                break;
+            }
+            case NEW_FUNCTION:
+                if (p->last_instance == SIZE_MAX)
+                    return js_fail(&p->s, SB_SCRIPT_LIMIT, code->offset, "function identity exhausted");
+                stack[f->top++] = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = code->slot,
+                                              .instance = ++p->last_instance};
+                break;
+            case NEW_OBJECT:
+                if (!js_new_object(p, code->offset, &stack[f->top])) return false;
+                ++f->top;
+                break;
+            case READ_PROPERTY: {
+                js_value base = stack[f->top - 1];
+                if (!js_read_property(p, code, base, &stack[f->top - 1])) return false;
+                js_release(p, base);
+                break;
+            }
+            case DEFINE_PROPERTY: case STORE_PROPERTY: {
+                js_value base = stack[f->top - 2], value = stack[f->top - 1];
+                if (!js_write_property(p, code, base, value)) return false;
+                if (code->op == DEFINE_PROPERTY) js_release(p, value);
+                else {
+                    js_release(p, base);
+                    stack[f->top - 2] = value;
+                }
+                --f->top;
+                break;
+            }
+            case UNARY: {
+                js_value result;
+                if (!js_unary(p, code, stack[f->top - 1], &result)) return false;
+                js_release(p, stack[f->top - 1]);
+                stack[f->top - 1] = result;
+                break;
+            }
+            case BINARY: {
+                js_value left = stack[f->top - 2], right = stack[f->top - 1], result;
+                if ((needs_conversion(left) || needs_conversion(right)) &&
+                    code->token != JS_EQ && code->token != JS_NE)
+                    return js_fail(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported object conversion");
+                if (left.kind == SB_SCRIPT_STRING || right.kind == SB_SCRIPT_STRING) {
+                    if (!js_string_binary(p, code->token, left, right, code->offset, &result))
+                        return false;
+                } else result = js_binary(code->token, left, right);
+                js_release(p, left);
+                js_release(p, right);
+                stack[f->top - 2] = result;
+                --f->top;
+                break;
+            }
+            case COMPLETE:
+                js_release(p, f->completion);
+                f->completion = stack[--f->top];
+                break;
+            case ENTER_BLOCK: f->scope = f->pc; break;
+            case LEAVE_SCOPES:
+                if (!leave_scopes(p, code->unwind.from, code->unwind.until)) return false;
+                f->scope = code->unwind.until;
+                break;
+            case CLEAR_VALUE:
+                js_release(p, f->completion);
+                f->completion = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+                break;
+            case JUMP: f->pc = code->target; break;
+            case JUMP_FALSE: {
+                js_value test = stack[--f->top];
+                if (!js_truthy(test)) f->pc = code->target;
+                js_release(p, test);
+                break;
+            }
+            case SHORT_CIRCUIT: {
+                js_value left = stack[f->top - 1];
+                bool keep = code->token == JS_COALESCE
+                    ? left.kind != SB_SCRIPT_NULL && left.kind != SB_SCRIPT_UNDEFINED
+                    : js_truthy(left) == (code->token == JS_OR);
+                if (keep) f->pc = code->target;
+                else js_release(p, stack[--f->top]);
+                break;
+            }
+            case CALL:
+                if (!invoke(p, code)) return false;
+                break;
+            case THROW_VALUE: {
+                js_value thrown = stack[--f->top];
+                js_exception reason = {SB_SCRIPT_UNCAUGHT, code->offset, "uncaught exception"};
+                if (!dispatch_throw(p, thrown, reason)) {
+                    js_release(p, thrown);
+                    return false;
+                }
+                break;
+            }
+            case RETURN_VOID: case RETURN_VALUE: {
+                js_value result = code->op == RETURN_VALUE
+                    ? stack[--f->top] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+                pop_frame(p);
+                p->active->stack[p->active->top++] = result;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+static void run_frames(program *p) {
+    while (!execute(p) && p->s.pending.status != SB_SCRIPT_OK) {
+        js_exception reason = p->s.pending;
+        p->s.pending = (js_exception){0};
+        if (!dispatch_throw(p, (js_value){.kind = SB_SCRIPT_UNDEFINED}, reason)) break;
+    }
+}
+
+/* Failed calls can leave partially constructed frames. Always unwind back
+ * to this entry point before releasing its last values. */
+static void finish(program *p, frame *entry) {
+    while (p->active != entry) pop_frame(p);
+    clear_values(p, entry);
+    p->active = NULL;
+}
+
+void js_execute(program *p) {
+    p->active = &p->root;
+    run_frames(p);
+    if (p->s.status == SB_SCRIPT_OK) js_publish(p, p->root.completion);
+    finish(p, &p->root);
+}
+
+/* A host call roots the function and optional argument in a caller frame.
+ * Return writes the result there and resumes at the end of the program,
+ * without rerunning the top-level statements. */
+static void call_function(program *p, js_value function, size_t offset, bool publish,
+                          const js_value *argument) {
+    js_value slots[2] = {function};
+    if (argument) slots[1] = js_retain(*argument);
+    frame host = {.stack = slots, .top = argument ? 2 : 1, .pc = p->count};
+    p->active = &host;
+    instruction call = {.op = CALL, .offset = offset, .argc = argument ? 1 : 0};
+    if (invoke(p, &call)) {
+        run_frames(p);
+        if (publish && p->s.status == SB_SCRIPT_OK) js_publish(p, slots[0]);
+    }
+    finish(p, &host);
+}
+
+void js_call(program *p, js_value function, size_t offset) {
+    call_function(p, function, offset, true, NULL);
+}
+
+void js_invoke_callback(program *p, size_t function, size_t offset, const js_value *argument) {
+    if (function >= p->function_count) {
+        js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid callback");
+        return;
+    }
+    call_function(p, (js_value){.kind = SB_SCRIPT_FUNCTION, .function = function},
+                  offset, false, argument);
+}
