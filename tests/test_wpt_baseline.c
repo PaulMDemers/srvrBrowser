@@ -171,11 +171,10 @@ static sb_view *load(const char *root, const char *path, int skip) {
     return v;
 }
 
-static void render(sb_view *v, uint32_t *pixels, int height) {
+static void render(sb_view *v, uint32_t *pixels, int height, int scale) {
     struct desk_canvas canvas;
-    assert(!desk_canvas_init(&canvas, pixels, WIDTH, height, WIDTH));
+    assert(!desk_canvas_init_scaled(&canvas, pixels, WIDTH, height, WIDTH * scale, scale));
     assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
-    sb_view_destroy(v);
 }
 
 static void solid_blocks(const pair *p, const uint32_t *reference, int height) {
@@ -329,18 +328,37 @@ static result compare(const char *root, const pair *p) {
     if (sb_view_height(test) > height) height = sb_view_height(test);
     if (sb_view_height(ref) > height) height = sb_view_height(ref);
     assert(height <= 4096);
-    uint32_t *actual = malloc(WIDTH * height * sizeof(*actual));
-    uint32_t *reference = malloc(WIDTH * height * sizeof(*reference));
-    assert(actual && reference);
-    render(test, actual, height);
-    render(ref, reference, height);
-    p->validate(p, reference, height);
     int differences = 0;
-    for (int i = 0; i < WIDTH * height; ++i)
-        if (actual[i] != reference[i]) ++differences;
-    free(reference);
-    free(actual);
-    printf("%s %s (%d different pixels)\n", differences ? "FAIL" : "PASS", p->test, differences);
+    for (int scale = 1; scale <= 2; ++scale) {
+        size_t count = (size_t)WIDTH * height * scale * scale;
+        uint32_t *actual = malloc(count * sizeof(*actual));
+        uint32_t *reference = malloc(count * sizeof(*reference));
+        assert(actual && reference);
+        render(test, actual, height, scale);
+        render(ref, reference, height, scale);
+        /* Detailed geometry guards use logical pixels. At double density
+         * also reject two matching empty frames independently. */
+        if (scale == 1) p->validate(p, reference, height);
+        else {
+            size_t i = 1;
+            while (i < count && reference[i] == reference[0]) ++i;
+            if (i == count) {
+                /* The :root test intentionally fills the entire viewport. */
+                assert(p->validate == solid_blocks && p->width == WIDTH && p->height == height);
+                assert(p->left == p->right && reference[0] == p->left);
+            }
+        }
+        int mismatches = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (actual[i] != reference[i]) ++mismatches;
+        if (mismatches) fprintf(stderr, "%s at %dx: %d different pixels\n", p->test, scale, mismatches);
+        differences += mismatches;
+        free(reference);
+        free(actual);
+    }
+    sb_view_destroy(test);
+    sb_view_destroy(ref);
+    printf("%s %s (%d different pixels across 1x and 2x)\n", differences ? "FAIL" : "PASS", p->test, differences);
     return differences ? FAIL : PASS;
 }
 
