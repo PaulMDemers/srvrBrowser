@@ -55,6 +55,18 @@ struct pair {
     {"css/css-flexbox/" name ".html", "css/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/CSS2/selectors/attribute-selector-002.xht", "css/CSS2/reference/filler-text-below-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/attribute-value-selector-001.xht", "css/CSS2/selectors/attribute-value-selector-001-ref.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/attribute-value-selector-002.xht", "css/CSS2/selectors/attribute-value-selector-001-ref.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/attribute-value-selector-003.xht", "css/CSS2/selectors/attribute-value-selector-001-ref.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/attribute-value-selector-005.html", "css/CSS2/reference/filler-text-below-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/attribute-value-selector-006.xht", "css/CSS2/reference/filler-text-below-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
     {"css/selectors/old-tests/css3-modsel-87.xml", "css/selectors/old-tests/reference/bq-u-u-u-green.xht",
      PASS, NULL, selector_text, 0, 0, 0, 0},
     {"css/selectors/old-tests/css3-modsel-90.xml", "css/selectors/old-tests/reference/bq-u-u-u-green.xht",

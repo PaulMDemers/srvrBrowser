@@ -74,6 +74,68 @@ static void computed_host_boundary(void) {
     sb_view_destroy(view);
 }
 
+static void attributes(void) {
+    const char html[] = "<div id='box' DATA-X='first &amp; 🌙' data-x='second' empty='' FLAG données='東京'></div>"
+                        "<input id='input' value='source'>";
+    const char script[] =
+        "let e=document.getElementById('box'); let input=document.getElementById('input');"
+        "function raw(){return e.getAttribute('DATA-X')==='first & 🌙' && "
+        "e.getAttribute('empty')==='' && e.getAttribute('données')==='東京' && e.hasAttribute('FLAG') && "
+        "!e.hasAttribute('missing') && e.getAttribute('missing')===null && "
+        "!e.hasAttribute('class') && e.getAttribute('class')===null;}"
+        "function stage(){e.className=''; return e.hasAttribute('CLASS') && e.getAttribute('CLASS')==='';}"
+        "function emptyClass(){return e.hasAttribute('class') && e.getAttribute('class')==='';}"
+        "function change(){e.className='new'; return e.getAttribute('class')==='new';}"
+        "function newClass(){return e.hasAttribute('class') && e.getAttribute('class')==='new';}"
+        "function sourceValue(){return input.getAttribute('value')==='source' && input.value==='edited';}"
+        "function bad(){return e.getAttribute(3);}"
+        "function noarg(){try {e.hasAttribute();} catch(x){return x.name==='TypeError';} return false;}"
+        "function detached(){let f=e.getAttribute; try {f('id');} catch(x){return x.name==='TypeError';} return false;}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 400));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    check_bool(realm, "raw");
+    check_bool(realm, "detached");
+    check_bool(realm, "noarg");
+    check_status(realm, "bad", SB_SCRIPT_TYPE);
+    check_bool(realm, "stage");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    check_bool(realm, "emptyClass");
+    check_bool(realm, "change");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    check_bool(realm, "newClass");
+    size_t input = sb_view_focus_next(view, 0);
+    assert(input && !sb_view_focus(view, input));
+    assert(!sb_view_field_select(view, 0, strlen("source")) && !sb_view_field_insert(view, "edited"));
+    check_bool(realm, "sourceValue");
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+
+    const char xml[] = "<html xmlns='http://www.w3.org/1999/xhtml'><body>"
+                       "<div id='box' Data-X='upper' data-x='lower' class='old'/></body></html>";
+    const char xml_script[] =
+        "let e=document.getElementById('box');"
+        "function names(){return e.getAttribute('Data-X')==='upper' && "
+        "e.getAttribute('data-x')==='lower' && !e.hasAttribute('DATA-X') && "
+        "e.getAttribute('DATA-X')===null && !e.hasAttribute('CLASS');}"
+        "function stage(){e.className='new'; return e.getAttribute('class')==='new' && !e.hasAttribute('CLASS');}"
+        "function done(){return e.getAttribute('class')==='new';}";
+    view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_xhtml(view, xml, strlen(xml)) && !sb_view_layout(view, 400));
+    realm = NULL;
+    assert(sb_script_dom_create(view, xml_script, strlen(xml_script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    check_bool(realm, "names");
+    check_bool(realm, "stage");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    check_bool(realm, "done");
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 static void extra_cases(void) {
     sb_script_result result;
     sb_script_realm *none = NULL;
@@ -201,6 +263,7 @@ int main(void) {
     sb_view_destroy(view);
     assert(sb_script_run("document;", 9, NULL, &result) == SB_SCRIPT_REFERENCE);
     sb_script_result_dispose(&result);
+    attributes();
     computed_host_boundary();
     extra_cases();
     puts("script DOM tests passed");

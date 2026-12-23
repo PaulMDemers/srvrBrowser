@@ -770,6 +770,71 @@ int main(void) {
         assert(doc.nodes[by_id(&doc, "legacy")].style.text_align == SB_ALIGN_CENTER);
         sb_release(&doc.arena);
     }
+    {
+        const char *html_attrs = "<html DATA-root='one'><html data-root='two'>"
+            "<body X='a'><body x='b'>"
+            "<div id=target Data-Foo='A&amp;B' data-foo=second disabled EMPTY='' "
+            "CLASS='x' class='y'></div>";
+        doc = document(&view, html_attrs, strlen(html_attrs));
+        size_t target = by_id(&doc, "target");
+        assert(!doc.nodes[target].xml_attributes);
+        const sb_attr *a = doc.nodes[target].attributes;
+        const char *names[] = {"id", "data-foo", "data-foo", "disabled", "empty", "class", "class"};
+        const char *values[] = {"target", "A&B", "second", "", "", "x", "y"};
+        for (size_t k = 0; k < sizeof names / sizeof names[0]; ++k) {
+            assert(a && !strcmp(a->name, names[k]) && !strcmp(a->value, values[k]));
+            if (k == 5) assert(a->value == doc.nodes[target].classes);
+            a = a->next;
+        }
+        assert(!a && !strcmp(doc.nodes[target].classes, "x"));
+        a = doc.nodes[0].attributes;
+        assert(a && !strcmp(a->name, "data-root") && !strcmp(a->value, "one"));
+        assert(a->next && !strcmp(a->next->value, "two") && !a->next->next);
+        a = doc.nodes[find(&doc, "body")].attributes;
+        assert(a && !strcmp(a->name, "x") && !strcmp(a->value, "a"));
+        assert(a->next && !strcmp(a->next->value, "b") && !a->next->next);
+        sb_release(&doc.arena);
+    }
+    {
+        /* Repeated wrapper tags merge attributes; the first id, class, and
+         * style agree with the first entries used by attribute selectors. */
+        const char *wrappers = "<html id=first class='' style='color:red'>"
+            "<html id=second class=later style='color:blue'>"
+            "<body id=body1 class=one style='color:green'>"
+            "<body id=body2 class=two style='color:blue'>";
+        doc = document(&view, wrappers, strlen(wrappers));
+        const sb_node *root = &doc.nodes[0], *body_node = &doc.nodes[find(&doc, "body")];
+        assert(!strcmp(root->id, "first") && !strcmp(root->classes, "") &&
+               !strcmp(root->inline_css, "color:red"));
+        assert(!strcmp(body_node->id, "body1") && !strcmp(body_node->classes, "one") &&
+               !strcmp(body_node->inline_css, "color:green"));
+        assert(root->id == root->attributes->value &&
+               root->classes == root->attributes->next->value &&
+               root->inline_css == root->attributes->next->next->value);
+        assert(body_node->id == body_node->attributes->value &&
+               body_node->classes == body_node->attributes->next->value &&
+               body_node->inline_css == body_node->attributes->next->next->value);
+        assert(!sb_style_document(&doc));
+        assert(doc.nodes[0].style.color == 0xff0000 &&
+               doc.nodes[find(&doc, "body")].style.color == 0x008000);
+        sb_release(&doc.arena);
+    }
+    {
+        /* Retained unknown attributes are charged to the view memory limit. */
+        sb_view limited_view = {0};
+        limited_view.limits = sb_default_limits();
+        limited_view.limits.memory_bytes = 65536;
+        sb_document limited = {0};
+        limited.arena.view = &limited_view;
+        char many[5000];
+        size_t used = 0;
+        memcpy(many, "<div", 4); used = 4;
+        for (int k = 0; k < 1500; ++k) { memcpy(many + used, " x", 2); used += 2; }
+        memcpy(many + used, "></div>", 7); used += 7;
+        assert(sb_parse(&limited, (const unsigned char *)many, used) == -1);
+        sb_release(&limited.arena);
+        assert(limited_view.used == 0);
+    }
     doc = document(&view, "", 0);
     assert(find(&doc, "head") && find(&doc, "body"));
     sb_release(&doc.arena);

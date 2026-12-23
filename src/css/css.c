@@ -20,12 +20,23 @@ enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
     TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_FIRST_CHILD, TERM_LAST_CHILD,
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
-    TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE
+    TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
+    TERM_ATTRIBUTE
 };
+typedef enum { ATTR_PRESENT, ATTR_EQUAL, ATTR_WORD, ATTR_DASH, ATTR_PREFIX, ATTR_SUFFIX, ATTR_SUBSTRING } attr_op;
+typedef struct {
+    const char *name, *value;
+    size_t length, value_length;
+    size_t *failure[2];
+    attr_op op;
+    unsigned char case_mode;
+    bool html_insensitive;
+} attr_selector;
 typedef struct {
     unsigned char kind;
     union {
         struct { const char *name; size_t length; };
+        attr_selector *attribute;
         sb_css_anb formula;
     };
 } term;
@@ -1592,8 +1603,123 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
     }
     return first;
 }
+/* Attribute names and unquoted values use the existing bounded identifier
+ * subset. Unsupported CSS escapes and namespaces reject the selector. */
+static unsigned char ascii_lower(unsigned char c) {
+    return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+static bool html_attribute_insensitive(const char *name, size_t length) {
+    static const char *const names[] = {
+        "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked",
+        "clear", "codetype", "color", "compact", "declare", "defer", "dir", "direction",
+        "disabled", "enctype", "face", "frame", "hreflang", "http-equiv", "lang", "language",
+        "link", "media", "method", "multiple", "nohref", "noresize", "noshade", "nowrap",
+        "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target",
+        "text", "type", "valign", "valuetype", "vlink"
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        size_t j = 0;
+        while (j < length && names[i][j] && ascii_lower((unsigned char)name[j]) == (unsigned char)names[i][j]) ++j;
+        if (j == length && !names[i][j]) return true;
+    }
+    return false;
+}
+static int style_charge(sb_view *view, sb_style_budget *budget);
+static int attribute_ident_start(const char *s, size_t len) {
+    if (!ident_start(s, len)) return 0;
+    if (*s == '-' && (len < 2 || !ident(s[1]) || (s[1] >= '0' && s[1] <= '9'))) return 0;
+    return 1;
+}
+static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t *cursor, term *out) {
+    size_t i = *cursor + 1;
+    while (i < len && ws(s[i])) ++i;
+    size_t name = i;
+    if (!attribute_ident_start(s + i, len - i)) return 0;
+    while (i < len && ident(s[i])) ++i;
+    size_t name_length = i - name;
+    while (i < len && ws(s[i])) ++i;
+    attr_op op = ATTR_PRESENT;
+    if (i < len && s[i] != ']') {
+        if (s[i] == '=') { op = ATTR_EQUAL; ++i; }
+        else if (i + 1 < len && s[i + 1] == '=') {
+            switch (s[i]) {
+            case '~': op = ATTR_WORD; break;
+            case '|': op = ATTR_DASH; break;
+            case '^': op = ATTR_PREFIX; break;
+            case '$': op = ATTR_SUFFIX; break;
+            case '*': op = ATTR_SUBSTRING; break;
+            default: return 0;
+            }
+            i += 2;
+        } else return 0;
+    }
+    size_t value = 0, value_length = 0;
+    unsigned char case_mode = 0;
+    if (op != ATTR_PRESENT) {
+        while (i < len && ws(s[i])) ++i;
+        if (i == len) return 0;
+        if (s[i] == '\'' || s[i] == '"') {
+            char quote = s[i++];
+            value = i;
+            while (i < len && s[i] != quote) {
+                if (s[i] == '\\' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return 0;
+                ++i;
+            }
+            if (i == len) return 0;
+            value_length = i - value;
+            ++i;
+        } else {
+            value = i;
+            if (!attribute_ident_start(s + i, len - i)) return 0;
+            while (i < len && ident(s[i])) ++i;
+            value_length = i - value;
+        }
+        while (i < len && ws(s[i])) ++i;
+        if (i < len && (s[i] == 'i' || s[i] == 'I' || s[i] == 's' || s[i] == 'S')) {
+            case_mode = s[i] == 'i' || s[i] == 'I' ? 1 : 2;
+            ++i;
+            while (i < len && ws(s[i])) ++i;
+        }
+    }
+    if (i == len || s[i] != ']') return 0;
+    attr_selector *attribute = sb_alloc(arena, sizeof *attribute);
+    if (!attribute) return -2;
+    *attribute = (attr_selector){.name = s + name, .length = name_length,
+        .value = s + value, .value_length = value_length, .op = op, .case_mode = case_mode,
+        .html_insensitive = html_attribute_insensitive(s + name, name_length)};
+    if (op == ATTR_SUBSTRING && value_length) {
+        if (value_length > SIZE_MAX / sizeof(size_t)) return -2;
+        sb_style_budget *budget = arena->view ? arena->view->style_budget : NULL;
+        for (int folded = 0; folded < 2; ++folded) {
+            size_t *failure = sb_alloc(arena, value_length * sizeof *failure);
+            if (!failure) return -2;
+            attribute->failure[folded] = failure;
+            failure[0] = 0;
+            for (size_t j = 1, k = 0; j < value_length; ++j) {
+                if (budget && style_charge(arena->view, budget)) return -2;
+                unsigned char c = (unsigned char)s[value + j];
+                if (folded) c = ascii_lower(c);
+                while (k) {
+                    if (budget && style_charge(arena->view, budget)) return -2;
+                    unsigned char d = (unsigned char)s[value + k];
+                    if (folded) d = ascii_lower(d);
+                    if (c == d) break;
+                    k = failure[k - 1];
+                }
+                unsigned char d = (unsigned char)s[value + k];
+                if (folded) d = ascii_lower(d);
+                if (c == d) ++k;
+                failure[j] = k;
+            }
+        }
+    }
+    out->kind = TERM_ATTRIBUTE;
+    out->attribute = attribute;
+    *cursor = i + 1;
+    return 1;
+}
 /* A selector is a bounded sequence of compounds and combinators. */
-static int parse_selector(const char *s, size_t len, selector *out) {
+static int parse_selector(sb_arena *arena, const char *s, size_t len, selector *out) {
     size_t i = 0;
     int ids = 0, classes = 0, types = 0;
     relation_kind relation = REL_DESCENDANT;
@@ -1620,7 +1746,15 @@ static int parse_selector(const char *s, size_t len, selector *out) {
             ++types;
             have_type = 1;
         }
-        while (i < len && (s[i] == '.' || s[i] == '#' || s[i] == ':')) {
+        while (i < len && (s[i] == '.' || s[i] == '#' || s[i] == ':' || s[i] == '[')) {
+            if (s[i] == '[') {
+                if (out->term_count == SELECTOR_TERMS) return -1;
+                int parsed = attribute_selector(arena, s, len, &i, &out->terms[out->term_count]);
+                if (parsed <= 0) return parsed;
+                ++out->term_count;
+                ++classes;
+                continue;
+            }
             char prefix = s[i++];
             unsigned char kind = prefix == '#' ? TERM_ID : TERM_CLASS;
             size_t start = i;
@@ -1782,6 +1916,19 @@ static int media_matches(char *text, int width, int zoom) {
         start = end + 1;
     }
 }
+/* Braces cannot appear unquoted in a selector prelude. Do not let an
+ * unmatched bracket or parenthesis swallow later stylesheet rules. */
+static char *prelude_end(char *s) {
+    char quote = 0;
+    for (; *s; ++s) {
+        if (quote) {
+            if (*s == '\\' && s[1]) ++s;
+            else if (*s == quote) quote = 0;
+        } else if (*s == '\'' || *s == '"') quote = *s;
+        else if (*s == '{' || *s == ';' || *s == '}') return s;
+    }
+    return s;
+}
 static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, size_t *count,
                        int width, int zoom) {
     enum { MEDIA_DEPTH = 16 };
@@ -1793,7 +1940,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
     if (!s) return -1;
     comments(s);
     for (;;) {
-        char *open = delimiter(s, "{;}");
+        char *open = prelude_end(s);
         char *close;
         int failed = 0;
         rule *r;
@@ -1848,7 +1995,8 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
             char *end = delimiter(start, ",");
             if (selector_count == SELECTOR_LIST)
                 return sb_fail(doc->arena.view, "CSS selector limit exceeded");
-            int parsed = parse_selector(start, (size_t)(end - start), &selectors[selector_count]);
+            int parsed = parse_selector(a, start, (size_t)(end - start), &selectors[selector_count]);
+            if (parsed == -2) return -1;
             if (parsed < 0)
                 return sb_fail(doc->arena.view, "CSS selector complexity exceeded");
             if (!parsed)
@@ -1905,7 +2053,7 @@ static int term_equal(sb_view *view, sb_style_budget *budget, const char *actual
             return -1;
         unsigned char a = (unsigned char)actual[i];
         unsigned char b = (unsigned char)expected->name[i];
-        if (!a || (fold_case ? tolower(a) != tolower(b) : a != b))
+        if (!a || (fold_case ? ascii_lower(a) != ascii_lower(b) : a != b))
             return 0;
         ++i;
     }
@@ -1965,6 +2113,99 @@ static int class_matches(sb_view *view, sb_style_budget *budget, const char *cla
     return found;
 }
 
+/* Check every started 64-byte chunk, including candidate scans, so costly
+ * substring searches remain cancellable and subject to the work budget. */
+static int attr_segment(sb_view *view, sb_style_budget *budget, const char *actual,
+                        const char *wanted, size_t length, bool insensitive) {
+    for (size_t i = 0; i < length; ++i) {
+        if (budget && !(i % 64) && style_charge(view, budget)) return -1;
+        unsigned char a = (unsigned char)actual[i], b = (unsigned char)wanted[i];
+        if (insensitive) { a = ascii_lower(a); b = ascii_lower(b); }
+        if (a != b) return 0;
+    }
+    return 1;
+}
+static int attribute_matches(sb_view *view, sb_style_budget *budget, const sb_node *node, const term *t) {
+    const attr_selector *attr = t->attribute;
+    term name = {.name = attr->name, .length = attr->length};
+    const char *actual = NULL;
+    bool fold_name = !node->xml_attributes;
+    if (node->mutation_classes) {
+        int class_name = term_equal(view, budget, "class", &name, fold_name);
+        if (class_name < 0) return -1;
+        if (class_name) actual = node->classes;
+    }
+    if (!actual) {
+        for (const sb_attr *a = node->attributes; a; a = a->next) {
+            if (budget && style_charge(view, budget)) return -1;
+            int equal = term_equal(view, budget, a->name, &name, fold_name);
+            if (equal < 0) return -1;
+            if (equal) { actual = a->value; break; }
+        }
+    }
+    if (!actual) return 0;
+    attr_op op = attr->op;
+    if (op == ATTR_PRESENT) return 1;
+    size_t length = 0, wanted = attr->value_length;
+    while (actual[length]) {
+        if (budget && !(length % 64) && style_charge(view, budget)) return -1;
+        ++length;
+    }
+    bool fold = attr->case_mode == 1 ||
+        (!attr->case_mode && !node->xml_attributes && attr->html_insensitive);
+    const char *value = attr->value;
+    if ((op == ATTR_PREFIX || op == ATTR_SUFFIX || op == ATTR_SUBSTRING || op == ATTR_WORD) && !wanted)
+        return 0;
+    if (wanted > length) return 0;
+    if (op == ATTR_EQUAL && length != wanted) return 0;
+    if (op == ATTR_DASH && length != wanted && actual[wanted] != '-') return 0;
+    if (op == ATTR_EQUAL || op == ATTR_DASH || op == ATTR_PREFIX)
+        return attr_segment(view, budget, actual, value, wanted, fold);
+    if (op == ATTR_SUFFIX)
+        return attr_segment(view, budget, actual + length - wanted, value, wanted, fold);
+    if (op == ATTR_WORD) {
+        for (size_t j = 0; j < wanted; ++j) {
+            if (budget && !(j % 64) && style_charge(view, budget)) return -1;
+            if (ws(value[j])) return 0;
+        }
+        size_t i = 0;
+        while (i < length) {
+            if (budget && style_charge(view, budget)) return -1;
+            while (i < length && ws(actual[i])) {
+                if (budget && !(i % 64) && style_charge(view, budget)) return -1;
+                ++i;
+            }
+            size_t start = i;
+            while (i < length && !ws(actual[i])) {
+                if (budget && !((i - start) % 64) && style_charge(view, budget)) return -1;
+                ++i;
+            }
+            if (i - start == wanted) {
+                int match = attr_segment(view, budget, actual + start, value, wanted, fold);
+                if (match) return match;
+            }
+        }
+        return 0;
+    }
+    const size_t *failure = attr->failure[fold ? 1 : 0];
+    size_t matched = 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (budget && style_charge(view, budget)) return -1;
+        unsigned char c = (unsigned char)actual[i];
+        if (fold) c = ascii_lower(c);
+        while (matched) {
+            if (budget && style_charge(view, budget)) return -1;
+            unsigned char d = (unsigned char)value[matched];
+            if (fold) d = ascii_lower(d);
+            if (c == d) break;
+            matched = failure[matched - 1];
+        }
+        unsigned char d = (unsigned char)value[matched];
+        if (fold) d = ascii_lower(d);
+        if (c == d && ++matched == wanted) return 1;
+    }
+    return 0;
+}
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
                             size_t index, const unsigned char *structure, const sb_css_position *positions,
                             const selector *sel, int part) {
@@ -1982,6 +2223,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_TYPE: matched = term_equal(view, budget, node->tag, t, true); break;
         case TERM_ID: matched = term_equal(view, budget, node->id, t, false); break;
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
+        case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
         case TERM_ROOT: matched = index == 0; break;
         case TERM_FIRST_CHILD: matched = !!(flags & STRUCT_FIRST); break;
         case TERM_LAST_CHILD: matched = !!(flags & STRUCT_LAST); break;

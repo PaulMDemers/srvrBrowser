@@ -471,6 +471,9 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
     char *input, *scratch;
     size_t n, i = 0, depth = 1, stack_cap, *stack;
     size_t head, body;
+    /* These synthetic wrappers may receive attributes from multiple tags. */
+    sb_attr *wrapper_last[3] = {0};
+    unsigned wrapper_seen[3] = {0};
     int in_body = 0;
     sb_node *node;
     if (length > view->limits.input_bytes)
@@ -691,7 +694,11 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
         }
         {
             size_t index = (size_t)(node - doc->nodes);
-            int saw_width = 0, saw_height = 0, saw_id = 0, saw_class = 0, saw_style = 0;
+            int wrapper = index == 0 ? 0 : index == head ? 1 : index == body ? 2 : -1;
+            sb_attr *last = wrapper >= 0 ? wrapper_last[wrapper] : NULL;
+            unsigned seen = wrapper >= 0 ? wrapper_seen[wrapper] : 0;
+            int saw_width = 0, saw_height = 0;
+            int saw_id = !!(seen & 1), saw_class = !!(seen & 2), saw_style = !!(seen & 4);
             int saw_align = 0, saw_list_number = 0, saw_min_length = 0, saw_max_length = 0;
             int min_length = -1, max_length = -1;
             j = end;
@@ -703,6 +710,19 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
                 const char **slot = NULL;
                 int first_value = 0;
                 node = &doc->nodes[index];
+                sb_attr *saved = sb_alloc(&doc->arena, sizeof(*saved));
+                char *attr_name = sb_copy(&doc->arena, input + a, ae - a);
+                l = references(scratch, input + v, ve - v, true);
+                char *attr_value = sb_copy(&doc->arena, scratch, l);
+                if (!saved || !attr_name || !attr_value) return -1;
+                for (size_t k = 0; k < ae - a; ++k)
+                    attr_name[k] = (char)lower((unsigned char)attr_name[k]);
+                saved->name = attr_name;
+                saved->value = attr_value;
+                if (last) last->next = saved;
+                else node->attributes = saved;
+                last = saved;
+                if (wrapper >= 0) wrapper_last[wrapper] = saved;
                 if (same(input + a, ae - a, "hidden")) {
                     /* Until-found is not implemented; hide it as a fallback. */
                     node->hidden = true;
@@ -809,49 +829,42 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
                     (!strcmp(node->tag, "div") || !strcmp(node->tag, "p") ||
                      heading(node->tag, strlen(node->tag)))) {
                     saw_align = 1;
-                    l = references(scratch, input + v, ve - v, true);
-                    if (same(scratch, l, "left")) node->hint_align = SB_ALIGN_LEFT + 1;
-                    else if (same(scratch, l, "right")) node->hint_align = SB_ALIGN_RIGHT + 1;
-                    else if (same(scratch, l, "center") ||
-                             (!strcmp(node->tag, "div") && same(scratch, l, "middle")))
+                    if (same(attr_value, l, "left")) node->hint_align = SB_ALIGN_LEFT + 1;
+                    else if (same(attr_value, l, "right")) node->hint_align = SB_ALIGN_RIGHT + 1;
+                    else if (same(attr_value, l, "center") ||
+                             (!strcmp(node->tag, "div") && same(attr_value, l, "middle")))
                         node->hint_align = SB_ALIGN_CENTER + 1;
                 }
                 if (node->tag && !saw_list_number &&
                     ((!strcmp(node->tag, "ol") && same(input + a, ae - a, "start")) ||
                      (!strcmp(node->tag, "li") && same(input + a, ae - a, "value")))) {
                     saw_list_number = 1;
-                    l = references(scratch, input + v, ve - v, true);
-                    node->has_list_number = html_integer(scratch, l, &node->list_number, false);
+                    node->has_list_number = html_integer(attr_value, l, &node->list_number, false);
                 }
                 if (node->tag && !strcmp(node->tag, "input")) {
                     if (!saw_min_length && same(input + a, ae - a, "minlength")) {
                         saw_min_length = 1;
-                        l = references(scratch, input + v, ve - v, true);
-                        (void)html_integer(scratch, l, &min_length, true);
+                        (void)html_integer(attr_value, l, &min_length, true);
                     } else if (!saw_max_length && same(input + a, ae - a, "maxlength")) {
                         saw_max_length = 1;
-                        l = references(scratch, input + v, ve - v, true);
-                        (void)html_integer(scratch, l, &max_length, true);
+                        (void)html_integer(attr_value, l, &max_length, true);
                     }
                 }
                 if (node->tag && !strcmp(node->tag, "img")) {
                     if (same(input + a, ae - a, "width") && !saw_width) {
                         saw_width = 1;
-                        l = references(scratch, input + v, ve - v, true);
-                        node->hint_width = image_hint(scratch, l);
+                        node->hint_width = image_hint(attr_value, l);
                     } else if (same(input + a, ae - a, "height") && !saw_height) {
                         saw_height = 1;
-                        l = references(scratch, input + v, ve - v, true);
-                        node->hint_height = image_hint(scratch, l);
+                        node->hint_height = image_hint(attr_value, l);
                     }
                 }
-                if (slot && (first_value || !*slot)) {
-                    l = references(scratch, input + v, ve - v, true);
-                    *slot = sb_copy(&doc->arena, scratch, l);
-                    if (!*slot)
-                        return -1;
-                }
+                if (slot && (first_value || !*slot))
+                    *slot = attr_value;
             }
+            if (wrapper >= 0)
+                wrapper_seen[wrapper] = (saw_id ? 1u : 0u) | (saw_class ? 2u : 0u) |
+                                        (saw_style ? 4u : 0u);
             if (script && (!closed || bad)) reject_deferred(script, "malformed start tag");
             i = j;
             node = &doc->nodes[index];

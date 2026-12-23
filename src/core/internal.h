@@ -110,11 +110,19 @@ typedef struct {
     sb_option options[SB_OPTION_LIMIT];
 } sb_choice;
 
+/* Source attributes retain their parsed values even when a control's live
+ * state changes. For className mutations, the staged node supplies classes. */
+typedef struct sb_attr {
+    const char *name, *value;
+    struct sb_attr *next;
+} sb_attr;
+
 /* Root is index zero. Child/sibling zero means none. Nodes in parent-first order.
  * Lowercase tag (NULL for text nodes). Optional link and resource attributes are nullable.
  * Text is on text nodes, including children of style and title elements. */
 typedef struct {
     const char *tag, *text, *id, *classes, *inline_css;
+    sb_attr *attributes;
     const char *href, *name, *src, *alt, *rel, *sheet;
     const char *type, *value, *label_for, *aria_label;
     const char *action, *method, *enctype, *button;
@@ -122,6 +130,7 @@ typedef struct {
     bool form_override, required, novalidate, readonly;
     size_t labeled_control;
     bool checkbox, checked, disabled, hidden;
+    bool xml_attributes;
     uint8_t hint_align; /* 0 when absent, otherwise sb_text_align + 1. */
     bool list_reversed, has_list_number;
     int list_number;

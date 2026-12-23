@@ -254,6 +254,72 @@ static void sibling_selector_limit(sb_view *view) {
     assert(sb_style_document(&doc) == -1);
     sb_release(&doc.arena);
 }
+static void attribute_selectors(sb_view *view) {
+    sb_node n[6];
+    sb_document doc = {.nodes = n, .count = 6};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "body", 0); node(&n[2], "style", 0);
+    node(&n[3], NULL, 2); node(&n[4], "div", 1); node(&n[5], "div", 1);
+    n[0].first = 1; n[1].next = 2; n[2].first = 3;
+    n[1].first = 4; n[4].next = 5;
+    sb_attr type = {.name = "type", .value = "A"};
+    sb_attr duplicate = {.name = "data", .value = "wrong", .next = &type};
+    sb_attr data = {.name = "data", .value = "Hello-world token", .next = &duplicate};
+    n[4].attributes = n[5].attributes = &data;
+    n[5].xml_attributes = true;
+    static const struct { const char *selector; bool html, xml; } cases[] = {
+        {"[DATA]", true, false}, {"[data]", true, true},
+        {"[data='Hello-world token']", true, true}, {"[data=wrong]", false, false},
+        {"[data~=token]", true, true}, {"[data~='world token']", false, false},
+        {"[data|=Hello]", true, true}, {"[data^=Hello]", true, true},
+        {"[data$=token]", true, true}, {"[data*=world]", true, true},
+        {"[data*=WORLD i]", true, true}, {"[data*=WORLD s]", false, false},
+        {"[data^='']", false, false}, {"[data$='']", false, false},
+        {"[data*='']", false, false}, {"[data~='']", false, false},
+        {"[type=a]", true, false}, {"[type=a i]", true, true},
+        {"[type=a s]", false, false}, {"[TYPE=A]", true, false},
+        {"[missing]", false, false}, {"[data!='x']", false, false},
+        {"[-]", false, false}, {"[-=bad]", false, false},
+        {"[data=-]", false, false}, {"[data=--]", false, false},
+        {"[data=Hello q]", false, false}, {"[data=Hello is]", false, false}
+    };
+    char css[256];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        int length = snprintf(css, sizeof css, "div%s{width:17px}", cases[i].selector);
+        assert(length > 0 && (size_t)length < sizeof css);
+        n[3].text = css;
+        assert(!sb_style_document(&doc));
+        assert((n[4].style.width == 17) == cases[i].html);
+        assert((n[5].style.width == 17) == cases[i].xml);
+    }
+    n[3].text = "[data]{color:blue}div{color:red}"
+                "body > [data] + div[data]{margin-left:2px}"
+                "body > [data] ~ [data]{padding:4px}";
+    assert(!sb_style_document(&doc));
+    assert(n[4].style.color == 0x0000ff && n[5].style.color == 0x0000ff &&
+           n[5].style.margin[3] == 2 && n[5].style.padding[0] == 4);
+    data.value = "\xc3\x84Z";
+    n[3].text = "[data='\xc3\x84z' i]{width:8px}[data='\xc3\xa4z' i]{height:9px}";
+    assert(!sb_style_document(&doc) && n[4].style.width == 8 && !n[4].style.height);
+    /* Commas and brackets inside quoted values remain in one selector. */
+    data.value = "x,]y";
+    n[3].text = "div[data='x,]y'],span{color:blue}"
+                "div[data='x,]y']{background:green}"
+                "div[data=bad i i]{width:9px} div[data=bad{height:4px}"
+                "div[data='x,]y']{height:7px}";
+    assert(!sb_style_document(&doc));
+    assert(n[4].style.color == 0x0000ff && n[4].style.background == 0x008000 &&
+           n[4].style.height == 7 && !n[4].style.width);
+    /* className mutation supplies both presence and current value. */
+    n[4].mutation_classes = true; n[4].classes = "";
+    n[3].text = "[class]{width:6px}[class='']{height:8px}[class~=fresh]{padding:3px}";
+    assert(!sb_style_document(&doc));
+    assert(n[4].style.width == 6 && n[4].style.height == 8 && !n[4].style.padding[0]);
+    n[4].classes = "fresh";
+    assert(!sb_style_document(&doc) && n[4].style.width == 6 && !n[4].style.height &&
+           n[4].style.padding[0] == 3 && !n[5].style.width);
+    sb_release(&doc.arena);
+}
 static void whitespace_modes(sb_view *view) {
     sb_node n[10];
     sb_document doc = {.nodes = n, .count = 10};
@@ -842,6 +908,7 @@ int main(void) {
     structural_selectors(&view);
     sibling_selectors(&view);
     sibling_selector_limit(&view);
+    attribute_selectors(&view);
     whitespace_modes(&view);
     decoration_modes(&view);
     paragraph_alignment(&view);

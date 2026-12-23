@@ -203,6 +203,49 @@ static void class_containers(void) {
     sb_view_destroy(view);
 }
 
+/* className is "" both before and after creating an empty attribute.
+ * Attribute presence and CSS matching still change on the first flush. */
+static void empty_class(void) {
+    const char html[] =
+        "<style>div{height:1px}[class]{height:2px}[CLASS='']{height:3px}"
+        "[class~=open]{height:4px}</style><div id=box></div>";
+    const char script[] =
+        "let box=document.getElementById('box');"
+        "function missing(){return !box.hasAttribute('class') && box.getAttribute('CLASS')===null;}"
+        "function empty(){box.className='';return box.hasAttribute('CLASS') && box.getAttribute('class')==='';}"
+        "function open(){box.className='panel open';return box.getAttribute('class')==='panel open';}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 100));
+    sb_script_realm *writer = NULL, *reader = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &writer, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &reader, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_view_height(view) == 1);
+    truth(writer, "missing");
+    truth(writer, "empty");
+    truth(reader, "missing");
+    size_t cap = view->limits.memory_bytes;
+    view->limits.memory_bytes = view->used;
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_LIMIT);
+    view->limits.memory_bytes = cap;
+    truth(writer, "missing");
+    assert(sb_view_height(view) == 1);
+    truth(writer, "empty");
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK && sb_view_height(view) == 3);
+    unsigned reflows = view->reflows;
+    truth(writer, "empty");
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK && view->reflows == reflows);
+    truth(writer, "open");
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK && sb_view_height(view) == 4);
+    truth(writer, "empty");
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK && sb_view_height(view) == 3);
+    assert(sb_script_realm_destroy(reader) == SB_SCRIPT_OK);
+    assert(sb_script_realm_destroy(writer) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(void) {
     const char html[] = "<body><div id='parent'><p id='a' class='old'>Alpha</p>"
                         "<p id='b'>Beta</p><p id='nested'><b>Nested</b></p></div>"
@@ -327,6 +370,7 @@ int main(void) {
     sb_view_destroy(view);
     text_elements();
     class_containers();
+    empty_class();
     puts("script mutation tests passed");
     return 0;
 }

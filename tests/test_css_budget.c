@@ -163,6 +163,24 @@ static void interrupted_restyle(void) {
     assert(!strcmp(view->doc.nodes[box].classes, "active") && !strstr(sb_view_text(view), "Two"));
     sb_view_destroy(view);
 }
+static void attribute_budget(void) {
+    /* A long run of near-matches must still charge the optional work
+     * counter and grow proportionally to the number of source bytes. */
+    char run[8193], page[9000];
+    memset(run, 'a', sizeof run - 1);
+    run[sizeof run - 1] = 0;
+    const char *format = "<style>[data-key*='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' i]"
+                         "{color:red}</style><div data-key='%sB'></div>";
+    assert(snprintf(page, sizeof page, format, run) > 0);
+    size_t large = cost(page);
+    boundary(page);
+    run[4096] = 0;
+    assert(snprintf(page, sizeof page, format, run) > 0);
+    size_t small = cost(page);
+    assert(large > small && large < 3 * small);
+    boundary("<style>[data-k~='two'][data-v$=end]{color:red}</style>"
+             "<div data-k='one two' data-v='begin-end'></div>");
+}
 int main(void) {
     const char *simple = "<style>p{color:#123456}</style><div><div><p>x</p></div></div>";
     const char *grouped = "<style>p,span,div{color:#123456}</style><div><div><p>x</p></div></div>";
@@ -195,6 +213,8 @@ int main(void) {
     structural_budget("<style>main > div ~ div + div ~ div + div, div + div{color:red}"
                       "</style><main>");
     interrupted_restyle();
+    attribute_budget();
+    cancellation("p[class^=en][class$=try][class*=tr]{color:green}");
     puts("CSS budget tests passed");
     return 0;
 }

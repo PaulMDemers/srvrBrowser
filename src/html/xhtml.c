@@ -295,6 +295,8 @@ int sb_parse_xhtml(sb_document *doc, const unsigned char *bytes, size_t length) 
         if (!tag) goto done;
         size_t index = candidate.count;
         if (!sb_add_node(&candidate, depth ? stack[depth - 1] : 0, tag)) goto done;
+        candidate.nodes[index].xml_attributes = true;
+        sb_attr *last = NULL;
         size_t names_a[64], names_b[64], count = 0;
         int ns = 0, self = 0;
         for (;;) {
@@ -327,6 +329,14 @@ int sb_parse_xhtml(sb_document *doc, const unsigned char *bytes, size_t length) 
             ++x.p;
             if (!value) goto done;
             sb_node *node = &candidate.nodes[index];
+            sb_attr *saved = sb_alloc(&candidate.arena, sizeof(*saved));
+            char *attr_name = sb_copy(&candidate.arena, x.s + a, b - a);
+            if (!saved || !attr_name) goto done;
+            saved->name = attr_name;
+            saved->value = value;
+            if (last) last->next = saved;
+            else node->attributes = saved;
+            last = saved;
             if (eq(x.s + a, b - a, "xmlns")) {
                 if (depth || strcmp(value, "http://www.w3.org/1999/xhtml")) goto done;
                 ns = 1;

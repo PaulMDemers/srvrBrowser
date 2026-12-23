@@ -141,6 +141,25 @@ static bool text_content(program *p, size_t root, text_cursor *c, size_t offset)
     return true;
 }
 
+/* A non-null string selects a borrowed attribute; otherwise read textContent. */
+static bool string_result(program *p, const char *attribute, size_t index,
+                          size_t offset, js_value *out) {
+    text_cursor count = {0};
+    if (!(attribute ? append_text(p, &count, attribute, offset)
+                    : text_content(p, index, &count, offset))) return false;
+    js_string *s = js_create_string(p, count.length, offset);
+    if (!s) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = s};
+    text_cursor copy = {.output = s};
+    if (!(attribute ? append_text(p, &copy, attribute, offset)
+                    : text_content(p, index, &copy, offset))) {
+        js_release(p, value);
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
     if (payload) return dom_read_event(p, key, base, payload, out);
@@ -149,6 +168,8 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
     if (id >= 2 && js_matches(p, offset, length, "removeEventListener")) method = DOM_REMOVE_LISTENER;
+    if (id >= 2 && js_matches(p, offset, length, "getAttribute")) method = DOM_GET_ATTRIBUTE;
+    if (id >= 2 && js_matches(p, offset, length, "hasAttribute")) method = DOM_HAS_ATTRIBUTE;
     if (method) {
         /* Carry the receiver across argument evaluation, which can itself
          * call another method or look up a different node. */
@@ -211,20 +232,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     } else if (!js_matches(p, offset, length, "textContent"))
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element property");
 
-    text_cursor count = {0};
-    if (!(attribute ? append_text(p, &count, attribute, offset)
-                    : text_content(p, index, &count, offset))) return false;
-    js_string *s = js_create_string(p, count.length, offset);
-    if (!s) return false;
-    js_value value = {.kind = SB_SCRIPT_STRING, .string = s};
-    text_cursor copy = {.output = s};
-    if (!(attribute ? append_text(p, &copy, attribute, offset)
-                    : text_content(p, index, &copy, offset))) {
-        js_release(p, value);
-        return false;
-    }
-    *out = value;
-    return true;
+    return string_result(p, attribute, index, offset, out);
 }
 
 /* Three bytes per UTF-16 unit also covers a four-byte surrogate pair.
@@ -289,6 +297,64 @@ static bool global(program *p, const instruction *key, bool write, js_value *val
     return true;
 }
 
+/* Attribute names are stored as UTF-8; only ASCII letters in an HTML query
+ * fold. Compare directly against UTF-16 without allocating a temporary. */
+static bool attribute_name(program *p, const char *name, const js_string *query,
+                           bool xml, size_t offset, bool *match) {
+    size_t index = 0, scalars = 0;
+    *match = false;
+    while (*name) {
+        if (!(scalars++ % 64) && !js_step(&p->s, offset)) return false;
+        size_t available = 0, used = 0;
+        while (available < 4 && name[available]) ++available;
+        uint32_t cp;
+        if (!js_utf8_next(name, available, &used, &cp))
+            return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid attribute name");
+        name += used;
+        if (cp > 0xffff) {
+            cp -= 0x10000;
+            if (index >= query->length || query->units[index++] != 0xd800 + (cp >> 10)) return true;
+            cp = 0xdc00 + (cp & 0x3ff);
+        }
+        if (index >= query->length) return true;
+        uint16_t unit = query->units[index++];
+        if (!xml && unit >= 'A' && unit <= 'Z') unit += 'a' - 'A';
+        if (unit != cp) return true;
+    }
+    *match = index == query->length;
+    return true;
+}
+
+static bool attribute_method(program *p, js_value callee, const js_value *args, size_t argc,
+                             size_t offset, js_value *out) {
+    if (callee.receiver < 2 || callee.receiver - 2 >= document(p)->count)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing attribute name");
+    if (args[0].kind != SB_SCRIPT_STRING)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a string attribute name");
+    size_t index = callee.receiver - 2;
+    const sb_node *node = &document(p)->nodes[index];
+    if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    bool is_class;
+    if (!attribute_name(p, "class", args[0].string, node->xml_attributes, offset, &is_class)) return false;
+    const dom_binding *dom = binding_for(p);
+    const char *value = NULL;
+    if (is_class && dom->target == index && dom->classes.bytes) value = dom->classes.bytes;
+    else if (is_class && node->mutation_classes) value = node->classes;
+    else for (const sb_attr *a = node->attributes; a; a = a->next) {
+        bool matches;
+        if (!js_step(&p->s, offset) ||
+            !attribute_name(p, a->name, args[0].string, node->xml_attributes, offset, &matches)) return false;
+        if (matches) { value = a->value; break; }
+    }
+    if (callee.method == DOM_HAS_ATTRIBUTE) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = value != NULL};
+        return true;
+    }
+    if (!value) { *out = (js_value){.kind = SB_SCRIPT_NULL}; return true; }
+    return string_result(p, value, index, offset, out);
+}
+
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
     if (callee.method == DOM_PREVENT_DEFAULT) {
@@ -302,6 +368,8 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         return dom_enqueue(p, args, argc, offset, out);
     if (callee.method == DOM_SET_TIMEOUT || callee.method == DOM_CLEAR_TIMEOUT)
         return dom_timeout(p, callee, args, argc, offset, out);
+    if (callee.method == DOM_GET_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE)
+        return attribute_method(p, callee, args, argc, offset, out);
     if (callee.method != DOM_GET_ELEMENT)
         return dom_listen(p, callee, args, argc, offset, out);
     if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing element ID");

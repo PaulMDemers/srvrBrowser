@@ -288,6 +288,17 @@ static void publish_layout(sb_view *v, sb_layout next, bool check_visibility) {
     if (next.width) ++v->reflows;
 }
 
+/* A first assignment of "" creates the class attribute. Its reflected
+ * string was already empty, but [class] and [class=""] now match. */
+static bool same_class(const sb_node *target, const char *classes) {
+    if (!classes) return true;
+    if (strcmp(classes, target->classes)) return false;
+    if (*classes || target->mutation_classes) return true;
+    for (const sb_attr *a = target->attributes; a; a = a->next)
+        if (!strcmp(a->name, "class")) return true;
+    return false;
+}
+
 /* Replace an eligible element's class or its original sole text child. Stage
  * every owned replacement in a fresh arena so old and candidate layouts can
  * coexist until style, layout and interaction preparation have succeeded. */
@@ -302,7 +313,7 @@ int sb_document_update(sb_view *v, size_t element, const char *classes, const ch
     if (!classes && !text) return 0;
     const sb_node *target = &v->doc.nodes[element];
     size_t child = target->mutation_text_node ? target->mutation_text_node : target->first;
-    if ((!classes || !strcmp(classes, target->classes)) &&
+    if (same_class(target, classes) &&
         (!text || !strcmp(text, v->doc.nodes[child].text))) return 0;
     if (v->doc.count > SIZE_MAX / sizeof(*v->doc.nodes))
         return sb_fail(v, "document node array too large");
