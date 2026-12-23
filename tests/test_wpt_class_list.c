@@ -77,11 +77,51 @@ static void mutation(const char *directory, const char *id, uint32_t changed) {
     sb_view_destroy(v);
 }
 
+/* The toggle statements below are adapter-authored; only the HTML/CSS and
+ * expected colors come from the WPT :has() fixture. */
+static void toggle_render(const char *directory, const char *id, uint32_t changed) {
+    char path[2048], html[8192], script[512];
+    int n = snprintf(path, sizeof path, "%s/has-with-not.html", directory);
+    assert(n > 0 && (size_t)n < sizeof path);
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    size_t length = fread(html, 1, sizeof html - 1, f);
+    assert(feof(f) && !ferror(f));
+    fclose(f);
+    html[length] = 0;
+    n = snprintf(script, sizeof script,
+                 "let element=document.getElementById('%s');"
+                 "function change(){return !element.classList.toggle('test');}"
+                 "function restore(){return element.classList.toggle('test');}", id);
+    assert(n > 0 && (size_t)n < sizeof script);
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, length) && !sb_view_layout(v, 800));
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(v, script, (size_t)n, NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    const char *calls[] = {"change", "restore"};
+    uint32_t expected[] = {0x808080, changed, 0x808080};
+    for (int i = 0; i < 2; ++i) {
+        check_color(v, "subject", expected[i]);
+        assert(sb_script_realm_call(realm, calls[i], strlen(calls[i]), &result) == SB_SCRIPT_OK);
+        assert(result.kind == SB_SCRIPT_BOOLEAN && result.number == 1);
+        sb_script_result_dispose(&result);
+        check_color(v, "subject", expected[i]);
+        assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+        check_color(v, "subject", expected[i + 1]);
+    }
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(v);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     mutation(argv[1], "container", 0x008000);
     mutation(argv[1], "subject_child", 0x008000);
     mutation(argv[1], "subject_descendant", 0xff0000);
-    puts("WPT classList mutations passed");
+    toggle_render(argv[1], "subject_child", 0x008000);
+    toggle_render(argv[1], "subject_descendant", 0xff0000);
+    puts("WPT classList mutations and toggle rendering passed");
     return 0;
 }

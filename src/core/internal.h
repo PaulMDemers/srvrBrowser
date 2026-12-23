@@ -87,8 +87,8 @@ typedef struct {
     uint8_t border_transparency, inset_percent, grid_negative; /* line bits: row start/end, column start/end */
     int8_t object_x, object_y; /* percentage points from the default 50% */
     bool invisible; /* Inherited visibility:hidden preserves the box. */
-    bool flex_row, grid, flow_root, fit_content_width, max_content_width;
-    bool flex_column, flex_reverse, flex_wrap, wrap_reverse, grid_column_flow;
+    bool flex_row, grid, flow_root, fit_content_width, max_content_width, min_content_width;
+    bool flex_column, flex_reverse, flex_wrap, wrap_reverse, grid_column_flow, grid_dense;
     bool gap_percent, row_gap_percent, text_indent_percent;
     bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
     bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */

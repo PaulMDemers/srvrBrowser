@@ -37,6 +37,39 @@ static void long_token(void) {
     free(token); free(html); free(script);
 }
 
+static void toggle_cases(void) {
+    const char html[] = "<div id=a class='  a a b  '></div><div id=b></div>";
+    const char script[] =
+        "let a=document.getElementById('a');let b=document.getElementById('b');let list=a.classList;"
+        "function noops(){return list.toggle('a',true) && a.className==='  a a b  ' && "
+        "!list.toggle('missing',false) && a.className==='  a a b  ' && "
+        "!b.classList.toggle('missing',false) && !b.hasAttribute('class');}"
+        "function validation(){try{list.toggle('');}catch(e){if(e.name!=='SyntaxError')return false;}"
+        "try{list.toggle('x y',false);}catch(e){return e.name==='InvalidCharacterError' && a.className==='  a a b  ';}return false;}"
+        "function missing(){try{list.toggle();}catch(e){return e.name==='TypeError';}return false;}"
+        "function detached(){let f=list.toggle;try{f('x');}catch(e){return e.name==='TypeError';}return false;}"
+        "function remove(){return !list.toggle('a') && a.className==='b';}"
+        "function add(){return list.toggle('a',1) && a.className==='b a';}"
+        "function undefinedForce(){return !list.toggle('a',undefined) && a.className==='b';}"
+        "function forceFalse(){return !list.toggle('b',0) && a.className==='';}"
+        "function pendingNoop(){list.add('pending');return !b.classList.toggle('x',false) && !b.hasAttribute('class');}"
+        "function pendingMutation(){try{b.classList.toggle('x');}catch(e){return e.name==='TypeError' && list.contains('pending');}return false;}"
+        "function persisted(){return a.className==='pending' && !b.hasAttribute('class');}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    const char *names[] = {"noops", "validation", "missing", "detached", "remove", "add",
+                           "undefinedForce", "forceFalse", "pendingNoop", "pendingMutation"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) call(realm, names[i], SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "persisted", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(void) {
     const char html[] = "<div id=a class='  Alpha Alpha beta&#9;'>A</div><div id=b>B</div>";
     const char script[] =
@@ -99,5 +132,6 @@ int main(void) {
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
     sb_view_destroy(view);
     long_token();
+    toggle_cases();
     return 0;
 }

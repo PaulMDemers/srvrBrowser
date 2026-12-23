@@ -824,6 +824,33 @@ static void minimum_sizes(sb_view *view) {
     assert(!sb_style_document(&doc) && n[1].style.fit_content_width && !n[1].style.width);
     n[1].inline_css = "width:fit-content; width:0";
     assert(!sb_style_document(&doc) && !n[1].style.fit_content_width && n[1].style.width == INT_MIN);
+    n[1].inline_css = "width:min-content;width:bogus;width:min-content(5px)";
+    assert(!sb_style_document(&doc) && n[1].style.min_content_width && !n[1].style.width &&
+           !n[1].style.max_content_width && !n[1].style.fit_content_width);
+    n[1].inline_css = "width:min-content !important;width:max-content";
+    assert(!sb_style_document(&doc) && n[1].style.min_content_width && !n[1].style.max_content_width);
+    n[1].inline_css = "width:min-content;width:fit-content";
+    assert(!sb_style_document(&doc) && !n[1].style.min_content_width && n[1].style.fit_content_width);
+    n[1].inline_css = "width:max-content;width:min-content";
+    assert(!sb_style_document(&doc) && n[1].style.min_content_width && !n[1].style.max_content_width);
+    n[1].inline_css = "width:min-content"; n[2].inline_css = "width:inherit"; n[5].inline_css = "width:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.min_content_width && n[5].style.min_content_width &&
+           !n[2].style.width && !n[2].style.width_font);
+    n[2].inline_css = "width:inherit;width:auto";
+    assert(!sb_style_document(&doc) && !n[2].style.min_content_width && !n[2].style.width);
+    n[2].inline_css = "width:inherit !important;width:2ch";
+    assert(!sb_style_document(&doc) && n[2].style.min_content_width && !n[2].style.width);
+    n[1].inline_css = "width:min-content;width:unset";
+    assert(!sb_style_document(&doc) && !n[1].style.min_content_width && !n[1].style.width);
+    n[1].inline_css = "width:min-content;width:initial";
+    assert(!sb_style_document(&doc) && !n[1].style.min_content_width && !n[1].style.width);
+    n[1].inline_css = "width:min-content;width:2ch;font-size:12px"; n[2].inline_css = "width:inherit;font-size:40px";
+    assert(!sb_style_document(&doc) && !n[1].style.min_content_width && !n[2].style.min_content_width &&
+           n[2].style.width == (SB_WIDTH_CH | 200) && n[2].style.width_font == 12);
+    n[1].inline_css = "width:2ch;width:min-content";
+    assert(!sb_style_document(&doc) && n[1].style.min_content_width && !n[1].style.width_font &&
+           n[2].style.min_content_width && !n[2].style.width_font);
+    n[2].inline_css = ""; n[5].inline_css = "";
     n[1].inline_css = "width:max-content; width:bogus; width:max-content(5px)";
     assert(!sb_style_document(&doc) && n[1].style.max_content_width &&
            !n[1].style.fit_content_width && !n[1].style.width);
@@ -2300,34 +2327,42 @@ int main(void) {
                               "grid-auto-flow:dense dense;grid-auto-flow:sideways";
         nodes[2].inline_css = "grid-auto-flow:inherit";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
-        assert(nodes[1].style.grid_column_flow && nodes[2].style.grid_column_flow);
-        nodes[1].inline_css = "grid-auto-flow:column;grid-template:1fr/2fr";
+        assert(nodes[1].style.grid_column_flow && nodes[1].style.grid_dense &&
+               nodes[2].style.grid_column_flow && nodes[2].style.grid_dense);
+        nodes[1].inline_css = "grid-auto-flow:column dense;grid-template:1fr/2fr";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
-        assert(nodes[1].style.grid_column_flow);
-        nodes[1].inline_css = "grid-auto-flow:column;grid:1fr/2fr";
+        assert(nodes[1].style.grid_column_flow && nodes[1].style.grid_dense);
+        nodes[1].inline_css = "grid-auto-flow:column dense;grid:1fr/2fr";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
-        assert(!nodes[1].style.grid_column_flow);
-        nodes[1].inline_css = "grid-auto-flow:column !important;grid:1fr/2fr";
+        assert(!nodes[1].style.grid_column_flow && !nodes[1].style.grid_dense);
+        nodes[1].inline_css = "grid-auto-flow:column dense !important;grid:1fr/2fr";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
-        assert(nodes[1].style.grid_column_flow);
+        assert(nodes[1].style.grid_column_flow && nodes[1].style.grid_dense);
         nodes[1].inline_css = "grid:repeat(2,20px)/dense auto-flow 12.5%";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
-        assert(nodes[1].style.grid_column_flow && nodes[1].style.grid_row_count == 2 &&
+        assert(nodes[1].style.grid_column_flow && nodes[1].style.grid_dense && nodes[1].style.grid_row_count == 2 &&
                nodes[1].style.grid_rows[0] == -20 && nodes[1].style.grid_count == 0 &&
                nodes[1].style.grid_auto_column_count == 1 && nodes[1].style.grid_auto_columns[0] == SB_GRID_PERCENT + 1250 &&
                nodes[1].style.grid_auto_row_count == 0);
         nodes[1].inline_css = "grid:auto-flow dense 15px/repeat(2,1fr)";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
-        assert(!nodes[1].style.grid_column_flow && nodes[1].style.grid_row_count == 0 &&
+        assert(!nodes[1].style.grid_column_flow && nodes[1].style.grid_dense && nodes[1].style.grid_row_count == 0 &&
                nodes[1].style.grid_count == 2 && nodes[1].style.grid_auto_column_count == 0 &&
                nodes[1].style.grid_auto_row_count == 1 && nodes[1].style.grid_auto_rows[0] == -15);
         nodes[1].inline_css = "grid:auto-flow 15px/1fr;grid:auto-flow dense dense 10px/2fr;"
                               "grid:auto-flow 1fr/2fr;grid:1fr/auto-flow 1px -2px";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid_auto_rows[0] == -15 && nodes[1].style.grid_columns[0] == SB_FLEX_ONE);
-        nodes[1].inline_css = "grid-auto-flow:column;grid-auto-flow:unset";
+        nodes[1].inline_css = "grid-auto-flow:column dense;grid-auto-flow:unset";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
-        assert(!nodes[1].style.grid_column_flow);
+        assert(!nodes[1].style.grid_column_flow && !nodes[1].style.grid_dense);
+        nodes[1].inline_css = "grid-auto-flow:dense"; nodes[2].inline_css = "grid:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(!nodes[1].style.grid_column_flow && nodes[1].style.grid_dense &&
+               !nodes[2].style.grid_column_flow && nodes[2].style.grid_dense);
+        nodes[1].inline_css = "grid-auto-flow:dense;grid-auto-flow:initial";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(!nodes[1].style.grid_dense && !nodes[2].style.grid_dense);
         nodes[2].inline_css = "";
         nodes[1].inline_css = "grid-auto-columns:10px 12.5% -0px -0%;"
                               "grid-auto-columns:1px -1px;grid-auto-columns:1px 1fr;";

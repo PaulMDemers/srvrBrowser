@@ -166,7 +166,7 @@ enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SIZE_INHERIT = INT_MAX };
-enum { WIDTH_FIT_CONTENT = INT_MAX, WIDTH_MAX_CONTENT = INT_MAX - 1, WIDTH_INHERIT = INT_MAX - 2 };
+enum { WIDTH_FIT_CONTENT = INT_MAX, WIDTH_MAX_CONTENT = INT_MAX - 1, WIDTH_INHERIT = INT_MAX - 2, WIDTH_MIN_CONTENT = INT_MAX - 3 };
 enum { SPACE_NORMAL, SPACE_PRE, SPACE_NOWRAP, SPACE_PRE_LINE, SPACE_INHERIT };
 /* Parse the legacy blink token for validity without scheduling blinking. */
 enum { DECORATION_BLINK = 8 };
@@ -1090,8 +1090,10 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop == WIDTH && eq_ascii(s, "inherit")) { *out = WIDTH_INHERIT; return 1; }
-    if (prop == WIDTH && (eq_ascii(s, "fit-content") || eq_ascii(s, "max-content"))) {
-        *out = eq_ascii(s, "fit-content") ? WIDTH_FIT_CONTENT : WIDTH_MAX_CONTENT;
+    if (prop == WIDTH && (eq_ascii(s, "fit-content") || eq_ascii(s, "max-content") ||
+                          eq_ascii(s, "min-content"))) {
+        *out = eq_ascii(s, "fit-content") ? WIDTH_FIT_CONTENT :
+               eq_ascii(s, "max-content") ? WIDTH_MAX_CONTENT : WIDTH_MIN_CONTENT;
         return 1;
     }
     if ((prop == WIDTH && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
@@ -1802,7 +1804,6 @@ static int grid_auto_value(sb_arena *a, decl **first, int prop, const char *text
     }
     return set_declaration(a, first, prop, count, imp, tracks);
 }
-/* Dense has no effect when all grid items are auto-placed. */
 static int grid_flow_value(char *text, int *out) {
     if (eq_ascii(text, "inherit")) { *out = -1; return 1; }
     if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) { *out = 0; return 1; }
@@ -1822,11 +1823,11 @@ static int grid_flow_value(char *text, int *out) {
         ++count;
     }
     if (!count) return 0;
-    *out = direction < 0 ? 0 : direction;
+    *out = (direction < 0 ? 0 : direction) | (dense ? 2 : 0);
     return 1;
 }
 /* Parse one auto-flow arm without committing declarations. */
-static int grid_flow_arm(char *text, int32_t *tracks, int *count) {
+static int grid_flow_arm(char *text, int32_t *tracks, int *count, int *dense_out) {
     int flow = 0, dense = 0, have_auto = 0;
     *count = 0;
     while (*text) {
@@ -1852,6 +1853,7 @@ static int grid_flow_arm(char *text, int32_t *tracks, int *count) {
             }
         }
     }
+    *dense_out = dense;
     return flow;
 }
 static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool reset_auto) {
@@ -1871,15 +1873,17 @@ static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool r
         bool right_ok = grid_parse(right, columns, &column_count);
         if (!left_ok || !right_ok) {
             if (!reset_auto || left_ok == right_ok) return 0;
+            int dense;
             if (!left_ok) {
-                if (!grid_flow_arm(left, auto_rows, &auto_row_count)) return 0;
+                if (!grid_flow_arm(left, auto_rows, &auto_row_count, &dense)) return 0;
+                flow = dense ? 2 : 0;
                 row_count = 0;
                 memset(rows, 0, sizeof(rows));
             } else {
-                if (!grid_flow_arm(right, auto_columns, &auto_column_count)) return 0;
+                if (!grid_flow_arm(right, auto_columns, &auto_column_count, &dense)) return 0;
                 column_count = 0;
                 memset(columns, 0, sizeof(columns));
-                flow = 1;
+                flow = 1 | (dense ? 2 : 0);
             }
         }
     }
@@ -3114,7 +3118,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                    sizeof(s->grid_auto_columns));
             break;
         case GRID_AUTO_FLOW:
-            s->grid_column_flow = d->value < 0 ? (parent && parent->grid_column_flow) : d->value != 0;
+            s->grid_column_flow = d->value < 0 ? (parent && parent->grid_column_flow) : (d->value & 1) != 0;
+            s->grid_dense = d->value < 0 ? (parent && parent->grid_dense) : (d->value & 2) != 0;
             break;
         case GRID_ROW_START:
             s->grid_row_start = d->value == INT_MIN ? (parent ? parent->grid_row_start : 0) : d->value;
@@ -3219,8 +3224,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case WIDTH:
             s->fit_content_width = d->value == WIDTH_INHERIT ? parent && parent->fit_content_width : d->value == WIDTH_FIT_CONTENT;
             s->max_content_width = d->value == WIDTH_INHERIT ? parent && parent->max_content_width : d->value == WIDTH_MAX_CONTENT;
+            s->min_content_width = d->value == WIDTH_INHERIT ? parent && parent->min_content_width : d->value == WIDTH_MIN_CONTENT;
             s->width = d->value == WIDTH_INHERIT ? (parent ? parent->width : 0) :
-                       s->fit_content_width || s->max_content_width ? 0 : d->value;
+                       s->fit_content_width || s->max_content_width || s->min_content_width ? 0 : d->value;
             s->width_font = 0;
             if (d->value == WIDTH_INHERIT && parent && parent->width >= SB_WIDTH_CH &&
                 parent->width < SB_WIDTH_CH + 0x10000000)

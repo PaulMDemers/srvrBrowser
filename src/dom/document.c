@@ -165,6 +165,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         if (js_matches(p, offset, length, "add")) method = DOM_CLASS_ADD;
         else if (js_matches(p, offset, length, "remove")) method = DOM_CLASS_REMOVE;
         else if (js_matches(p, offset, length, "contains")) method = DOM_CLASS_CONTAINS;
+        else if (js_matches(p, offset, length, "toggle")) method = DOM_CLASS_TOGGLE;
         if (!method) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported classList property");
         *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = method,
                           .receiver = key->token == JS_LPAREN ? id : 0};
@@ -406,9 +407,10 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
     const sb_node *node = &document(p)->nodes[index];
     if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
     bool contains = callee.method == DOM_CLASS_CONTAINS;
-    if (contains && !argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing token");
-    size_t arguments = contains ? 1 : argc;
-    if (!contains && (!sb_class_update_target(document(p), index) ||
+    bool toggle = callee.method == DOM_CLASS_TOGGLE;
+    if ((contains || toggle) && !argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing token");
+    size_t arguments = (contains || toggle) ? 1 : argc;
+    if (!contains && !toggle && (!sb_class_update_target(document(p), index) ||
                       (dom->target && dom->target != index)))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
     if (arguments > SIZE_MAX / sizeof(replacement))
@@ -506,6 +508,7 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
         }
         if (!duplicate) tokens[count++] = (class_token){source + start, i - start, true};
     }
+    bool toggle_result = false;
     for (size_t a = 0; a < arguments; ++a) {
         size_t length = strlen(values[a].bytes), found = count;
         for (size_t j = 0; j < count; ++j) {
@@ -514,7 +517,23 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
                 !token_equal(p, &tokens[j], values[a].bytes, length, offset, &equal)) goto tokens_done;
             if (equal) { found = j; break; }
         }
-        if (callee.method == DOM_CLASS_REMOVE) {
+        if (toggle) {
+            bool exists = found != count;
+            bool force_given = argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED;
+            toggle_result = force_given ? js_truthy(args[1]) : !exists;
+            if (toggle_result == exists) {
+                *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = toggle_result};
+                ok = true;
+                goto tokens_done;
+            }
+            if (!sb_class_update_target(document(p), index) ||
+                (dom->target && dom->target != index)) {
+                js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
+                goto tokens_done;
+            }
+            if (exists) tokens[found].keep = false;
+            else tokens[count++] = (class_token){values[a].bytes, length, true};
+        } else if (callee.method == DOM_CLASS_REMOVE) {
             if (found != count) tokens[found].keep = false;
         } else if (found == count) tokens[count++] = (class_token){values[a].bytes, length, true};
     }
@@ -541,7 +560,8 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
         dom->classes = next;
         dom->target = index;
     }
-    *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    *out = toggle ? (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = toggle_result}
+                  : (js_value){.kind = SB_SCRIPT_UNDEFINED};
     ok = true;
 tokens_done:
     p->live_bytes -= capacity * sizeof(*tokens);
@@ -613,7 +633,7 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
     if (callee.method == DOM_CLASS_ADD || callee.method == DOM_CLASS_REMOVE ||
-        callee.method == DOM_CLASS_CONTAINS)
+        callee.method == DOM_CLASS_CONTAINS || callee.method == DOM_CLASS_TOGGLE)
         return class_method(p, callee, args, argc, offset, out);
     if (callee.method == DOM_PREVENT_DEFAULT) {
         dom_event *event = js_host_payload(callee);

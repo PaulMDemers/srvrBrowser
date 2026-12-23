@@ -4,14 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Geometry-only adapters for three empty fixed/fixed minmax grids in WPT
+/* Geometry-only adapters for six empty fixed/fixed minmax grids in WPT
  * revision 146d8da75992b51c71af28aedcd679e6bb26761c. Each document contains
  * the fixture's inline CSS and one unchanged selected element; scripts, text,
  * other cases, and vertical writing are outside this subset. For the first
- * fixture, the two external support declarations used here are reproduced
+ * fixture, the three external support declarations used here are reproduced
  * below: grid.css's display:grid and width-keyword-classes.css's
- * width:max-content. Their background/font declarations do not affect these
- * empty grids. The second fixture's float and height:max-content are retained. */
+ * width:max-content and width:min-content. Their background/font declarations do not affect these
+ * empty grids. The second fixture's float and height:max-content or height:min-content are retained. */
 static void read_file(const char *root, const char *path, char *out, size_t capacity) {
     char filename[2048];
     int n = snprintf(filename, sizeof filename, "%s/%s", root, path);
@@ -59,7 +59,7 @@ static int run_case(const char *html, const char *selector, const char *label,
     end += strlen("</div>");
     char adapted[16384];
     int length = snprintf(adapted, sizeof adapted, "%s%.*s%.*s",
-                          support ? "<style>.grid { display: grid; } .max-content { width: max-content; }</style>" : "",
+                          support ? "<style>.grid { display: grid; } .max-content { width: max-content; } .min-content { width: min-content; }</style>" : "",
                           (int)(style_end - style), style,
                           (int)(end - element), element);
     assert(length > 0 && (size_t)length < sizeof adapted);
@@ -97,10 +97,13 @@ int main(int argc, char **argv) {
     read_file(argv[1], "css/css-grid/layout-algorithm/grid-intrinsic-width-minmax-tracks-001.html", html, sizeof html);
     errors += run_case(html, "<div class=\"grid gridFixedFixed max-content\"", "fixed max-content", 80, 10, 1);
     errors += run_case(html, "<div class=\"max-content grid gridFixedFixed maxWidth20\"", "fixed max-content max-width", 20, 10, 1);
+    errors += run_case(html, "<div class=\"grid gridFixedFixed min-content\"", "fixed min-content", 60, 10, 1);
+    errors += run_case(html, "<div class=\"min-content grid gridFixedFixed minWidth70\"", "fixed min-content min-width", 70, 10, 1);
     read_file(argv[1], "css/css-grid/grid-model/grid-container-sizing-constraints-001.html", html, sizeof html);
     /* First occurrence is the horizontal-writing case; later copies are vertical. */
     errors += run_case(html, "<div class=\"grid max-content grid-columns-minmax-50-100 grid-rows-minmax-50-100\"", "fixed sizing constraints", 100, 100, 0);
+    errors += run_case(html, "<div class=\"grid min-content grid-columns-minmax-100-200 grid-rows-minmax-50-100\"", "fixed min-content sizing constraints", 100, 100, 0);
     if (errors) fprintf(stderr, "%d WPT fixed minmax geometry mismatches\n", errors);
-    else puts("WPT fixed minmax subset: 3 grids at 100% and 200%");
+    else puts("WPT fixed minmax subset: 6 grids at 100% and 200%");
     return errors ? 1 : 0;
 }

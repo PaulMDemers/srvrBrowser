@@ -1775,6 +1775,9 @@ done:
     sb_release(&scratch);
     return result;
 }
+static bool intrinsic_width(const sb_style *s) {
+    return s->min_content_width || s->max_content_width;
+}
 static int grid_flex_widths(flow *, size_t, int, int *, int *);
 static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_item *item, int *fraction,
                            bool maximum) {
@@ -1785,19 +1788,20 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         signed_coordinate(f->layout, (int64_t)edge + margins[1] + margins[3], extra)) return -1;
     /* Intrinsic block measurements outside flex ignore the basis. */
     int basis = item && s->flex_basis ? s->flex_basis : s->width;
-    int min_content = 0, max_content = 0;
+    int min_content = 0, preferred = 0;
     bool auto_min = item && !s->min_width && !s->clip_overflow;
-    bool grid = item && s->grid && s->max_content_width && (auto_min || !basis);
+    bool grid = item && s->grid && intrinsic_width(s) && (auto_min || !basis);
     bool text = item && !grid && (auto_min || !basis) && simple_intrinsic_text(f->doc, &f->doc->nodes[node]);
     if (grid) {
-        int status = grid_flex_widths(f, node, vertical, auto_min ? &min_content : NULL, &max_content);
+        int status = grid_flex_widths(f, node, vertical, auto_min ? &min_content : NULL, &preferred);
         if (status) return status;
-    } else if (text && intrinsic_text_widths(f, &f->doc->nodes[node], &min_content, &max_content)) return -1;
+    } else if (text && intrinsic_text_widths(f, &f->doc->nodes[node], &min_content, &preferred)) return -1;
     if (!basis) {
         if (nonnegative_size(f->layout, (int64_t)f->width - *extra, base)) return -1;
-        if (text || grid) *base = s->fit_content_width ?
-            constrained(*base, (bounds){min_content, max_content}) : max_content;
-        else if (fit_auto_width(f, node, maximum ? INT_MAX : f->width, f->width, base)) return -1;
+        if (text || grid) {
+            if (s->fit_content_width) *base = constrained(*base, (bounds){min_content, preferred});
+            else *base = text && s->min_content_width ? min_content : preferred;
+        } else if (fit_auto_width(f, node, maximum ? INT_MAX : f->width, f->width, base)) return -1;
     } else {
         if (basis == INT_MIN + 1) basis = INT_MIN;
         int font = s->width_font && !(item && s->flex_basis) ? s->width_font : s->font_size;
@@ -2298,7 +2302,7 @@ static int flex_children(flow *f, size_t node) {
             n->style.flex < 0) return 0;
         if (n->style.position == SB_ABSOLUTE || style->flex_column) continue;
         if (!n->style.flex_basis && !n->style.width &&
-            !n->style.fit_content_width && !(n->style.grid && n->style.max_content_width) &&
+            !n->style.fit_content_width && !(n->style.grid && intrinsic_width(&n->style)) &&
             !zero_intrinsic_content(f->doc, i) &&
             !simple_intrinsic_text(f->doc, n)) return 0;
         flex_item *item = sb_alloc(&f->layout->arena, sizeof *item);
@@ -2747,12 +2751,13 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
 static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width) {
     const sb_node *item = &f->doc->nodes[node];
     const sb_style *s = &item->style;
-    if (s->grid && s->max_content_width) return 0; /* Needs the placement plan in block(). */
+    if (s->grid && intrinsic_width(s)) return 0; /* Needs the placement plan in block(). */
     if (zero_intrinsic_content(f->doc, node)) { *width = 0; return 0; }
     int padding[4], edge, vertical, margins[4];
     if (box_edges(f->layout, s, basis, padding, &edge, &vertical) ||
         box_margins(f->layout, s, basis, margins)) return -1;
-    int64_t available = s->max_content_width ? INT_MAX : (int64_t)track - edge - margins[1] - margins[3];
+    int64_t available = s->max_content_width ? INT_MAX : s->min_content_width ? 0 :
+                        (int64_t)track - edge - margins[1] - margins[3];
     const sb_node *child = &f->doc->nodes[item->first];
     if ((child->tag || child->next) && !s->flex_row && !s->grid) {
         int largest = 0, preferred = 0;
@@ -2846,7 +2851,7 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
             if (extra > 0 && s->margin[3] == SB_MARGIN_AUTO)
                 dx += s->margin[1] == SB_MARGIN_AUTO ? extra / 2 : extra;
         } else if (item->align == SB_ITEM_STRETCH && !s->width && !s->fit_content_width &&
-                   !s->max_content_width && !s->max_width && extra > 0) {
+                   !intrinsic_width(s) && !s->max_width && extra > 0) {
             if (extra > INT_MAX) return error(f->layout, "column alignment overflow");
             if (stretch_column_item(f->layout, &item->box, (int)extra)) return -1;
         } else if (item->align == SB_ITEM_CENTER) dx += centered_offset(extra);
@@ -3072,6 +3077,74 @@ static bool grid_auto_unit(int start, int end, unsigned negative) {
     /* An unanchored span of one has the same placement as auto. */
     return !(negative & 3) && (start == 0 || start == -1) && (end == 0 || end == -1);
 }
+
+/* Grid 8.5, step 4. All lines are automatic, but a unit item may
+ * specify its slot (a column in row flow). Find both implicit edges
+ * before placing anything. Sparse placement only moves forward. In
+ * dense mode each slot fills from the first line down, so its next
+ * free line and one cursor for automatic items suffice. */
+static int grid_slot_cells(flow *f, const sb_node *container, size_t count,
+                           grid_range *major, grid_range *minor, grid_cell **out) {
+    bool transpose = container->style.grid_column_flow;
+    int tracks = transpose ? container->style.grid_row_count : container->style.grid_count;
+    if (count > SIZE_MAX / sizeof(grid_cell)) return 0;
+    grid_cell *cells = sb_alloc(&f->layout->arena, count * sizeof(*cells));
+    if (!cells) return -1;
+    size_t ordinal = 0;
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        const sb_node *n = &f->doc->nodes[item_node(f, pos)];
+        const sb_style *s = &n->style;
+        if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
+        if (!grid_auto_unit(transpose ? s->grid_column_start : s->grid_row_start,
+                            transpose ? s->grid_column_end : s->grid_row_end,
+                            s->grid_negative >> (transpose ? 2 : 0))) return 0;
+        int start = transpose ? s->grid_row_start : s->grid_column_start;
+        int end = transpose ? s->grid_row_end : s->grid_column_end;
+        unsigned negative = s->grid_negative >> (transpose ? 0 : 2);
+        grid_cell *cell = &cells[ordinal++];
+        if (grid_auto_unit(start, end, negative)) {
+            cell->slot = INT_MIN;
+            continue;
+        }
+        grid_range slot;
+        if (!grid_line_range(start, end, negative, tracks, &slot) ||
+            slot.limit != slot.first + 1) return 0;
+        cell->slot = slot.first;
+        if (slot.first < minor->first) minor->first = slot.first;
+        if (slot.limit > minor->limit) minor->limit = slot.limit;
+    }
+    int length = minor->limit - minor->first;
+    if (!length) return 0;
+    int *next = NULL;
+    if (container->style.grid_dense) {
+        next = sb_alloc(&f->layout->arena, (size_t)length * sizeof(*next));
+        if (!next) return -1;
+    }
+    int line = 0, slot = minor->first;
+    for (size_t i = 0; i < count; ++i) {
+        int locked = cells[i].slot;
+        if (next && locked != INT_MIN) {
+            cells[i].line = next[locked - minor->first]++;
+        } else {
+            if (locked != INT_MIN) {
+                if (locked < slot) ++line;
+                slot = locked;
+            }
+            for (;;) {
+                if (slot == minor->limit) { slot = minor->first; ++line; }
+                if (!next || next[slot - minor->first] <= line) break;
+                ++slot;
+            }
+            if (next) ++next[slot - minor->first];
+            cells[i] = (grid_cell){line, slot++};
+        }
+        if (cells[i].line >= GRID_TRACK_LIMIT) cells[i].line = GRID_TRACK_LIMIT - 1;
+        if (cells[i].line >= major->limit) major->limit = cells[i].line + 1;
+    }
+    *out = cells;
+    return 1;
+}
+
 static int grid_locked_cells(flow *f, const sb_node *container, size_t count,
                              grid_range *columns, grid_range *rows, grid_cell **out) {
     const sb_style *grid = &container->style;
@@ -3084,7 +3157,8 @@ static int grid_locked_cells(flow *f, const sb_node *container, size_t count,
         if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
         if (!grid_auto_unit(transpose ? s->grid_row_start : s->grid_column_start,
                             transpose ? s->grid_row_end : s->grid_column_end,
-                            s->grid_negative >> (transpose ? 0 : 2))) return 0;
+                            s->grid_negative >> (transpose ? 0 : 2)))
+            return grid_slot_cells(f, container, count, major, minor, out);
         int start = transpose ? s->grid_column_start : s->grid_row_start;
         int end = transpose ? s->grid_column_end : s->grid_row_end;
         unsigned negative = s->grid_negative >> (transpose ? 2 : 0);
@@ -3297,7 +3371,7 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
         if (!children_count && !style->grid_count) columns = 0;
     }
     if (grid_axis_init(f->layout, &plan->x, columns, numbered ? -placed_columns.first : 0) ||
-        ((numbered || by_column || style->max_content_width) && columns > style->grid_count &&
+        ((numbered || by_column || intrinsic_width(style)) && columns > style->grid_count &&
          !style->grid_auto_column_count &&
          grid_column_bases(f, container, lines, &plan->x, numbered, cells, style->max_content_width)))
         return -1;
@@ -3310,7 +3384,8 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
 }
 
 /* CSS Grid 5.2. For fixed tracks and measured implicit auto columns,
- * max-content is the grid extent without alignment or cyclic gaps.
+ * both intrinsic sizes exclude alignment and cyclic gaps. Pass zero
+ * free space for min-content, unlimited space for max-content.
  * Leave the existing available-width fallback for flexible and percentage
  * tracks until their intrinsic contributions can be measured. */
 static int grid_intrinsic_width(sb_layout *l, const sb_style *s, grid_axis *axis, bool maximum, int *width) {
@@ -3333,7 +3408,7 @@ static int grid_intrinsic_width(sb_layout *l, const sb_style *s, grid_axis *axis
 /* Flexbox 9.2. Measure before distributing free space. Only flex items
  * request this pass, so measuring an implicit grid column cannot recurse
  * into another placement pass. Discard temporary row locks and ordering. */
-static int grid_flex_widths(flow *parent, size_t node, int edges, int *minimum, int *maximum) {
+static int grid_flex_widths(flow *parent, size_t node, int edges, int *minimum, int *preferred) {
     const sb_node *container = &parent->doc->nodes[node];
     const sb_style *s = &container->style;
     sb_layout temp = {.arena.view = parent->layout->arena.view, .zoom = parent->layout->zoom};
@@ -3345,10 +3420,11 @@ static int grid_flex_widths(flow *parent, size_t node, int edges, int *minimum, 
         prepare_items(&f, container)) goto done;
     int ready = prepare_grid(&f, node, &plan);
     if (ready < 0) goto done;
-    *maximum = -1;
-    if (ready && grid_intrinsic_width(&temp, s, &plan.x, true, maximum)) goto done;
-    if (*maximum < 0) { result = 1; goto done; } /* Unsupported grid, use block flow. */
-    if (minimum) {
+    *preferred = -1;
+    if (ready && grid_intrinsic_width(&temp, s, &plan.x, s->max_content_width, preferred)) goto done;
+    if (*preferred < 0) { result = 1; goto done; } /* Unsupported grid, use block flow. */
+    if (minimum && s->min_content_width) *minimum = *preferred;
+    else if (minimum) {
         if (plan.x.count > s->grid_count && !s->grid_auto_column_count &&
             grid_column_bases(&f, container, plan.lines, &plan.x, plan.numbered, plan.cells, false)) goto done;
         if (grid_intrinsic_width(&temp, s, &plan.x, false, minimum)) goto done;
@@ -3397,7 +3473,7 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
     int64_t row_spacing = definite_rows ?
         (int64_t)style->row_gap * (style->row_gap_percent ? f->child_height : zoom) * 100 :
         (int64_t)row_gap * 10000;
-    int explicit_columns = numbered || by_column || style->max_content_width ? style->grid_count : (int)columns;
+    int explicit_columns = numbered || by_column || intrinsic_width(style) ? style->grid_count : (int)columns;
     if (grid_axis_init(f->layout, &y_axis, patterned ? lines : style->grid_row_count, plan->leading_rows) ||
         grid_tracks(f->layout, x_axis, style->grid_count ? style->grid_columns : &implicit,
                     style->grid_column_min, explicit_columns, f->width, column_spacing,
@@ -3523,9 +3599,9 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         grid_ready = prepare_grid(&f, node, &plan);
         if (grid_ready < 0) return -1;
     }
-    if (!replaced && forced_content_width < 0 && style->max_content_width) {
+    if (!replaced && forced_content_width < 0 && intrinsic_width(style)) {
         if (grid_ready) {
-            if (grid_intrinsic_width(l, style, &plan.x, true, &forced_content_width)) return -1;
+            if (grid_intrinsic_width(l, style, &plan.x, style->max_content_width, &forced_content_width)) return -1;
         } else if (fit_auto_width(&f, node, INT_MAX, percentage_basis, &forced_content_width)) return -1;
     }
     if (replaced) {
