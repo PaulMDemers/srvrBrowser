@@ -561,7 +561,7 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
                       canvas_gradient->vertical ? (int64_t)frame.y - scroll_y : frame.x,
                       canvas_gradient->vertical ? frame.h : frame.w, v->layout.zoom);
     else desk_fill(canvas, frame, background);
-    for (size_t i = 0; i < v->layout.count; i++) {
+    for (size_t i = 0; i < sb_paint_limit(&v->layout); i++) {
         const sb_command *cmd = sb_paint_at(&v->layout, i);
         if (budget && paint_charge(budget, SB_PAINT_COMMAND)) { result = -1; break; }
         if (cmd->op == SB_POP_CLIP) {

@@ -84,7 +84,7 @@ int sb_view_field_range_rect(const sb_view *v, size_t target, size_t start, size
     if (!v || !x || !y || !w || !h || start > end ||
         !sb_view_field_value(v, target) || (v->composing && v->focused == target)) return -1;
     stack[0] = (sb_clip_rect){0, 0, v->layout.width, v->layout.height};
-    for (size_t i = 0; i < v->layout.count; ++i) {
+    for (size_t i = 0; i < sb_paint_limit(&v->layout); ++i) {
         const sb_command *box = sb_paint_at(&v->layout, i);
         if (box->op == SB_PUSH_CLIP) {
             if (depth + 1 >= sizeof stack / sizeof stack[0]) return -1;

@@ -212,7 +212,8 @@ typedef struct {
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */
 } sb_command;
 typedef struct sb_layer {
-    size_t first, after, parent_clip, sequence;
+    size_t first, after, parent_clip, sequence, anchor;
+    bool auto_z;
     int z;
     struct sb_layer *next;
 } sb_layer;
@@ -237,7 +238,7 @@ typedef struct {
     sb_command *commands;
     size_t count, capacity;
     sb_layer *layers;
-    size_t *paint_order;
+    size_t *paint_order, paint_count;
     bool reordered;
     size_t *text_order, text_count;
     int width, height, zoom;
@@ -257,6 +258,9 @@ static inline sb_command *sb_text_at(const sb_layout *layout, size_t index) {
     return &layout->commands[layout->text_order ? layout->text_order[index] : index];
 }
 /* Layer ordering is independent of the text index. */
+static inline size_t sb_paint_limit(const sb_layout *layout) {
+    return layout->paint_count ? layout->paint_count : layout->count;
+}
 static inline sb_command *sb_paint_at(const sb_layout *layout, size_t index) {
     return &layout->commands[layout->paint_order ? layout->paint_order[index] : index];
 }

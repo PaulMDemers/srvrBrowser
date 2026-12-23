@@ -853,6 +853,54 @@ static void order_values(sb_view *view) {
     assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.order == 3);
     sb_release(&doc.arena);
 }
+static void z_index_values(sb_view *view) {
+    sb_node n[6];
+    sb_document doc = {.nodes = n, .count = 6};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "span", 2); node(&n[4], "style", 0); node(&n[5], NULL, 4);
+    n[4].first = 5;
+    n[0].inline_css = "z-index:inherit";
+    assert(!sb_style_document(&doc) && !n[0].style.z_index_set && !n[1].style.z_index_set);
+    n[1].inline_css = "z-index:-2147483648";
+    n[2].inline_css = n[3].inline_css = "z-index:inherit";
+    assert(!sb_style_document(&doc) && n[1].style.z_index_set && n[1].style.z_index == INT_MIN &&
+           n[2].style.z_index_set && n[2].style.z_index == INT_MIN &&
+           n[3].style.z_index_set && n[3].style.z_index == INT_MIN);
+    n[1].inline_css = "z-index:auto";
+    assert(!sb_style_document(&doc) && !n[1].style.z_index_set && !n[2].style.z_index_set &&
+           !n[3].style.z_index_set);
+    n[1].inline_css = "z-index:0";
+    assert(!sb_style_document(&doc) && n[1].style.z_index_set && n[2].style.z_index_set &&
+           n[3].style.z_index_set && !n[3].style.z_index);
+    n[1].inline_css = "z-index:+2147483647";
+    assert(!sb_style_document(&doc) && n[2].style.z_index == INT_MAX);
+    n[1].inline_css = "z-index:2147483648";
+    assert(!sb_style_document(&doc) && n[1].style.z_index == INT_MAX);
+    n[1].inline_css = "z-index:-2147483649";
+    assert(!sb_style_document(&doc) && n[1].style.z_index == INT_MIN && n[2].style.z_index == INT_MIN);
+    n[1].inline_css = "z-index:999999999999999999999999999999999999";
+    assert(!sb_style_document(&doc) && n[1].style.z_index == INT_MAX);
+    n[1].inline_css = "z-index:-999999999999999999999999999999999999";
+    assert(!sb_style_document(&doc) && n[1].style.z_index == INT_MIN);
+    n[1].inline_css = "z-index:7;z-index:999999999999999999999px;z-index:--1;"
+                      "z-index:-+2;z-index:1.0;z-index:1e2;z-index:+";
+    assert(!sb_style_document(&doc) && n[1].style.z_index == 7);
+    n[1].inline_css = "z-index:5 !important;z-index:auto;z-index:inherit";
+    assert(!sb_style_document(&doc) && n[1].style.z_index_set && n[1].style.z_index == 5);
+    n[2].inline_css = "z-index:inherit !important;z-index:initial";
+    assert(!sb_style_document(&doc) && n[2].style.z_index_set && n[2].style.z_index == 5);
+    n[2].inline_css = "z-index:inherit;z-index:initial";
+    assert(!sb_style_document(&doc) && !n[2].style.z_index_set && !n[3].style.z_index_set);
+    n[2].inline_css = "z-index:0;z-index:unset";
+    assert(!sb_style_document(&doc) && !n[2].style.z_index_set);
+    n[1].inline_css = ""; n[2].inline_css = "";
+    n[5].text = "div{z-index:-2147483648 !important}"
+                "@media (min-width:400px){div{z-index:2147483648 !important}}";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[1].style.z_index == INT_MIN);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[1].style.z_index == INT_MAX);
+    sb_release(&doc.arena);
+}
 static void flex_components(sb_view *view) {
     sb_node n[5];
     sb_document doc = {.nodes = n, .count = 5};
@@ -919,6 +967,7 @@ int main(void) {
     float_styles(&view);
     minimum_sizes(&view);
     order_values(&view);
+    z_index_values(&view);
     flex_components(&view);
     doc.arena.view = &view;
     doc.nodes = n;
@@ -1377,7 +1426,7 @@ int main(void) {
         assert(nodes[2].style.position == SB_STATIC && nodes[2].style.display == SB_INLINE &&
                !nodes[2].style.inset_mask && nodes[2].style.z_index == 0 && !nodes[2].style.z_index_set);
         nodes[1].inline_css = "z-index:0; z-index:1.5; z-index:32768";
-        assert(!sb_style_document(&positioned) && nodes[1].style.z_index_set && nodes[1].style.z_index == 0);
+        assert(!sb_style_document(&positioned) && nodes[1].style.z_index_set && nodes[1].style.z_index == 32768);
         nodes[1].inline_css = "z-index:0; z-index:auto";
         assert(!sb_style_document(&positioned) && !nodes[1].style.z_index_set && !nodes[1].style.z_index);
         nodes[1].inline_css = "z-index:0 !important; z-index:auto";

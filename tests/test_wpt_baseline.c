@@ -69,7 +69,15 @@ struct pair {
     {"css/selectors/nth-last-child-of-" name ".html", \
      "css/selectors/nth-last-child-of-" name "-ref.html", \
      PASS, NULL, nth_lime_bands, 0, 0, bands, 0}
+#define WPT_ZINDEX(number) \
+    {"css/CSS2/zindex/z-index-" number ".xht", "css/CSS2/reference/ref-filled-green-100px-square.xht", \
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    WPT_ZINDEX("001"), WPT_ZINDEX("002"), WPT_ZINDEX("003"),
+    WPT_ZINDEX("004"), WPT_ZINDEX("005"), WPT_ZINDEX("006"),
+    WPT_ZINDEX("007"), WPT_ZINDEX("008"), WPT_ZINDEX("009"),
+    WPT_ZINDEX("010"), WPT_ZINDEX("011"), WPT_ZINDEX("012"),
+    WPT_ZINDEX("013"), WPT_ZINDEX("014"),
     {"css/CSS2/positioning/absolute-non-replaced-width-027.xht",
      "css/CSS2/reference/ref-filled-green-100px-square.xht",
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
@@ -354,6 +362,7 @@ static const pair cases[] = {
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 };
+#undef WPT_ZINDEX
 #undef FLEX_SIZING
 #undef FLEX_LINES
 #undef FLEX_ITEMS

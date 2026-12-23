@@ -9,10 +9,12 @@
 /* Scratch strings and rules have a separate arena so styling does not retain
  * the stylesheet twice. Selector and rule complexity are bounded below. */
 typedef enum { COLOR_EXPLICIT, COLOR_CURRENT, COLOR_INHERIT } color_kind;
+typedef enum { Z_NUMBER, Z_AUTO, Z_INHERIT } z_kind;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
     bool order_inherit;
+    z_kind z_kind;
     sb_gradient *gradient;
     int16_t tracks[SB_GRID_COLUMNS];
     struct decl *next;
@@ -674,6 +676,27 @@ int sb_css_finish_color(const char *p, int comma, int allow_transparency, int rg
     return 1;
 }
 
+/* Keep keywords separate from the full signed integer domain. Saturate
+ * oversized integers only after consuming the entire otherwise-valid token. */
+static int z_index_value(const char *s, int *out, z_kind *kind) {
+    if (eq_ascii(s, "auto") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
+        *out = 0; *kind = Z_AUTO; return 1;
+    }
+    if (eq_ascii(s, "inherit")) { *out = 0; *kind = Z_INHERIT; return 1; }
+    bool negative = false;
+    if (*s == '+' || *s == '-') negative = *s++ == '-';
+    if (*s < '0' || *s > '9') return 0;
+    uint64_t magnitude = 0, limit = (uint64_t)INT_MAX + (negative ? 1u : 0u);
+    while (*s >= '0' && *s <= '9') {
+        unsigned digit = (unsigned)(*s++ - '0');
+        if (magnitude > (limit - digit) / 10) magnitude = limit;
+        else magnitude = magnitude * 10 + digit;
+    }
+    if (*s) return 0;
+    *out = negative ? (int)(-(int64_t)magnitude) : (int)magnitude;
+    *kind = Z_NUMBER;
+    return 1;
+}
 static int value(int prop, const char *s, int *out) {
     if (prop == FLEX_GROW || prop == FLEX_SHRINK) {
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
@@ -923,38 +946,20 @@ static int value(int prop, const char *s, int *out) {
             return 0;
         return 1;
     }
-    if ((prop >= INSET_TOP && prop <= INSET_LEFT) || prop == Z_INDEX) {
-        if (eq_ascii(s, "auto")) {
-            *out = INT_MIN;
-            return 1;
-        }
+    if (prop >= INSET_TOP && prop <= INSET_LEFT) {
+        if (eq_ascii(s, "auto")) { *out = INT_MIN; return 1; }
         int sign = 1, n = 0;
         if (*s == '+' || *s == '-') {
-            if (*s == '-')
-                sign = -1;
+            if (*s == '-') sign = -1;
             ++s;
             if (*s == '+' || *s == '-') return 0;
         }
-        if (prop != Z_INDEX) {
-            if (relative_value(s, 0, &n) &&
-                ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
-                *out = n * sign;
-                return 1;
-            }
-            if (!length_value(s, 0, &n))
-                return 0;
-        } else {
-            if (!isdigit((unsigned char)*s))
-                return 0;
-            while (isdigit((unsigned char)*s)) {
-                int digit = *s++ - '0';
-                if (n > (32767 - digit) / 10)
-                    return 0;
-                n = n * 10 + digit;
-            }
-            if (*s)
-                return 0;
+        if (relative_value(s, 0, &n) &&
+            ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
+            *out = n * sign;
+            return 1;
         }
+        if (!length_value(s, 0, &n)) return 0;
         *out = n * sign;
         return 1;
     }
@@ -1215,6 +1220,15 @@ static int set_order_declaration(sb_arena *a, decl **first, int value, int imp, 
     if (set_declaration(a, first, ORDER, value, imp, NULL)) return -1;
     for (d = *first; d->prop != ORDER; d = d->next) {}
     d->order_inherit = inherit;
+    return 0;
+}
+static int set_z_declaration(sb_arena *a, decl **first, int value, int imp, z_kind kind) {
+    decl *d = *first;
+    while (d && d->prop != Z_INDEX) d = d->next;
+    if (d && d->important > imp) return 0;
+    if (set_declaration(a, first, Z_INDEX, value, imp, NULL)) return -1;
+    for (d = *first; d->prop != Z_INDEX; d = d->next) {}
+    d->z_kind = kind;
     return 0;
 }
 /* Image payloads live in the scratch arena and are copied to the winning style. */
@@ -1601,6 +1615,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             } else if (p == ORDER && value(p, v, &n)) {
                 if (set_order_declaration(a, &first, n, imp, false)) *failed = 1;
             }
+            else if (p == Z_INDEX) {
+                z_kind kind;
+                if (z_index_value(v, &n, &kind) && set_z_declaration(a, &first, n, imp, kind))
+                    *failed = 1;
+            }
             else if (p == TEXT_ALIGN && value(p, v, &n)) {
                 int last = n == ALIGN_INHERIT ? -1 : SB_ALIGN_AUTO;
                 if (set_declaration(a, &first, TEXT_ALIGN, n, imp, NULL) ||
@@ -1615,7 +1634,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_INHERIT))
                     *failed = 1;
             } else if (p >= 0 && p < PROPERTIES && p != GRID_COLUMNS && p != GRID_ROWS &&
-                     p != BACKGROUND_IMAGE && p != ORDER &&
+                     p != BACKGROUND_IMAGE && p != ORDER && p != Z_INDEX &&
                      value(p, v, &n) && set_declaration(a, &first, p, n, imp, NULL))
                 *failed = 1;
             if (*failed)
@@ -2815,8 +2834,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         }
         case Z_INDEX:
-            s->z_index_set = d->value != INT_MIN;
-            s->z_index = s->z_index_set ? d->value : 0;
+            if (d->z_kind == Z_INHERIT) {
+                s->z_index_set = parent && parent->z_index_set;
+                s->z_index = s->z_index_set ? parent->z_index : 0;
+            } else {
+                s->z_index_set = d->z_kind == Z_NUMBER;
+                s->z_index = s->z_index_set ? d->value : 0;
+            }
             break;
         case MARGIN_TOP:
         case MARGIN_RIGHT:

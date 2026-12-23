@@ -15,7 +15,9 @@ int sb_index_interactions(sb_layout *layout, const sb_document *doc) {
     layout->interactive_y = sb_alloc(&layout->arena, doc->count * sizeof(int));
     if (!layout->target_y || !layout->interactive_y) return -1;
     for (i = 0; i < doc->count; ++i) layout->target_y[i] = layout->interactive_y[i] = -1;
-    stack[0] = (sb_clip_rect){0, 0, layout->width, layout->height};
+    /* Out-of-flow content can extend below the last normal line. Index
+     * its visible ink before fixing the document's scrollable bottom. */
+    stack[0] = (sb_clip_rect){0, 0, layout->width, layout->layers ? INT_MAX : layout->height};
     for (i = 0; i < layout->count; ++i) {
         sb_command *c = &layout->commands[i];
         sb_clip_rect area = sb_clip_intersect(stack[depth], sb_clip_bounds(c));
@@ -42,6 +44,8 @@ int sb_index_interactions(sb_layout *layout, const sb_document *doc) {
         bool control = sb_control_op(c->op);
         if (c->op != SB_TEXT && c->op != SB_FILL && c->op != SB_IMAGE &&
             !control && c->op != SB_MARKER) continue;
+        if (c->op != SB_MARKER && sb_clip_visible(area) && area.bottom > layout->height)
+            layout->height = (int)area.bottom;
         for (n = c->node; n && steps++ < 129; n = doc->nodes[n].parent) {
             if (n >= doc->count) return sb_fail(layout->arena.view, "invalid layout ancestry");
             if (!doc->nodes[n].style.invisible && !link && !control && anchor(&doc->nodes[n])) link = n;
@@ -65,7 +69,7 @@ static const sb_command *hit_test(const sb_view *v, int x, int y) {
     const sb_command *hit = NULL;
     if (!v || !v->layout.interactive_y || x < 0 || y < 0) return 0;
     stack[0] = (sb_clip_rect){0, 0, v->layout.width, v->layout.height};
-    for (i = 0; i < v->layout.count; ++i) {
+    for (i = 0; i < sb_paint_limit(&v->layout); ++i) {
         const sb_command *c = sb_paint_at(&v->layout, i);
         if (c->op == SB_PUSH_CLIP) {
             if (depth + 1 >= sizeof stack / sizeof stack[0]) return 0;

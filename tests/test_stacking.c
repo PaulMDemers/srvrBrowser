@@ -61,6 +61,26 @@ static void invalid(size_t first, size_t after, size_t parent, int second, int u
     sb_release(&layout.arena);
     assert(v.used == 0);
 }
+/* A promoted layer must re-enter the inner clip without redrawing the
+ * parent's fill. Raw commands remain available for selection and geometry. */
+static void replay(void) {
+    sb_view v = {0};
+    v.limits = sb_default_limits();
+    sb_command commands[] = {{.op = SB_PUSH_CLIP}, {.op = SB_FILL}, {.op = SB_PUSH_CLIP},
+                             {.op = SB_FILL}, {.op = SB_POP_CLIP}, {.op = SB_POP_CLIP}};
+    sb_layer negative = {.first = 3, .after = 4, .parent_clip = 2, .z = -1};
+    sb_layer parent = {.first = 1, .after = 5, .parent_clip = 0, .auto_z = true, .next = &negative};
+    sb_layout l = {.arena.view = &v, .commands = commands, .count = 6, .layers = &parent};
+    const size_t order[] = {0, 2, 3, 4, 1, 2, 4, 5};
+    v.limits.commands = 8;
+    assert(!sb_order_layers(&l) && sb_paint_limit(&l) == 8);
+    for (size_t i = 0; i < 8; ++i) assert(sb_paint_at(&l, i) == commands + order[i]);
+    sb_release(&l.arena);
+    assert(!v.used);
+    v.limits.commands = 7;
+    l = (sb_layout){.arena.view = &v, .commands = commands, .count = 6, .layers = &parent};
+    assert(sb_order_layers(&l) == -1 && v.error && !v.used);
+}
 static void failures(void) {
     invalid(0, 2, 0, 0, 0); /* starts outside the clip's contents */
     invalid(2, 2, 0, 0, 0); /* empty range */
@@ -96,7 +116,8 @@ static void failures(void) {
     assert(sb_order_layers(&limited) == -1 && v.error);
     sb_release(&limited.arena);
     assert(v.used == 0);
-    /* Enough for the permanent order chunk, insufficient for temporary work. */
+    /* Only one allocation chunk fits. Temporary indexing must be released
+     * when the permanent paint order cannot be allocated. */
     v.error = NULL;
     v.limits = sb_default_limits();
     sb_arena probe = {.view = &v};
@@ -106,12 +127,13 @@ static void failures(void) {
     assert(v.used == 0);
     v.limits.memory_bytes = order_budget;
     limited = (sb_layout){.arena.view = &v, .commands = commands, .count = 4, .layers = &layer};
-    assert(sb_order_layers(&limited) == -1 && v.error && limited.paint_order);
+    assert(sb_order_layers(&limited) == -1 && v.error && !limited.paint_order && !v.used);
     sb_release(&limited.arena);
     assert(v.used == 0);
 }
 int main(void) {
     ordering();
+    replay();
     failures();
     puts("Stacking tests passed");
     return 0;

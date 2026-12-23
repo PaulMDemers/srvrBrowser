@@ -1104,6 +1104,8 @@ static int record_layer(flow *f, const sb_style *style, size_t first) {
     if (!layer) return -1;
     layer->first = first; layer->after = f->layout->count; layer->parent_clip = f->clip;
     layer->sequence = ++f->layer_sequence;
+    layer->anchor = first; /* Preserved when a deferred subtree moves. */
+    layer->auto_z = !style->z_index_set && !style->z_index;
     layer->z = style->z_index; layer->next = f->layout->layers; f->layout->layers = layer;
     return 0;
 }
@@ -2516,6 +2518,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     sb_metrics strut;
     flow f = {0};
     bool item_layout = false;
+    sb_layer *initial_layers = l->layers;
     float_context local = {0};
     f.floats = inherited ? inherited : &local;
     size_t initial_floats = f.floats->count;
@@ -2637,6 +2640,10 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         if (item_layout && absolute_before(&f, 0)) return -1;
         if (!row && (children(&f, node) || flush_word(&f) || flush_line(&f, false, true))) return -1;
     }
+    /* A positioned descendant can extend beyond an empty wrapper. Keep
+     * explicit clips on the path even when it paints in a different scope. */
+    if (!style->clip_overflow && initial_layers != l->layers)
+        l->commands[clip].overflow_visible = true;
     if (marker_index != SIZE_MAX) {
         int minimum;
         if (add(l, f.strut_ascent, f.strut_descent, &minimum) ||
