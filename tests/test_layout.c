@@ -827,12 +827,90 @@ static void asymmetric_padding_checks(void) {
         }
         assert(found == 1); sb_release(&l.arena);
     }
-    n[1].style.padding[2] = -1;
+    n[1].style.padding[2] = -1001;
     l = (sb_layout){0}; l.arena.view = v; l.width = 100;
     assert(sb_build_layout(&l, &d) == -1);
     sb_release(&l.arena); sb_view_destroy(v);
 }
+static void percentage_padding_checks(void) {
+    sb_view *v = sb_view_create(metrics, NULL, NULL);
+    sb_node n[3]; sb_document d = {0}; sb_layout l = {0};
+    size_t i; int found = 0;
+    assert(v);
+    init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
+    init_node(&n[1], "div", "", 0, 2, 0, style(SB_BLOCK, 16));
+    init_node(&n[2], NULL, "x", 1, 0, 0, style(SB_INLINE, 16));
+    n[1].style.padding[0] = -10; n[1].style.padding[1] = INT_MIN;
+    n[1].style.padding[2] = -20; n[1].style.padding[3] = -5;
+    d.nodes = n; d.count = 3; l.arena.view = v; l.width = 100; l.zoom = 150;
+    assert(!sb_build_layout(&l, &d));
+    for (i = 0; i < l.count; ++i) if (l.commands[i].op == SB_TEXT && l.commands[i].node == 2) {
+        assert(l.commands[i].x == 5 && l.commands[i].y == 10); ++found;
+    }
+    assert(found == 1); sb_release(&l.arena);
+    /* A nested percentage resolves against its parent's content width. */
+    n[1].style.width = 50; n[1].style.padding[0] = n[1].style.padding[2] = 0;
+    n[1].style.padding[3] = 0;
+    n[2].tag = "div"; n[2].text = ""; n[2].style = style(SB_BLOCK, 16);
+    n[2].style.padding[0] = -10; n[2].style.has_background = true;
+    n[2].style.background = 0xabcdef;
+    l = (sb_layout){0}; l.arena.view = v; l.width = 100;
+    assert(!sb_build_layout(&l, &d)); found = 0;
+    for (i = 0; i < l.count; ++i) if (l.commands[i].node == 2 &&
+        l.commands[i].op == SB_FILL && l.commands[i].color == 0xabcdef) {
+        assert(l.commands[i].h == 5); ++found;
+    }
+    assert(found == 1); sb_release(&l.arena); sb_view_destroy(v);
+}
+static void percentage_image_position_checks(void) {
+    sb_view *v = sb_view_create(metrics, NULL, NULL);
+    sb_node n[4]; sb_document d = {0}; sb_layout l = {0};
+    uint32_t pixel = 0; size_t i; int pass, found;
+    assert(v);
+    init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
+    init_node(&n[1], "img", "", 0, 0, 0, style(SB_INLINE, 16));
+    n[1].pixels = &pixel; n[1].image_width = n[1].image_height = 10;
+    n[1].style.width = n[1].style.height = 40; n[1].style.border_box = true;
+    for (i = 0; i < 4; ++i) n[1].style.padding[i] = -10;
+    d.nodes = n; d.count = 2;
+    for (pass = 0; pass < 2; ++pass) {
+        n[1].style.display = pass ? SB_BLOCK : SB_INLINE;
+        l = (sb_layout){0}; l.arena.view = v; l.width = 100; found = 0;
+        assert(!sb_build_layout(&l, &d));
+        for (i = 0; i < l.count; ++i) if (l.commands[i].op == SB_IMAGE) {
+            assert(l.commands[i].x == 10 && l.commands[i].y == 10 &&
+                   l.commands[i].w == 20 && l.commands[i].h == 20); ++found;
+        }
+        assert(found == 1); sb_release(&l.arena);
+    }
+    /* The absolute child resolves padding against the padding box (100px),
+     * while the parent's own padding resolves against its containing width. */
+    init_node(&n[1], "div", "", 0, 2, 0, style(SB_BLOCK, 16));
+    n[1].style.position = SB_RELATIVE; n[1].style.width = 80;
+    n[1].style.padding[1] = n[1].style.padding[3] = -10;
+    init_node(&n[2], "div", "", 1, 3, 0, style(SB_BLOCK, 16));
+    n[2].style.position = SB_ABSOLUTE; n[2].style.inset_mask = 9;
+    n[2].style.inset[0] = 5; n[2].style.inset[3] = 7;
+    n[2].style.width = 40; n[2].style.border_box = true;
+    for (i = 0; i < 4; ++i) n[2].style.padding[i] = -10;
+    init_node(&n[3], NULL, "x", 2, 0, 0, style(SB_INLINE, 16));
+    d.count = 4; l = (sb_layout){0}; l.arena.view = v; l.width = 100; found = 0;
+    assert(!sb_build_layout(&l, &d));
+    for (i = 0; i < l.count; ++i) if (l.commands[i].op == SB_TEXT && l.commands[i].node == 3) {
+        assert(l.commands[i].x == 17 && l.commands[i].y == 15); ++found;
+    }
+    assert(found == 1); sb_release(&l.arena);
+    n[2].style.position = SB_RELATIVE; n[2].style.inset[0] = 3; n[2].style.inset[3] = 4;
+    l = (sb_layout){0}; l.arena.view = v; l.width = 100; found = 0;
+    assert(!sb_build_layout(&l, &d));
+    for (i = 0; i < l.count; ++i) if (l.commands[i].op == SB_TEXT && l.commands[i].node == 3) {
+        assert(l.commands[i].x == 22 && l.commands[i].y == 11); ++found;
+    }
+    assert(found == 1); sb_release(&l.arena); sb_view_destroy(v);
+}
 int main(void) {
+    percentage_image_position_checks();
+    percentage_padding_checks();
     asymmetric_padding_checks();
     layout_checks();
     extended_checks();

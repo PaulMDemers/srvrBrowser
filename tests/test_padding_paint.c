@@ -28,7 +28,43 @@ static void compare(sb_view *a, sb_view *b, int width, int scale, int scroll) {
     free(right);
 }
 
+static void compare_relative_padding(void) {
+    static const char padded[] =
+        "<style>html{font-size:20px}.box{font-size:15px}"
+        ".inner{background-color:#ffdd99}a{color:#123456}</style>"
+        "<div class=box style='padding:1em 10% 1rem 5%'>"
+        "<div class=inner><a href='#end'>Island lantern passage across the water</a></div></div>"
+        "<div id=end>Destination</div>";
+    static const char *references[] = {
+        "<style>html{font-size:20px}.box{font-size:15px}"
+        ".inner{background-color:#ffdd99}a{color:#123456}</style>"
+        "<div class=box><div class=inner style='margin:15px 31px 20px 15px'>"
+        "<a href='#end'>Island lantern passage across the water</a></div></div>"
+        "<div id=end>Destination</div>",
+        "<style>html{font-size:20px}.box{font-size:15px}"
+        ".inner{background-color:#ffdd99}a{color:#123456}</style>"
+        "<div class=box><div class=inner style='margin:15px 18px 20px 9px'>"
+        "<a href='#end'>Island lantern passage across the water</a></div></div>"
+        "<div id=end>Destination</div>"
+    };
+    const int widths[] = {317, 180};
+    sb_view *a = sb_srvrui_create(NULL), *b = sb_srvrui_create(NULL);
+    assert(a && b && !sb_view_load_html(a, padded, sizeof padded - 1));
+    for (size_t i = 0; i < sizeof widths / sizeof widths[0]; ++i) {
+        /* Percent lengths truncate once against the containing width. */
+        assert(!sb_view_load_html(b, references[i], strlen(references[i])));
+        assert(!sb_view_layout(a, widths[i]) && !sb_view_layout(b, widths[i]));
+        assert(!strcmp(sb_view_text(a), sb_view_text(b)));
+        assert(sb_view_fragment_y(a, "#end") > 0);
+        assert(sb_view_fragment_y(a, "#end") == sb_view_fragment_y(b, "#end"));
+        compare(a, b, widths[i], 1, 0);
+        compare(a, b, widths[i], 2, 13);
+    }
+    sb_view_destroy(a); sb_view_destroy(b);
+}
+
 int main(void) {
+    compare_relative_padding();
     static const char padded[] =
         "<style>body{line-height:2} .inner{background-color:#fd9}"
         "a{color:#123456}</style>"

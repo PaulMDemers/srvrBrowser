@@ -23,7 +23,7 @@ typedef struct {
     int row_gap;
     int gap, flex; /* horizontal gap in CSS px, positive flex grow weight */
     int font_size;
-    int padding[4]; /* top, right, bottom, left */
+    int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
     sb_line_kind line_kind;
     sb_text_align text_align;
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
@@ -111,7 +111,7 @@ typedef struct {
     sb_op op;
     int x, y, w, h; /* logical document coordinates, text uses top-of-line */
     uint32_t color;
-    int font_size;
+    union { int font_size; int clip_inset; }; /* text font size or clip-to-border top */
     bool fully_clipped; /* text outside all visible pixels of the document */
     const char *text;
     size_t node, link;

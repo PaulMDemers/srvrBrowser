@@ -43,6 +43,13 @@ static void asymmetric_padding_check(void) {
     c = fill(v, by_id(v, "item"), 0xabcdef);
     assert(c->x == 12 && c->y == 3 && c->w == 82 && c->h == 39);
     sb_view_destroy(v);
+    html = "<div style='display:flex;width:100px'><div id=item "
+           "style='padding:10% 0;background-color:#abcdef'>x</div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+    c = fill(v, by_id(v, "item"), 0xabcdef);
+    assert(c->h == 40);
+    sb_view_destroy(v);
 }
 int main(void) {
     asymmetric_padding_check();

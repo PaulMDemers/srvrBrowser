@@ -378,6 +378,75 @@ static void computed_line(sb_style *style, int raw, int root_font) {
     }
 }
 
+/* Keep fourteen fractional digits, truncating further digits after consuming them.
+ * Saturate the integer part at 10000, above every supported clamp threshold. */
+#define COLOR_SCALE INT64_C(100000000000000)
+static int color_number(const char **cursor, int64_t *out, int *percent) {
+    const char *p = *cursor;
+    int negative = 0, digits = 0;
+    int64_t n = 0, fraction = 0, place = COLOR_SCALE / 10;
+    if (*p == '+' || *p == '-') negative = *p++ == '-';
+    while (*p >= '0' && *p <= '9') {
+        digits = 1;
+        if (n < 10000) { n = n * 10 + (*p - '0'); if (n > 10000) n = 10000; }
+        ++p;
+    }
+    if (*p == '.') {
+        ++p;
+        if (*p < '0' || *p > '9') return 0;
+        while (*p >= '0' && *p <= '9') {
+            digits = 1;
+            fraction += (*p++ - '0') * place;
+            place /= 10;
+        }
+    }
+    if (!digits) return 0;
+    *percent = *p == '%';
+    if (*percent) ++p;
+    n = n * COLOR_SCALE + fraction;
+    *out = negative ? -n : n;
+    *cursor = p;
+    return 1;
+}
+
+/* The renderer stores RGB only: accept alpha only when it clamps to opaque. */
+static int rgb_value(const char *s, int *out) {
+    const char *p = s;
+    if ((!css_word(&p, "rgb") && !css_word(&p, "rgba")) || *p++ != '(') return 0;
+    int channels[3], comma = -1, first_percent = -1;
+    for (int i = 0; i < 3; ++i) {
+        while (ws(*p)) ++p;
+        int64_t n; int percent;
+        if (!color_number(&p, &n, &percent)) return 0;
+        if (i == 0) first_percent = percent;
+        if (comma == 1 && percent != first_percent) return 0;
+        int64_t max = (percent ? 100 : 255) * COLOR_SCALE;
+        if (n < 0) n = 0;
+        if (n > max) n = max;
+        channels[i] = percent ? (int)((n * 255 + 50 * COLOR_SCALE) / (100 * COLOR_SCALE))
+                              : (int)((n + COLOR_SCALE / 2) / COLOR_SCALE);
+        int spaced = 0;
+        while (ws(*p)) { spaced = 1; ++p; }
+        if (i < 2) {
+            int next_comma = *p == ',';
+            if (comma < 0) comma = next_comma;
+            if (comma != next_comma || (!next_comma && !spaced)) return 0;
+            if (next_comma) ++p;
+        }
+    }
+    if (*p == (comma ? ',' : '/')) {
+        ++p;
+        while (ws(*p)) ++p;
+        int64_t alpha; int percent;
+        if (!color_number(&p, &alpha, &percent) ||
+            alpha < (percent ? 100 : 1) * COLOR_SCALE) return 0;
+        while (ws(*p)) ++p;
+    }
+    if (*p++ != ')' || *p) return 0;
+    *out = (channels[0] << 16) | (channels[1] << 8) | channels[2];
+    return 1;
+}
+
 static int value(int prop, const char *s, int *out) {
     if (prop == COLOR || prop == BACKGROUND || prop == BORDER_COLOR) {
         static const struct {
@@ -395,15 +464,19 @@ static int value(int prop, const char *s, int *out) {
                 return 1;
             }
         }
+        if (rgb_value(s, out)) return 1;
         int n = 0;
         size_t length = strlen(s);
-        if ((length != 4 && length != 7) || *s != '#')
+        if ((length != 4 && length != 5 && length != 7 && length != 9) || *s != '#')
             return 0;
-        for (size_t i = 1; i < length; ++i) {
+        if ((length == 5 && hex(s[4]) != 15) ||
+            (length == 9 && (hex(s[7]) != 15 || hex(s[8]) != 15))) return 0;
+        size_t rgb_length = length <= 5 ? 4 : 7;
+        for (size_t i = 1; i < rgb_length; ++i) {
             int h = hex(s[i]);
             if (h < 0)
                 return 0;
-            n = length == 4 ? n * 256 + h * 17 : n * 16 + h;
+            n = rgb_length == 4 ? n * 256 + h * 17 : n * 16 + h;
         }
         *out = n;
         return 1;
@@ -566,11 +639,23 @@ static int value(int prop, const char *s, int *out) {
         *out = -1;
         return 1;
     }
+    if ((prop == WIDTH || prop == MAX_WIDTH || prop == HEIGHT || prop == MAX_HEIGHT ||
+         (prop >= PADDING_TOP && prop <= PADDING_LEFT) ||
+         (prop >= MARGIN_TOP && prop <= MARGIN_LEFT))) {
+        int relative;
+        if (font_value(s, &relative) &&
+            ((relative & FONT_UNIT_MASK) == FONT_EM ||
+             (relative & FONT_UNIT_MASK) == FONT_REM)) {
+            *out = relative;
+            return 1;
+        }
+    }
     if (prop == FONT_SIZE)
         return font_value(s, out);
     if (prop == LINE_HEIGHT)
         return line_value(s, out);
-    if (!length_value(s, prop == WIDTH || prop == MAX_WIDTH, out))
+    if (!length_value(s, prop == WIDTH || prop == MAX_WIDTH ||
+                         (prop >= PADDING_TOP && prop <= PADDING_LEFT), out))
         return 0;
     if ((prop == WIDTH || prop == MAX_WIDTH || prop == HEIGHT || prop == MAX_HEIGHT) && *out == 0)
         *out = INT_MIN;
@@ -658,8 +743,12 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         if (count == 5)
             return 0;
         tokens[count++] = v;
-        while (*v && !ws(*v))
+        int depth = 0;
+        while (*v && (!ws(*v) || depth)) {
+            if (*v == '(') ++depth;
+            else if (*v == ')' && depth) --depth;
             ++v;
+        }
         if (*v)
             *v++ = 0;
     }
@@ -1392,6 +1481,17 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
     }
     return 0;
 }
+/* Resolve only tagged relative box lengths, after font-size has cascaded. */
+static int box_relative(int raw, int font, int root, int size) {
+    if (raw < 0) return raw;
+    int unit = raw & FONT_UNIT_MASK;
+    if (unit != FONT_EM && unit != FONT_REM) return raw;
+    int64_t result = ((int64_t)(raw & FONT_VALUE_MASK) *
+                      (unit == FONT_REM ? root : font) + 50) / 100;
+    if (result > INT_MAX) result = INT_MAX;
+    return !result && size ? INT_MIN : (int)result;
+}
+
 int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     sb_view *view = doc->arena.view;
     sb_style_budget *budget = view ? view->style_budget : NULL;
@@ -1482,6 +1582,15 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             }
             if (line_raw)
                 computed_line(s, line_raw, i ? root_font : s->font_size);
+            int box_root = i ? root_font : s->font_size;
+            s->width = box_relative(s->width, s->font_size, box_root, 1);
+            s->max_width = box_relative(s->max_width, s->font_size, box_root, 1);
+            s->height = box_relative(s->height, s->font_size, box_root, 1);
+            s->max_height = box_relative(s->max_height, s->font_size, box_root, 1);
+            for (int side = 0; side < 4; ++side) {
+                s->padding[side] = box_relative(s->padding[side], s->font_size, box_root, 0);
+                s->margin[side] = box_relative(s->margin[side], s->font_size, box_root, 0);
+            }
             if ((s->position == SB_ABSOLUTE || (i && (doc->nodes[n->parent].style.flex_row ||
                                                       doc->nodes[n->parent].style.grid))) &&
                 s->display != SB_NONE)

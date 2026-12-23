@@ -241,7 +241,31 @@ int main(void) {
     assert(sb_style_document(&doc) == 0);
     for (int side = 0; side < 4; ++side)
         assert(n[5].style.padding[side] == 2);
+    n[5].inline_css = "padding:0% 10% 100% 1000%; padding-top:-1%; padding-left:1001%";
+    assert(sb_style_document(&doc) == 0);
+    assert(n[5].style.padding[0] == INT_MIN && n[5].style.padding[1] == -10 &&
+           n[5].style.padding[2] == -100 && n[5].style.padding[3] == -1000);
     n[5].inline_css = "";
+
+    n[0].inline_css = "font-size:20px";
+    n[3].text = "@media (max-width:400px) {p {font-size:10px}}";
+    n[5].inline_css = "width:2em; height:1rem; max-width:0em; max-height:0rem;"
+                      "padding:1em 2rem; padding-left:3em; margin:1rem auto;"
+                      "margin-top:2em; font-size:12px";
+    assert(sb_style_for_viewport(&doc, 600, 100) == 0);
+    assert(n[5].style.width == 24 && n[5].style.height == 20 &&
+           n[5].style.max_width == INT_MIN && n[5].style.max_height == INT_MIN);
+    assert(n[5].style.padding[0] == 12 && n[5].style.padding[1] == 40 &&
+           n[5].style.padding[2] == 12 && n[5].style.padding[3] == 36);
+    assert(n[5].style.margin[0] == 24 && n[5].style.margin[1] == -1 &&
+           n[5].style.margin[2] == 20 && n[5].style.margin[3] == -1);
+    n[5].inline_css = "width:2em; width:auto; padding:1em; padding-left:2rem";
+    assert(sb_style_for_viewport(&doc, 300, 100) == 0);
+    assert(n[5].style.width == 0 && n[5].style.padding[0] == 10 &&
+           n[5].style.padding[3] == 40);
+    n[0].inline_css = "";
+    n[5].inline_css = "";
+    n[3].text = "";
 
     /* Link defaults are below author rules and apply even to an empty href. */
     n[3].text = "";
@@ -694,6 +718,35 @@ int main(void) {
         assert(sb_style_document(&palette) == 0);
         assert(nodes[1].style.color == 0xaabbcc && nodes[1].style.border == 3 &&
                nodes[1].style.border_color == 0xffdd99);
+        nodes[1].inline_css = "color:rgb(255, 0, 128); border:2px solid rgb(100% 0% 50%);"
+                              "color:rgb(1, 2 3); color:rgb(1 2 3 / .5);";
+        assert(sb_style_document(&palette) == 0);
+        assert(nodes[1].style.color == 0xff0080 && nodes[1].style.border == 2 &&
+               nodes[1].style.border_color == 0xff0080);
+        nodes[1].inline_css = "color:rgb(-2 +300 50%); color:rgb(1.5 2 3 / .5);"
+                              "color:rgb(1%, 2, 3%);";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.color == 0x00ff80);
+        const struct { const char *value; unsigned expected; } opaque[] = {
+            {"rgb(0 128.0 0)", 0x008000}, {"rgb(0% 50% 0% / 1.0)", 0x008000},
+            {"rgba(0, 128.0, 0, 100%)", 0x008000}, {"rgba(0 128 0 / 2)", 0x008000},
+            {"#070F", 0x007700}, {"#008000FF", 0x008000},
+            {"rgb(1.5 .5 0)", 0x020100},
+            {"rgb(0.1960784% 0 0)", 0x000000},
+            {"rgb(0.1960785% 0 0)", 0x010000},
+            {"rgb(999999999999999999999 -999999999999999999999 0)", 0xff0000},
+            {"rgba(0 0 0 / 999999999999999999999)", 0x000000}
+        };
+        for (size_t i = 0; i < sizeof opaque / sizeof opaque[0]; ++i) {
+            char declaration[128];
+            snprintf(declaration, sizeof declaration, "color:%s", opaque[i].value);
+            nodes[1].inline_css = declaration;
+            assert(sb_style_document(&palette) == 0 && nodes[1].style.color == opaque[i].expected);
+        }
+        nodes[1].inline_css = "color:#123; color:#070e; color:#008000fe;"
+                              "color:rgb(1 2 3 / 99%); color:rgba(1,2,3,.9);"
+                              "color:rgb(1 2 3 / 0.9999999999999999);"
+                              "color:rgb(1.,2,3); color:rgb(1,2,3 / 1);";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.color == 0x112233);
         for (size_t i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i) {
             char declaration[80];
             assert(snprintf(declaration, sizeof(declaration), "color:%s", colors[i].name) > 0);

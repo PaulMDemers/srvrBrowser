@@ -94,6 +94,15 @@ int main(void) {
         sb_view_destroy(v);
     }
     {
+        const char *page = "<section id='percent' style='margin-top:9px;padding:10% 0 0 5%'>"
+                           "<a href='percent-link'>text</a></section>";
+        v = sb_view_create(metrics, NULL, NULL);
+        assert(v && !sb_view_load_html(v, page, strlen(page)) && !sb_view_layout(v, 100));
+        assert(sb_view_fragment_y(v, "#percent") == 9);
+        assert(sb_view_link_y(v, find_link(v, "percent-link")) == 19);
+        sb_view_destroy(v);
+    }
+    {
         const char *page = "<section id='asym' style='margin-top:9px;"
                            "padding:2px 5px 7px 11px; border:1px solid #123456'>"
                            "<a href='asym-link'>text</a></section>";
@@ -211,7 +220,8 @@ int main(void) {
         sb_view synthetic = {0};
         sb_node nodes[3] = {0};
         sb_command commands[] = {
-            {.op = SB_PUSH_CLIP, .x = 0, .y = INT_MIN, .w = 10, .h = 10, .node = 1},
+            {.op = SB_PUSH_CLIP, .x = 0, .y = INT_MIN, .w = 10, .h = 10, .node = 1,
+             .clip_inset = INT_MAX},
             {.op = SB_POP_CLIP},
             {.op = SB_TEXT, .x = 0, .y = -3, .w = 5, .h = 1, .node = 2, .text = "x"}};
         sb_document doc = {.nodes = nodes, .count = 3};
@@ -222,8 +232,6 @@ int main(void) {
                             .height = 10,
                             .zoom = 100};
         synthetic.limits = sb_default_limits();
-        nodes[1].style.border = INT_MAX;
-        for (size_t side = 0; side < 4; ++side) nodes[1].style.padding[side] = INT_MAX;
         assert(!sb_index_interactions(&layout, &doc));
         assert(layout.target_y[1] == 0 && layout.target_y[2] == 0);
         sb_release(&layout.arena);
