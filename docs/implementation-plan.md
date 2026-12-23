@@ -26,9 +26,9 @@ Each track has a local test and a point where it meets another part of the engin
 | Track | Implemented slice | Evidence and remaining boundary |
 | --- | --- | --- |
 | HTML | [Plaintext](#plaintext-and-optional-breaks), [non-void start tags](https://html.spec.whatwg.org/multipage/parsing.html#parse-error-non-void-html-element-start-tag-with-trailing-solidus), [textarea text](#textarea-text) and the [hidden attribute](https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute) | [Tree](../tests/test_html.c), [deferred scripts](../tests/test_deferred.c) and [focus](../tests/test_page.c). Foreign content and reveal-on-find remain open. |
-| CSS | [Structural selectors](#structural-selectors) and [backgrounds and borders](#borders-and-background-clipping) with `currentColor` and alpha | [Cascade](../tests/test_css.c) and [pinned comparisons](#pinned-reftest-baseline). Text colors still require full opacity. |
+| CSS | [Whitespace and character widths](#whitespace-and-character-widths), [structural selectors](#structural-selectors) and [backgrounds and borders](#borders-and-background-clipping) with `currentColor` and alpha | [Cascade](../tests/test_css.c) and [pinned comparisons](#pinned-reftest-baseline). Text colors still require full opacity. |
 | Layout and paint | [Optional breaks](#plaintext-and-optional-breaks), [source-over painting](architecture.md#from-bytes-to-pixels) and [background clipping](../tests/test_background_clip.c) | [Pixel references](../tests/test_alpha_paint.c) at 1× and 2×. Group opacity is separate work. |
-| JavaScript | [Logical assignment](#logical-assignment), [update expressions](#update-expressions) and [classic `for` loops](#classic-for-loops) | [Interpreter](../tests/test_script_unary.c) and [Node comparisons](../tests/compare_script.mjs). Primitive numeric conversion only. BigInt remains unsupported. |
+| JavaScript | [Do-while loops](#do-while-loops), [logical assignment](#logical-assignment), [update expressions](#update-expressions) and [classic `for` loops](#classic-for-loops) | [Interpreter](../tests/test_script_unary.c) and [Node comparisons](../tests/compare_script.mjs). Primitive numeric conversion only. BigInt remains unsupported. |
 | DOM | [Staged text and class changes](#staged-document-updates) that trigger reflow and paint | [Mutation](../tests/test_script_mutation.c) and [scripted paint](../tests/test_script_paint.c). One text-only target per batch. |
 
 ## Sequence
@@ -261,7 +261,7 @@ A trailing slash on an ordinary non-void HTML start tag leaves it open. In `<div
 
 The [hidden state](https://html.spec.whatwg.org/multipage/rendering.html#hidden-elements) supplies a default `display:none`, including for `hidden="false"`. The element remains in the document tree. An author display rule can make it visible again. The subset treats `until-found` as hidden without reserving space or revealing it during Find.
 
-The [selector](https://www.w3.org/TR/selectors-4/#combinators) subset adds groups, universal and compound selectors, child and descendant combinators. Limits are 32 selectors in a list, 32 compounds per selector and 64 type, class, ID or [structural pseudo-class](#structural-selectors) terms per selector. An unsupported selector invalidates its whole group. Exceeding a complexity limit fails the candidate load. The [box model](https://www.w3.org/TR/css-box-3/) and [sizing](https://www.w3.org/TR/css-sizing-3/#box-sizing) subset adds integer widths and maximum widths up to 32,767px or 1,000%, auto width, content-box and border-box sizing, nonnegative pixel margins, font-relative dimensions and margins, auto margins, unitless zero and a [uniform border](#borders-and-background-clipping). Vertical margins add without collapsing. [Padding](#relative-lengths-and-background-colors) can differ by side. Border thickness is uniform. Preformatted lines preserve spaces and line breaks using the proportional atlas. Oversized lines clip. The normal and pre whitespace modes inherit.
+The [selector](https://www.w3.org/TR/selectors-4/#combinators) subset adds groups, universal and compound selectors, child and descendant combinators. Limits are 32 selectors in a list, 32 compounds per selector and 64 type, class, ID or [structural pseudo-class](#structural-selectors) terms per selector. An unsupported selector invalidates its whole group. Exceeding a complexity limit fails the candidate load. The [box model](https://www.w3.org/TR/css-box-3/) and [sizing](https://www.w3.org/TR/css-sizing-3/#box-sizing) subset adds integer widths and maximum widths up to 32,767px or 1,000%, auto width, content-box and border-box sizing, nonnegative pixel margins, font-relative dimensions and margins, auto margins, unitless zero and a [uniform border](#borders-and-background-clipping). Vertical margins add without collapsing. [Padding](#relative-lengths-and-background-colors) can differ by side. Border thickness is uniform. Preformatted lines preserve spaces and line breaks using the proportional atlas. Oversized lines clip. The [four whitespace modes](#whitespace-and-character-widths) inherit.
 
 The [offscreen test](../tests/test_corpus.c) checks every text run against its horizontal clip, verifies link hits and border pixels and returns to the original geometry after a 320 → 550 → 800 → 320 cycle without reparsing. Its wide-column check caught the rejection of unitless zero in `margin: 0 auto`. The [Cocoa test](../tests/test_corpus_window.c) follows a link after scrolling, returns to a fragment on another page, and checks Home, End and Page Down with synthetic SDL events.
 
@@ -476,14 +476,14 @@ The [An+B parser](../src/css/positions.c) accepts `odd`, `even`, signed integers
 
 ### Pinned reftest baseline
 
-[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 29 unmodified pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate 800 × 600 atlas canvases at 1× and compares all pixels. It also checks the expected colored rectangles in the references so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 30 unmodified pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate 800 × 600 atlas canvases at 1× and compares all pixels. It checks the expected colored rectangles or bordered text rows in each reference so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
 
 ```sh
 ./build/test_wpt_baseline third_party/wpt
 ctest --test-dir build -R wpt_baseline -V
 ```
 
-The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **28 passes, 0 failures and 1 skip**.
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **29 passes, 0 failures and 1 skip**.
 
 | Test | Result | Observation |
 | --- | --- | --- |
@@ -497,6 +497,7 @@ The standalone run returns failure on any pixel mismatch. CTest checks for chang
 | [grid-repeat-integer-001](../third_party/wpt/css/css-grid/grid-definition/grid-repeat-integer-001.html) | Pass | Four 25px columns fill the [green square](../third_party/wpt/css/reference/ref-filled-green-100px-square-only.html). |
 | [grid-repeat-integer-002](../third_party/wpt/css/css-grid/grid-definition/grid-repeat-integer-002.html) | Pass | Four 25px rows fill the same square. |
 | [grid-repeat-integer-003](../third_party/wpt/css/css-grid/grid-definition/grid-repeat-integer-003.html) | Pass | A two-track pattern between fixed columns repeats in both rows. |
+| [white-space-wrap-after-nowrap-001](../third_party/wpt/css/css-text/white-space/white-space-wrap-after-nowrap-001.html) | Pass | Across eight nested whitespace cases, line positions match forced breaks. The runner checks every border and both lines of text in each box. |
 | [mq-invalid-media-type-001](../third_party/wpt/css/mediaqueries/mq-invalid-media-type-001.html) | Skip | Its [XHTML reference](../third_party/wpt/css/reference/ref-filled-green-100px-square.xht) requires XML and CDATA handling. Passing it through the HTML parser would change its meaning. |
 
 ### Flex and background verification
@@ -555,6 +556,21 @@ The [cascade tests](../tests/test_css.c) check inheritance, order, bounds, overr
 **Mac results for line spacing.** On the atlas, the article grew from 957 to 1,035 logical pixels at 320px wide and from 693 to 731 at 800px. The directory kept the same height at all three sample widths. The 25,012-layout sweep agreed across Release atlas, SDL-free and ASan/UBSan builds. Cocoa at 2× and the dummy driver at 1× exercised selection, Find, keyboard navigation and zoom. The four leak checks covered style, line geometry, selection paint and the reading corpus.
 
 The initial line-height change passed 1,340 tests in thirteen configurations with no failures. Three AppKit input checks skipped on the locked Mac. A follow-up reproducer then caught the missing contribution of an outer span when its child reset the spacing. The corrected version passed 69 focused tests in four configurations and all 85 tests in the XPC build. Regression cases include split words, retained and discarded spaces, consecutive breaks, preformatted spans and an inline checkbox. Fourteen window captures per driver were byte-identical before and after this correction. The child and XPC service each preserved all 52 reference frames and agreed on 40 line-height trials covering equivalent factors and lengths plus the natural spacing control.
+
+### Whitespace and character widths
+
+[CSS Text](https://www.w3.org/TR/css-text-3/#white-space-property) controls both how text collapses and where lines break. The [cascade](../src/css/css.c) accepts the four modes below and the keywords `initial`, `inherit` and `unset`. A `nobr` element defaults to `nowrap`. Author rules can override that default.
+
+| Mode | Spaces and tabs | Newlines | Soft wrapping |
+| --- | --- | --- | --- |
+| `normal` | Collapse | Collapse | Yes |
+| `nowrap` | Collapse | Collapse | No |
+| `pre-line` | Collapse | Keep | Yes |
+| `pre` | Keep, with tabs expanded to eight spaces | Keep | No |
+
+A `br` forces a line break in all four modes. [Paint comparisons](../tests/test_wrap_paint.c) exercise nested inline elements, empty lines, selection, and `wbr` in a nonwrapping run. Oversized runs still clip to their content area. `pre-wrap`, `break-spaces` and full Unicode line breaking remain open.
+
+[Character widths](https://www.w3.org/TR/css-values-4/#ch) work in `width` and `max-width`. For example, `width:10ch` uses ten times the measured advance of the digit 0 in the element’s font. The [width tests](../tests/test_ch_width.c) vary the glyph metrics at different zoom levels. A failed measurement or overflow leaves the previous layout intact. The parser keeps two fractional digits and caps the specified quantity at one million.
 
 ### Wrapping long words
 
@@ -656,7 +672,7 @@ The ferry page retained the selected phrase, focus and checked ticket across 6,2
 
 ### M4 verification
 
-The [reading corpus](#reading-corpus) now includes four almanac pages. The Mac viewer supports [selection and Find](#selection-and-find), [zoom](#zoom-and-type-sizes), [font fallback](#multilingual-text), [responsive images](#responsive-images-and-clipping), [positioning](#positioning-and-stacking), [width queries](#width-media-queries), [flex rows](#flex-rows) and [grid layout](#grid-layout) within the limits recorded above. The [pinned subset](#pinned-reftest-baseline) has 28 passes, zero failures and one skip.
+The [reading corpus](#reading-corpus) now includes four almanac pages. The Mac viewer supports [selection and Find](#selection-and-find), [zoom](#zoom-and-type-sizes), [font fallback](#multilingual-text), [responsive images](#responsive-images-and-clipping), [positioning](#positioning-and-stacking), [width queries](#width-media-queries), [flex rows](#flex-rows) and [grid layout](#grid-layout) within the limits recorded above. The [pinned subset](#pinned-reftest-baseline) has 29 passes, zero failures and one skip.
 
 - The [corpus sweep](../tests/test_corpus.c) checked all widths from 320 to 800 inclusive at each of 13 zoom settings from 50% to 300%. All 25,012 layouts preserved the text and selected passage with one parse per page, no fully clipped text runs and no horizontal clipping. Portable Release and ASan/UBSan agreed. Earlier narrow, high-zoom runs exposed clipped words including “Observation”. The [shared stylesheet](../examples/almanac/reading.css) now reduces spacing and type at the smallest CSS widths. West Ridge retained a minimum 32px gap over 6,253 layouts.
 - The [Cocoa test](../tests/test_directory_window.c) used synthetic SDL events to open the directory, drag a selection across rows, resize through 559 and 560px, zoom, visit four links by keyboard, open Sketch at dusk and go Back. The window returned to scroll offset 403 at 320px. The page measured 759px tall at 320px wide and 467px tall at 800px. Captures also showed the focused Observation key at 300%. The corpus, reading, zoom and ridge window checks passed again.
@@ -1393,6 +1409,10 @@ The [event contract](architecture.md#element-event-listeners) covers the shared 
 - All eleven [browser configurations](#control-flow-verification) passed **857 checks with no skips**. Eleven focused tests passed three sanitizer repeats. Mac `leaks` reported zero leaked bytes in eight Release tests and the listener budget sweep. The core archive and both checked viewers still contain no interpreter symbols. SrvrUI and SrvrOS remain unchanged.
 - Standalone Release and ASan/UBSan passed 6/6 each. Both matched Node for 8,000 separate evaluations, and the two browser builds matched 9,600 events and 15,664 microtasks. Release also matched 460 fixed cases, 12,800 generated programs and 2,560 persistent calls. A listener sweep exercised 321 setup polls, 71 delivery polls and 10,000 events on both builds.
 
+### Do-while loops
+
+A [do-while loop](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-do-while-statement) runs its body before the first condition check. A `continue` still evaluates the condition and a `break` skips it. This interpreter requires an explicit semicolon after the closing parenthesis. The [tests](../tests/test_script.c) cover nested loops, block scopes, condition side effects, return, throw and the execution limit.
+
 ### Classic for loops
 
 The [observing loop](../examples/observations-loop.js) counts five hours using `for (let hour = 0; hour < 5; hour++)`. The [compiler](../src/script/compiler.c) supports expression or lexical initializers, multiple header bindings, comma-separated expressions in the header and omitted clauses. [Loop tests](../tests/test_script.c) exercise nested loops, header scope, early reads, step limits and the [update step after continue](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-for-statement). The interpreter reuses lexical storage across iterations because it does not yet expose closures over loop variables. `for…in`, `for…of` and `var` remain unsupported.
@@ -1615,5 +1635,14 @@ Debug, ASan/UBSan, atlas Release, core and desktop XPC passed 656 checks across 
 - The [joint paint test](../tests/test_script_paint.c) clears a paragraph with `&&=` and restores it with `||=`. Its background depends on `:nth-child(2):only-of-type:empty` after a hidden sibling. Each frame matches a separate page with explicit colors, including a repeated call that skips the assignment.
 - A local matrix matched 672 computed colors against an independent sibling walk for four positional selectors and 12 formulas. Another 34 frame comparisons covered breaks beside spaces and newlines, link selection and widths around the wrap threshold. Horizontal marker positions can precede pending collapsed space at a `wbr`. Fragment navigation currently uses only the vertical position.
 - Release and ASan/UBSan each passed nine standalone interpreter tests and matched Node on 695 fixed programs. Release matched 3,000 generated programs. Another local comparison matched 324 combinations of logical assignments, values, targets and loop control within the supported subset. Nested function declarations remain unsupported.
+
+### Whitespace and loop verification
+
+Debug and ASan/UBSan each passed 138 tests. Atlas Release passed 135. Five Debug leak checks reported zero leaked bytes. The offline WPT subset matched 29 references with one XHTML skip.
+
+- The [pinned wrapping test](../third_party/wpt/css/css-text/white-space/white-space-wrap-after-nowrap-001.html) initially differed by 1,688 pixels. One row lost the wrap opportunity when two spaces collapsed across a `nowrap` and a normal span. All eight rows now match the [reference](../third_party/wpt/css/css-text/white-space/reference/white-space-wrap-after-nowrap-001-ref.html) exactly. The local runner also checks the reference geometry and ink on both lines in every row. The separate upstream `white-space-nowrap-011` pair matched locally but remains outside the baseline because both pages clip overflow and the renderer lacks the requested monospace font.
+- A separate [layout regression](../tests/test_layout.c) caught a checkbox drawn at x=30 outside a 25px column. Its adjacent space belonged to a nonwrapping span, but the parent still permitted a break at the checkbox. The control now starts the next line at x=0. Tests cover the reverse boundary and an image inside a nonwrapping parent.
+- A local sweep matched 3,240 rendered frames, heights and selected text layouts for `pre-line` and `nowrap` across 27 widths, three zoom levels, two selection states and ten space and newline patterns. The [joint script and paint check](../tests/test_script_paint.c) runs a do-while loop with `continue`, writes a string with newlines, then changes only the class. The DOM string stays intact while selectable text and pixels change to match explicit breaks.
+- Release and ASan/UBSan passed nine standalone interpreter tests each and matched Node on 715 fixed cases. Release matched 3,000 generated programs. A separate local comparison matched 182 loop cases with nested scopes, catches, early exits and condition calls.
 
 Keep the ordinary viewer on trusted local pages and the optional network host on controlled loopback. M8 still needs limits for other stages, web policy, peer and distribution review, and broader platform checks before untrusted browsing. Windows, Linux and SrvrOS remain unverified. A project license decision remains open before external distribution.
