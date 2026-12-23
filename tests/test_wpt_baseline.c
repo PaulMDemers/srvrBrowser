@@ -121,6 +121,9 @@ static const pair cases[] = {
     FLEX_JUSTIFY("003"),
     FLEX_JUSTIFY("004"),
     FLEX_JUSTIFY("005"),
+    {"css/css-grid/alignment/grid-align-content-space-between-001.html",
+     "css/css-grid/alignment/grid-align-content-space-between-001-ref.html",
+     PASS, NULL, grid_alignment, 0x008000, 0xffffff, 50, 25},
     {"css/css-grid/alignment/grid-align-content-end-001.html",
      "css/css-grid/alignment/grid-align-content-end-001-ref.html",
      PASS, NULL, solid_blocks, 0x008000, 0x008000, 50, 50},
@@ -235,6 +238,19 @@ static void gradient_ramp(const pair *p, const uint32_t *reference, int height) 
  * exact gap independently so a shared distribution bug cannot pass. */
 static void grid_alignment(const pair *p, const uint32_t *reference, int height) {
     int first_y = -1, count = 0;
+    /* The column flex reference has two 50 by 25px bands separated
+     * by a 50px gap. Check both positions independently of the grid. */
+    if (p->height == 25) {
+        for (int i = 0; i < WIDTH * height; ++i) {
+            if (reference[i] != p->left) continue;
+            if (first_y < 0) first_y = i / WIDTH;
+            int y = i / WIDTH - first_y;
+            assert(i % WIDTH < p->width && (y < 25 || (y >= 75 && y < 100)));
+            ++count;
+        }
+        assert(count == 2 * p->width * p->height);
+        return;
+    }
     int inset = p->width == 50 ? 10 : 0;
     for (int i = 0; i < WIDTH * height; ++i) {
         if (reference[i] != p->left) continue;
