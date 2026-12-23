@@ -18,6 +18,9 @@ static void aligned_rows(const pair *p, const uint32_t *reference, int height);
 static void decorated_rows(const pair *p, const uint32_t *reference, int height);
 static void float_areas(const pair *p, const uint32_t *reference, int height);
 static void float_alignment(const pair *p, const uint32_t *reference, int height);
+static void order_stripes(const pair *p, const uint32_t *reference, int height);
+static void order_columns(const pair *p, const uint32_t *reference, int height);
+static void order_text(const pair *p, const uint32_t *reference, int height);
 struct pair {
     const char *test, *reference;
     result baseline;
@@ -47,6 +50,15 @@ struct pair {
     {"css/css-flexbox/flexbox_align-content-" name ".html", \
      "css/css-flexbox/flexbox_align-content-" name "-ref.html", PASS, NULL, flex_items, 0, 0, 320, 96}
 static const pair cases[] = {
+    {"css/css-flexbox/flex-order.html", "css/css-flexbox/flex-order-ref.html",
+     PASS, NULL, order_stripes, 0x00ff00, 0xff0000, 100, 100},
+    {"css/css-flexbox/flexible-order.html", "css/css-flexbox/reference/flexible-order-ref.html",
+     PASS, NULL, order_stripes, 0x0000ff, 0, 200, 22},
+    {"css/css-flexbox/flexbox_order.html", "css/css-flexbox/flexbox_order-ref.html",
+     PASS, NULL, order_columns, 0, 0, 128, 24},
+    {"css/css-flexbox/flexbox-order-only-flexitems.html",
+     "css/css-flexbox/reference/flexbox-order-only-flexitems-ref.html",
+     PASS, NULL, order_text, 0, 0, 0, 0},
     {"css/css-flexbox/flexbox_flow-column-reverse-wrap-reverse.html",
      "css/css-flexbox/flexbox_flow-column-reverse-wrap-reverse-ref.html",
      PASS, NULL, float_areas, 28672, 0, 0, 0},
@@ -413,6 +425,55 @@ static void float_alignment(const pair *p, const uint32_t *reference, int height
     }
     int area = 4 * p->width * 32;
     assert(red == 320 * p->height - area && green > area * 3 / 4 && green < area);
+}
+
+/* Three 100px squares, or three centered 200px labels on one line.
+ * The latter have ink around the center of each colored strip. */
+static void order_stripes(const pair *p, const uint32_t *reference, int height) {
+    int labels = p->width == 200;
+    int start = labels ? (WIDTH - 3 * p->width) / 2 : 0;
+    uint32_t colors[] = {p->left, labels ? 0xff0000 : 0xffa500, p->right};
+    assert(height > p->height);
+    for (int i = 0; i < 3; ++i) {
+        int left = start + i * p->width, ink = 0;
+        for (int y = 0; y < p->height; ++y) {
+            for (int x = 0; x < p->width; ++x) {
+                if (reference[y * WIDTH + left + x] != colors[i]) {
+                    assert(labels && abs(x - p->width / 2) < 20);
+                    ++ink;
+                }
+            }
+        }
+        assert(!labels || ink > 0);
+        assert(reference[p->height * WIDTH + left] == 0xffffff);
+    }
+}
+
+static void order_columns(const pair *p, const uint32_t *reference, int height) {
+    uint32_t colors[] = {0xffc0cb, 0, 0xffff00, 0xff00ff};
+    assert(height > 145);
+    for (int i = 0; i < 4; ++i) {
+        int x = 17 + 160 * (i % 2), y = 49 + 56 * (i / 2);
+        int ink = 0;
+        for (int row = y; row < y + p->height; ++row) {
+            assert(reference[row * WIDTH + x - 1] == 0x0000ff);
+            assert(reference[row * WIDTH + x + p->width] == 0x0000ff);
+            for (int col = x; col < x + p->width; ++col)
+                ink += reference[row * WIDTH + col] != colors[i];
+        }
+        assert(ink > 0 && ink < p->width * p->height / 4);
+    }
+}
+
+/* The non-flex control has a long instruction and a short second line. */
+static void order_text(const pair *p, const uint32_t *reference, int height) {
+    (void)p;
+    assert(height > 44);
+    int ink[2] = {0};
+    for (int y = 0; y < 44; ++y)
+        for (int x = 0; x < WIDTH; ++x)
+            ink[y / 22] += reference[y * WIDTH + x] != 0xffffff;
+    assert(ink[1] > 100 && ink[0] > 2 * ink[1]);
 }
 
 static result compare(const char *root, const pair *p) {
