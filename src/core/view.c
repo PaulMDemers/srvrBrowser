@@ -288,7 +288,7 @@ static void publish_layout(sb_view *v, sb_layout next, bool check_visibility) {
     if (next.width) ++v->reflows;
 }
 
-/* Replace an eligible element's class and its original sole text child. Stage
+/* Replace an eligible element's class or its original sole text child. Stage
  * every owned replacement in a fresh arena so old and candidate layouts can
  * coexist until style, layout and interaction preparation have succeeded. */
 int sb_document_update(sb_view *v, size_t element, const char *classes, const char *text) {
@@ -296,7 +296,8 @@ int sb_document_update(sb_view *v, size_t element, const char *classes, const ch
     v->error = NULL;
     for (sb_document_ref *ref = v->references; ref; ref = ref->next)
         if (ref->busy) return sb_fail(v, "document is busy");
-    if (!sb_text_update_target(&v->doc, element))
+    if (text ? !sb_text_update_target(&v->doc, element) :
+               !sb_class_update_target(&v->doc, element))
         return sb_fail(v, "unsupported document update");
     if (!classes && !text) return 0;
     const sb_node *target = &v->doc.nodes[element];

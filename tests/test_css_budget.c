@@ -66,10 +66,10 @@ static bool stop(void *context) {
     ++*(unsigned *)context;
     return true;
 }
-static void cancellation(void) {
+static void cancellation(const char *sheet) {
     char html[24000];
-    size_t used = (size_t)snprintf(html, sizeof html,
-        "<style>p,div,span,section,article,aside,h1,h2{color:#123456}</style>");
+    size_t used = (size_t)snprintf(html, sizeof html, "<style>%s</style>", sheet);
+    assert(used < sizeof html);
     for (int i = 0; i < 600; ++i) {
         int n = snprintf(html + used, sizeof html - used, "<p class='entry'>item</p>");
         assert(n > 0 && (size_t)n < sizeof html - used);
@@ -118,11 +118,10 @@ static void media_reflow(void) {
     assert(!sb_view_layout(view, 180) && view->layout.width == 180);
     sb_view_destroy(view);
 }
-static void structural_budget(void) {
+static void structural_budget(const char *prefix) {
     char small[12000], large[24000];
-    const char *prefix = "<style>div:first-child,div:last-child,div:empty,"
-                         "div:nth-of-type(2n+1){color:red}</style><main>";
     size_t used = (size_t)snprintf(large, sizeof large, "%s", prefix);
+    assert(used < sizeof large);
     for (int i = 0; i < 500; ++i) {
         int n = snprintf(large + used, sizeof large - used, "<div></div>");
         assert(n > 0 && (size_t)n < sizeof large - used);
@@ -138,6 +137,31 @@ static void structural_budget(void) {
     size_t small_cost = cost(small), large_cost = cost(large);
     assert(large_cost > small_cost && large_cost < small_cost * 3);
     boundary(small);
+}
+static void interrupted_restyle(void) {
+    const char *html = "<style>.active + div ~ p{display:none}</style>"
+                       "<div id=box><span>One</span></div><div></div><p>Two</p>";
+    sb_view *view = base();
+    assert(!sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    size_t box = 0;
+    while (box < view->doc.count && strcmp(view->doc.nodes[box].id, "box")) ++box;
+    assert(box < view->doc.count && strstr(sb_view_text(view), "Two"));
+    size_t memory = view->used;
+    const sb_command *commands = view->layout.commands;
+    unsigned polls = 0;
+    sb_style_budget work = budget(10000);
+    work.until_poll = 4;
+    work.cancelled = stop;
+    work.context = &polls;
+    view->style_budget = &work;
+    assert(sb_document_update(view, box, "active", NULL) == -1 && polls == 1);
+    assert(!strcmp(sb_view_error(view), "CSS matching cancelled"));
+    assert(view->used == memory && view->layout.commands == commands);
+    assert(!*view->doc.nodes[box].classes && strstr(sb_view_text(view), "Two"));
+    view->style_budget = NULL;
+    assert(!sb_document_update(view, box, "active", NULL));
+    assert(!strcmp(view->doc.nodes[box].classes, "active") && !strstr(sb_view_text(view), "Two"));
+    sb_view_destroy(view);
 }
 int main(void) {
     const char *simple = "<style>p{color:#123456}</style><div><div><p>x</p></div></div>";
@@ -163,9 +187,14 @@ int main(void) {
     assert(cost(long_class) > cost(short_class));
     boundary(long_id);
     boundary(long_class);
-    cancellation();
+    cancellation("p,div,span,section,article,aside,h1,h2{color:#123456}");
+    cancellation(".entry ~ p + p ~ p + p{color:red}");
     media_reflow();
-    structural_budget();
+    structural_budget("<style>div:first-child,div:last-child,div:empty,"
+                      "div:nth-of-type(2n+1){color:red}</style><main>");
+    structural_budget("<style>main > div ~ div + div ~ div + div, div + div{color:red}"
+                      "</style><main>");
+    interrupted_restyle();
     puts("CSS budget tests passed");
     return 0;
 }

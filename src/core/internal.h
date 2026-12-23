@@ -145,18 +145,13 @@ typedef struct {
     int has_media;
 } sb_document;
 
-/* Mutation reuses one stable text node and cannot refresh the labels cached
- * when a button or select is parsed. Keep those subtrees out of this subset. */
-static inline bool sb_text_update_target(const sb_document *doc, size_t index) {
+/* Class writes do not alter descendants or cached control labels. Keep the
+ * same supported element and control-subtree boundary as text writes. */
+static inline bool sb_class_update_target(const sb_document *doc, size_t index) {
     if (!doc || !index || index >= doc->count) return false;
     const sb_node *node = &doc->nodes[index];
     if (!node->tag || (strcmp(node->tag, "p") && strcmp(node->tag, "div") &&
                        strcmp(node->tag, "span"))) return false;
-    size_t child = node->mutation_text_node ? node->mutation_text_node : node->first;
-    if (!child || child >= doc->count || doc->nodes[child].tag ||
-        doc->nodes[child].parent != index || doc->nodes[child].next ||
-        (node->first && (node->first != child || node->last != child)) ||
-        (!node->first && node->last)) return false;
     size_t ancestor = node->parent, steps = 0;
     while (ancestor && ancestor < doc->count && steps++ < doc->count) {
         const char *tag = doc->nodes[ancestor].tag;
@@ -165,6 +160,17 @@ static inline bool sb_text_update_target(const sb_document *doc, size_t index) {
         ancestor = doc->nodes[ancestor].parent;
     }
     return ancestor == 0;
+}
+
+/* Text writes reuse the original stable sole text child, including when it
+ * has been detached by an earlier empty replacement. */
+static inline bool sb_text_update_target(const sb_document *doc, size_t index) {
+    if (!sb_class_update_target(doc, index)) return false;
+    const sb_node *node = &doc->nodes[index];
+    size_t child = node->mutation_text_node ? node->mutation_text_node : node->first;
+    return child && child < doc->count && !doc->nodes[child].tag &&
+           doc->nodes[child].parent == index && !doc->nodes[child].next &&
+           (node->first ? node->first == child && node->last == child : !node->last);
 }
 
 typedef enum { SB_FILL, SB_TEXT, SB_PUSH_CLIP, SB_POP_CLIP, SB_MARKER, SB_IMAGE, SB_CHECKBOX, SB_FIELD, SB_CHOICE, SB_BUTTON } sb_op;

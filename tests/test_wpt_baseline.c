@@ -22,6 +22,7 @@ static void float_alignment(const pair *p, const uint32_t *reference, int height
 static void order_stripes(const pair *p, const uint32_t *reference, int height);
 static void order_columns(const pair *p, const uint32_t *reference, int height);
 static void order_text(const pair *p, const uint32_t *reference, int height);
+static void selector_text(const pair *p, const uint32_t *reference, int height);
 struct pair {
     const char *test, *reference;
     result baseline;
@@ -54,6 +55,20 @@ struct pair {
     {"css/css-flexbox/" name ".html", "css/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/selectors/old-tests/css3-modsel-87.xml", "css/selectors/old-tests/reference/bq-u-u-u-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/selectors/old-tests/css3-modsel-90.xml", "css/selectors/old-tests/reference/bq-u-u-u-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/combinator-002.xht", "css/CSS2/reference/filler-text-below-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/combinator-003.xht", "css/CSS2/reference/filler-text-below-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/sibling-selector-001.xht", "css/CSS2/selectors/sibling-selector-001-ref.xht",
+     PASS, NULL, selector_text, 0, 0, 1, 0},
+    {"css/CSS2/selectors/sibling-selector-002.xht", "css/CSS2/reference/filler-text-below-green.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
+    {"css/CSS2/selectors/sibling-selector-003.xht", "css/CSS2/selectors/sibling-selector-003-ref.xht",
+     PASS, NULL, selector_text, 0, 0, 0, 0},
     FLEX_SIZING("flex-basis-001"),
     FLEX_SIZING("flex-basis-002"),
     FLEX_SIZING("flex-basis-005"),
@@ -259,7 +274,8 @@ static sb_view *load(const char *root, const char *path, int skip) {
     sb_view *v = sb_srvrui_create(NULL);
     size_t path_length = strlen(path);
     int xhtml = (path_length >= 4 && !strcmp(path + path_length - 4, ".xht")) ||
-                (path_length >= 6 && !strcmp(path + path_length - 6, ".xhtml"));
+                (path_length >= 6 && !strcmp(path + path_length - 6, ".xhtml")) ||
+                (path_length >= 4 && !strcmp(path + path_length - 4, ".xml"));
     assert(v && !(xhtml ? sb_view_load_xhtml(v, bytes, length) :
                            sb_view_load_html(v, bytes, length)) && !sb_view_layout(v, WIDTH));
     return v;
@@ -502,6 +518,22 @@ static void order_text(const pair *p, const uint32_t *reference, int height) {
         for (int x = 0; x < WIDTH; ++x)
             ink[y / 22] += reference[y * WIDTH + x] != 0xffffff;
     assert(ink[1] > 100 && ink[0] > 2 * ink[1]);
+}
+
+/* The reference must contain green test text and black instructions. For
+ * the immediate-sibling boundary, require black ink below the green line. */
+static void selector_text(const pair *p, const uint32_t *reference, int height) {
+    int green = 0, black = 0, last_green = -1, black_below = 0;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        if (reference[i] == 0x008000) { ++green; last_green = i / WIDTH; }
+        if (reference[i] == 0x000000) ++black;
+    }
+    assert(green > 5 && black > 5);
+    if (p->width) {
+        for (int i = (last_green + 1) * WIDTH; i < WIDTH * height; ++i)
+            black_below += reference[i] == 0x000000;
+        assert(black_below > 5);
+    }
 }
 
 static result compare(const char *root, const pair *p) {

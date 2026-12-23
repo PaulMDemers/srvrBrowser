@@ -260,17 +260,18 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (id < 2 || id - 2 >= document(p)->count || value.kind != SB_SCRIPT_STRING)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected an element and a string");
     size_t index = id - 2;
-    if (!sb_text_update_target(document(p), index))
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a supported text-only element");
+    bool classes = js_matches(p, offset, length, "className");
+    bool text = js_matches(p, offset, length, "textContent");
+    if (!classes && !text)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element write");
+    if (classes ? !sb_class_update_target(document(p), index) :
+                  !sb_text_update_target(document(p), index))
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
     dom_binding *dom = binding_for(p);
     if (dom->target && dom->target != index)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "one element per update");
     dom->target = index;
-    if (js_matches(p, offset, length, "className"))
-        return stage(p, &dom->classes, value.string, offset);
-    if (js_matches(p, offset, length, "textContent"))
-        return stage(p, &dom->text, value.string, offset);
-    return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element write");
+    return stage(p, classes ? &dom->classes : &dom->text, value.string, offset);
 }
 
 static bool global(program *p, const instruction *key, bool write, js_value *value, bool *found) {

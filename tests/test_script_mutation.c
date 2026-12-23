@@ -1,4 +1,5 @@
 #include <srvr_browser/script_dom.h>
+#include "core/internal.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,12 +50,14 @@ static void text_elements(void) {
     const char html[] =
         "<div id=d>Block</div><p>Before <span id=s>Inline</span> after</p>"
         "<h1 id=h>Heading</h1><div id=n><span>Nested</span></div>"
-        "<button><span id=buttonText>Button</span></button>"
+        "<button><span id=buttonText>Button</span>"
+        "<span id=buttonContainer><b>Nested button</b></span></button>"
         "<select><option><span id=optionText>Option</span></option></select>";
     const char script[] =
         "let d=document.getElementById('d'); let s=document.getElementById('s');"
         "let h=document.getElementById('h'); let n=document.getElementById('n');"
         "let bt=document.getElementById('buttonText'); let ot=document.getElementById('optionText');"
+        "let bc=document.getElementById('buttonContainer');"
         "function block(){d.className='shown'; d.textContent='Updated block';}"
         "function blockPending(){return d.className==='shown' && d.textContent==='Updated block';}"
         "function inlineText(){s.className='emphasis'; s.textContent='Updated inline';}"
@@ -64,7 +67,11 @@ static void text_elements(void) {
         "function clearInline(){s.textContent='';}"
         "function refillInline(){s.textContent='Refilled inline';}"
         "function badTag(){h.textContent='bad';}"
-        "function nested(){n.className='bad';}"
+        "function badClassTag(){h.className='bad';}"
+        "function badButtonClass(){bt.className='bad';}"
+        "function badButtonContainer(){bc.className='bad';}"
+        "function badOptionClass(){ot.className='bad';}"
+        "function nested(){n.textContent='bad';}"
         "function badButton(){bt.textContent='bad';}"
         "function badOption(){ot.textContent='bad';}"
         "function twoTargets(){d.textContent='bad'; s.textContent='bad';}";
@@ -104,6 +111,10 @@ static void text_elements(void) {
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     assert(strstr(sb_view_text(view), "Refilled inline"));
     call(realm, "badTag", SB_SCRIPT_TYPE);
+    call(realm, "badClassTag", SB_SCRIPT_TYPE);
+    call(realm, "badButtonClass", SB_SCRIPT_TYPE);
+    call(realm, "badButtonContainer", SB_SCRIPT_TYPE);
+    call(realm, "badOptionClass", SB_SCRIPT_TYPE);
     call(realm, "nested", SB_SCRIPT_TYPE);
     call(realm, "badButton", SB_SCRIPT_TYPE);
     call(realm, "badOption", SB_SCRIPT_TYPE);
@@ -111,6 +122,84 @@ static void text_elements(void) {
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     assert(strstr(sb_view_text(view), "Refilled block") && strstr(sb_view_text(view), "Refilled inline"));
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
+static size_t node_id(const sb_view *view, const char *id) {
+    for (size_t i = 0; i < view->doc.count; ++i)
+        if (!strcmp(view->doc.nodes[i].id, id)) return i;
+    assert(!"missing node");
+    return 0;
+}
+
+static void class_containers(void) {
+    const char html[] = "<style>.changed span{color:red}.hide span{display:none}</style>"
+        "<div id=box><span id=child>Alpha</span><input id=field value=seed>"
+        "<a href=target>Link</a></div><div id=empty></div>"
+        "<p id=para><span>Para</span></p><span id=outer><span>Nested</span></span>";
+    const char script[] =
+        "let box=document.getElementById('box'); let empty=document.getElementById('empty');"
+        "let para=document.getElementById('para'); let outer=document.getElementById('outer');"
+        "function stage(){box.className='changed';}"
+        "function pending(){return box.className==='changed' && box.textContent==='AlphaLink';}"
+        "function original(){return box.className==='';}"
+        "function changed(){return box.className==='changed';}"
+        "function bad(){box.className='hide'; missing;}"
+        "function illegalText(){box.className='hide'; box.textContent='bad';}"
+        "function two(){box.className='hide'; empty.className='bad';}"
+        "function hide(){box.className='hide';}"
+        "function fail(){box.className='changed';}"
+        "function emptyClass(){empty.className='new';}"
+        "function emptyText(){empty.textContent='bad';}"
+        "function pClass(){para.className='changed';}"
+        "function spanClass(){outer.className='changed';}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    size_t box = node_id(view, "box"), child = node_id(view, "child");
+    size_t field = node_id(view, "field"), empty = node_id(view, "empty");
+    assert(!sb_view_focus(view, field) && !sb_view_field_select(view, 4, 4));
+    assert(!sb_view_field_insert(view, "X"));
+    assert(!strcmp(sb_view_field_value(view, field), "seedX"));
+    const char *text = sb_view_text(view), *alpha = strstr(text, "Alpha");
+    assert(alpha && !sb_view_select(view, (size_t)(alpha-text), (size_t)(alpha-text)+5));
+    uint64_t generation = view->parses;
+    sb_script_realm *writer = NULL, *reader = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &writer, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &reader, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(writer, "stage", SB_SCRIPT_OK);
+    truth(writer, "pending"); truth(reader, "original");
+    assert(view->doc.nodes[child].style.color != 0xff0000);
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK);
+    truth(reader, "changed");
+    assert(view->doc.nodes[child].style.color == 0xff0000 && view->parses == generation);
+    assert(!strcmp(sb_view_field_value(view, field), "seedX") && sb_view_focused(view) == field);
+    size_t selected = 0;
+    assert(sb_view_selection(view, &selected) && selected == 5);
+    call(writer, "bad", SB_SCRIPT_REFERENCE); truth(reader, "changed");
+    call(writer, "illegalText", SB_SCRIPT_TYPE); truth(writer, "changed");
+    call(writer, "two", SB_SCRIPT_TYPE); truth(writer, "changed");
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK);
+    assert(!strcmp(view->doc.nodes[box].classes, "changed"));
+    call(writer, "hide", SB_SCRIPT_OK);
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK);
+    assert(!strstr(sb_view_text(view), "Alpha") && !sb_view_selection(view, &selected));
+    assert(!strcmp(sb_view_field_value(view, field), "seedX"));
+    call(writer, "fail", SB_SCRIPT_OK);
+    size_t command_limit = view->limits.commands;
+    view->limits.commands = 1;
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_LIMIT);
+    view->limits.commands = command_limit;
+    assert(!strcmp(view->doc.nodes[box].classes, "hide") && !strstr(sb_view_text(view), "Alpha"));
+    call(writer, "emptyClass", SB_SCRIPT_OK);
+    assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK && !strcmp(view->doc.nodes[empty].classes, "new"));
+    call(writer, "emptyText", SB_SCRIPT_TYPE);
+    call(writer, "pClass", SB_SCRIPT_OK); assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK);
+    call(writer, "spanClass", SB_SCRIPT_OK); assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK);
+    assert(sb_script_realm_destroy(reader) == SB_SCRIPT_OK);
+    assert(sb_script_realm_destroy(writer) == SB_SCRIPT_OK);
     sb_view_destroy(view);
 }
 
@@ -237,6 +326,7 @@ int main(void) {
     assert(sb_script_realm_destroy(writer) == SB_SCRIPT_OK);
     sb_view_destroy(view);
     text_elements();
+    class_containers();
     puts("script mutation tests passed");
     return 0;
 }

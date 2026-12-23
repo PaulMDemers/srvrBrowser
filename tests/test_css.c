@@ -188,6 +188,72 @@ static void structural_selectors(sb_view *view) {
     assert(!sb_style_document(&doc) && n[10].style.pre && n[10].style.display == SB_BLOCK);
     sb_release(&doc.arena);
 }
+static void sibling_selectors(sb_view *view) {
+    sb_node n[11];
+    sb_document doc = {.nodes = n, .count = 11};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "body", 0); node(&n[2], "style", 0);
+    node(&n[3], NULL, 2); node(&n[4], "div", 1); node(&n[5], NULL, 1);
+    node(&n[6], "div", 1); node(&n[7], NULL, 1); node(&n[8], "div", 1);
+    node(&n[9], "span", 1); node(&n[10], "span", 8);
+    n[0].first = 1; n[1].next = 2; n[2].first = 3;
+    n[1].first = 4; n[4].next = 5; n[5].next = 6; n[6].next = 7;
+    n[7].next = 8; n[8].next = 9; n[8].first = 10;
+    n[4].classes = "a"; n[6].classes = n[8].classes = "b";
+    n[6].inline_css = "display:none"; /* Hidden elements still participate. */
+    n[5].text = "whitespace and text"; n[7].text = " ";
+    n[3].text = "body > .a + .b{width:11px}"
+                "body > .a ~ .b{height:12px}"
+                ".a + .b + .b{padding:3px}"
+                "body .a ~ .b + span{background:blue}"
+                ".a ~ .b ~ span{margin-left:7px}"
+                "body > .a ~ .b > span{background:green}"
+                ".a + span{border:2px solid red}"
+                ".a ~ .b + span, .a + ~ span{background:red !important}"
+                ".a + {color:red !important} .a ~~ .b{color:red !important}";
+    assert(!sb_style_document(&doc));
+    assert(n[6].style.width == 11 && n[6].style.height == 12);
+    assert(!n[8].style.width && n[8].style.height == 12 && n[8].style.padding[0] == 3);
+    assert(n[9].style.has_background && n[9].style.background == 0x0000ff &&
+           !n[9].style.border && n[9].style.margin[3] == 7);
+    assert(n[10].style.has_background && n[10].style.background == 0x008000);
+
+    /* Child indices need not follow sibling order: 8, text, 6, text, 4, 9. */
+    n[1].first = 8; n[8].next = 5; n[5].next = 6; n[6].next = 7;
+    n[7].next = 4; n[4].next = 9; n[9].next = 0;
+    n[3].text = ".a + span{border:2px solid red} .b ~ span{width:17px}"
+                ".a ~ .b{height:12px} .b + .b{padding:3px}";
+    assert(!sb_style_document(&doc));
+    assert(n[9].style.border == 2 && n[9].style.width == 17);
+    assert(n[6].style.padding[0] == 3 && !n[6].style.height && !n[8].style.height);
+    sb_release(&doc.arena);
+}
+/* Compound 32 uses the high bit of the matcher; 33 exceeds the limit. */
+static void sibling_selector_limit(sb_view *view) {
+    sb_node n[35];
+    sb_document doc = {.nodes = n, .count = 35};
+    char sheet[256];
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "style", 0); node(&n[2], NULL, 1);
+    n[1].first = 2; n[0].first = 3;
+    for (int i = 3; i < 35; ++i) {
+        node(&n[i], "div", 0);
+        if (i < 34) n[i].next = (size_t)i + 1;
+    }
+    size_t used = 0;
+    for (int i = 0; i < 32; ++i) {
+        if (i) sheet[used++] = '+';
+        sheet[used++] = '*';
+    }
+    strcpy(sheet + used, "{background:red}");
+    n[2].text = sheet;
+    assert(!sb_style_document(&doc));
+    assert(!n[33].style.has_background && n[34].style.has_background &&
+           n[34].style.background == 0xff0000);
+    strcpy(sheet + used, "+*{background:red}");
+    assert(sb_style_document(&doc) == -1);
+    sb_release(&doc.arena);
+}
 static void whitespace_modes(sb_view *view) {
     sb_node n[10];
     sb_document doc = {.nodes = n, .count = 10};
@@ -774,6 +840,8 @@ int main(void) {
     view.limits.rules = 100;
     view.limits.memory_bytes = 1024 * 1024;
     structural_selectors(&view);
+    sibling_selectors(&view);
+    sibling_selector_limit(&view);
     whitespace_modes(&view);
     decoration_modes(&view);
     paragraph_alignment(&view);

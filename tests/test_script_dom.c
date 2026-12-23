@@ -146,6 +146,7 @@ int main(void) {
         "let child=document.getElementById('child');"
         "function firstId(){return first.id==='same';}"
         "function firstClass(){return first.className==='first selected';}"
+        "function badClass(){return first.className==='bad';}"
         "function otherClass(){return first.className==='other';}"
         "function contents(){return first.textContent==='A & 東京 hidden  Z';}"
         "function identity(){return first===document.getElementById('same') && "
@@ -174,8 +175,14 @@ int main(void) {
     check_bool(realm, "missing");
     check_bool(realm_other, "otherClass");
     check_status(realm, "setId", SB_SCRIPT_TYPE);
-    check_status(realm, "setClass", SB_SCRIPT_TYPE);
+    check_status(realm, "setClass", SB_SCRIPT_OK);
+    check_bool(realm, "badClass");
     check_status(realm, "setText", SB_SCRIPT_TYPE);
+    check_bool(realm, "firstClass");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    check_status(realm, "setClass", SB_SCRIPT_OK);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    check_bool(realm, "badClass");
     check_bool(realm, "firstId");
     assert(!sb_view_layout(view, 240) && !sb_view_set_zoom(view, 110));
     check_bool(realm, "identity");

@@ -29,17 +29,21 @@ typedef struct {
         sb_css_anb formula;
     };
 } term;
+typedef enum { REL_DESCENDANT, REL_CHILD, REL_ADJACENT, REL_SUBSEQUENT } relation_kind;
 typedef struct {
-    int first, count, direct;
+    int first, count;
+    relation_kind relation;
 } compound;
 typedef struct {
     compound parts[SELECTOR_PARTS];
     term terms[SELECTOR_TERMS];
     int part_count, term_count, specificity;
+    bool uses_siblings;
 } selector;
 typedef struct rule {
     selector selector;
     decl *decls;
+    unsigned char *sibling_matches;
     struct rule *next;
 } rule;
 typedef struct {
@@ -1588,10 +1592,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
     }
     return first;
 }
-/* A selector is a bounded sequence of compounds, separated by space or >. */
+/* A selector is a bounded sequence of compounds and combinators. */
 static int parse_selector(const char *s, size_t len, selector *out) {
     size_t i = 0;
-    int ids = 0, classes = 0, types = 0, relation = 0;
+    int ids = 0, classes = 0, types = 0;
+    relation_kind relation = REL_DESCENDANT;
     memset(out, 0, sizeof(*out));
     while (i < len && ws(s[i]))
         ++i;
@@ -1600,7 +1605,7 @@ static int parse_selector(const char *s, size_t len, selector *out) {
             return -1;
         compound *part = &out->parts[out->part_count++];
         part->first = out->term_count;
-        part->direct = relation;
+        part->relation = relation;
         int have_type = 0;
         if (s[i] == '*') {
             ++i;
@@ -1673,15 +1678,16 @@ static int parse_selector(const char *s, size_t len, selector *out) {
         }
         if (i == len)
             break;
-        if (s[i] == '>') {
-            relation = 1;
+        if (s[i] == '>' || s[i] == '+' || s[i] == '~') {
+            relation = s[i] == '>' ? REL_CHILD : s[i] == '+' ? REL_ADJACENT : REL_SUBSEQUENT;
+            if (relation == REL_ADJACENT || relation == REL_SUBSEQUENT) out->uses_siblings = true;
             ++i;
             while (i < len && ws(s[i]))
                 ++i;
             if (i == len)
                 return 0;
         } else if (spaced)
-            relation = 0;
+            relation = REL_DESCENDANT;
         else
             return 0;
     }
@@ -1862,6 +1868,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
                     return -1;
                 r->selector = selectors[j];
                 r->decls = ds;
+                r->sibling_matches = NULL;
                 r->next = NULL;
                 **tail = r;
                 *tail = &r->next;
@@ -2006,6 +2013,8 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
 static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *view,
                    sb_style_budget *budget, const unsigned char *structure,
                    const sb_css_position *positions) {
+    if (r->sibling_matches)
+        return !!(r->sibling_matches[node / 8] & (1u << (node % 8)));
     const selector *sel = &r->selector;
     uint32_t states = UINT32_C(1) << (sel->part_count - 1);
     for (;;) {
@@ -2025,7 +2034,7 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
                 next |= UINT32_C(1) << (i - 1);
             }
             /* A descendant relationship allows skipping this ancestor. */
-            if (i < sel->part_count - 1 && !sel->parts[i + 1].direct)
+            if (i < sel->part_count - 1 && sel->parts[i + 1].relation == REL_DESCENDANT)
                 next |= bit;
         }
         if (!node || !next)
@@ -2033,6 +2042,57 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
         node = doc->nodes[node].parent;
         states = next;
     }
+}
+/* Evaluate sibling selectors forward once per rule. Prefix bits represent
+ * complete matches ending at each node; ancestor and sibling unions make
+ * arbitrary combinations of descendant, child, + and ~ linear in nodes. */
+static int sibling_rule(sb_document *doc, rule *r, sb_arena *scratch,
+                        uint32_t *prefix, uint32_t *ancestors,
+                        sb_view *view, sb_style_budget *budget, const unsigned char *structure,
+                        const sb_css_position *positions) {
+    size_t bytes = doc->count / 8 + (doc->count % 8 != 0);
+    r->sibling_matches = sb_alloc(scratch, bytes);
+    if (!r->sibling_matches) return -1;
+    memset(r->sibling_matches, 0, bytes);
+    memset(prefix, 0, doc->count * sizeof *prefix);
+    memset(ancestors, 0, doc->count * sizeof *ancestors);
+    const selector *sel = &r->selector;
+    int root = compound_matches(view, budget, &doc->nodes[0], 0, structure, positions, sel, 0);
+    if (root < 0) return -1;
+    prefix[0] = ancestors[0] = (uint32_t)root;
+    for (size_t parent = 0; parent < doc->count; ++parent) {
+        if (budget && style_charge(view, budget)) return -1;
+        uint32_t previous = 0, preceding = 0;
+        for (size_t node = doc->nodes[parent].first; node; node = doc->nodes[node].next) {
+            if (budget && style_charge(view, budget)) return -1;
+            if (!doc->nodes[node].tag) continue;
+            uint32_t bits = 0;
+            for (int i = 0; i < sel->part_count; ++i) {
+                if (budget && style_charge(view, budget)) return -1;
+                if (i) {
+                    uint32_t needed = UINT32_C(1) << (i - 1), candidates = 0;
+                    switch (sel->parts[i].relation) {
+                    case REL_CHILD: candidates = prefix[parent]; break;
+                    case REL_DESCENDANT: candidates = ancestors[parent]; break;
+                    case REL_ADJACENT: candidates = previous; break;
+                    case REL_SUBSEQUENT: candidates = preceding; break;
+                    }
+                    if (!(candidates & needed)) continue;
+                }
+                int match = compound_matches(view, budget, &doc->nodes[node], node,
+                                             structure, positions, sel, i);
+                if (match < 0) return -1;
+                if (match) bits |= UINT32_C(1) << i;
+            }
+            prefix[node] = bits;
+            ancestors[node] = bits | ancestors[parent];
+            previous = bits;
+            preceding |= bits;
+            if (bits & (UINT32_C(1) << (sel->part_count - 1)))
+                r->sibling_matches[node / 8] |= (unsigned char)(1u << (node % 8));
+        }
+    }
+    return 0;
 }
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
@@ -2392,6 +2452,19 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     if (needs_positions && doc->count) {
         positions = sb_css_positions(&scratch, doc, needs_types, budget, style_charge);
         if (!positions) goto done;
+    }
+    bool needs_siblings = false;
+    for (r = rules; r; r = r->next)
+        if (r->selector.uses_siblings) needs_siblings = true;
+    if (needs_siblings && doc->count) {
+        if (doc->count > SIZE_MAX / sizeof(uint32_t)) goto done;
+        uint32_t *prefix = sb_alloc(&scratch, doc->count * sizeof *prefix);
+        uint32_t *ancestors = sb_alloc(&scratch, doc->count * sizeof *ancestors);
+        if (!prefix || !ancestors) goto done;
+        for (r = rules; r; r = r->next) {
+            if (r->selector.uses_siblings && sibling_rule(doc, r, &scratch, prefix, ancestors,
+                                                          view, budget, structure, positions)) goto done;
+        }
     }
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
