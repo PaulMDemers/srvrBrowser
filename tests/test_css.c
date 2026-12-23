@@ -587,6 +587,57 @@ static void item_alignment(sb_view *view) {
            n[1].style.justify_self == SB_ITEM_AUTO);
     sb_release(&doc.arena);
 }
+static void float_styles(sb_view *view) {
+    static const struct { const char *name; sb_float side; } values[] = {
+        {"none", SB_FLOAT_NONE}, {"left", SB_FLOAT_LEFT}, {"right", SB_FLOAT_RIGHT},
+        {"inline-start", SB_FLOAT_LEFT}, {"inline-end", SB_FLOAT_RIGHT},
+        {"initial", SB_FLOAT_NONE}, {"unset", SB_FLOAT_NONE}
+    };
+    sb_node n[10];
+    sb_document doc = {.nodes = n, .count = 10};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "span", 1); node(&n[4], "span", 1); node(&n[5], "span", 1);
+    node(&n[6], "div", 0); node(&n[7], "span", 6); node(&n[8], "style", 0);
+    node(&n[9], NULL, 8); n[8].first = 9;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i) {
+        char declaration[100];
+        snprintf(declaration, sizeof declaration, "float:%s;clear:%s", values[i].name, values[i].name);
+        n[1].inline_css = declaration;
+        assert(!sb_style_document(&doc));
+        assert(n[1].style.float_side == values[i].side && n[1].style.clear_side == values[i].side &&
+               n[2].style.float_side == SB_FLOAT_NONE && n[2].style.clear_side == SB_FLOAT_NONE);
+    }
+    n[1].inline_css = "float:right;clear:both";
+    n[2].inline_css = "float:inherit;clear:inherit";
+    n[3].inline_css = "float:left;position:absolute";
+    n[4].inline_css = "float:right;display:none";
+    n[6].inline_css = "display:flex";
+    n[7].inline_css = "float:right";
+    assert(!sb_style_document(&doc) && n[1].style.clear_side == SB_FLOAT_BOTH &&
+           n[2].style.float_side == SB_FLOAT_RIGHT && n[2].style.clear_side == SB_FLOAT_BOTH &&
+           n[2].style.display == SB_BLOCK && n[3].style.position == SB_ABSOLUTE &&
+           n[3].style.float_side == SB_FLOAT_NONE && n[3].style.display == SB_BLOCK &&
+           n[4].style.display == SB_NONE && n[6].style.flex_row && n[7].style.display == SB_BLOCK);
+    n[2].inline_css = "float:left !important;float:both !important;float:right;"
+                      "clear:both;clear:inline-end;clear:sideways";
+    assert(!sb_style_document(&doc) && n[2].style.float_side == SB_FLOAT_LEFT &&
+           n[2].style.clear_side == SB_FLOAT_RIGHT);
+    n[7].inline_css = "display:flow-root;display:flow-root invalid";
+    assert(!sb_style_document(&doc) && n[7].style.display == SB_BLOCK && n[7].style.flow_root &&
+           !n[7].style.flex_row && !n[7].style.grid);
+    n[7].inline_css = "display:flow-root;display:block";
+    assert(!sb_style_document(&doc) && n[7].style.display == SB_BLOCK && !n[7].style.flow_root);
+    n[7].inline_css = "display:flow-root;display:none";
+    assert(!sb_style_document(&doc) && n[7].style.display == SB_NONE && !n[7].style.flow_root);
+    n[7].inline_css = "display:flow-root !important;display:block";
+    assert(!sb_style_document(&doc) && n[7].style.display == SB_BLOCK && n[7].style.flow_root);
+    n[9].text = "span {float:right !important;clear:left !important}";
+    n[2].inline_css = "float:left;clear:both";
+    assert(!sb_style_document(&doc) && n[2].style.float_side == SB_FLOAT_RIGHT &&
+           n[2].style.clear_side == SB_FLOAT_LEFT);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -601,6 +652,7 @@ int main(void) {
     justify_content(&view);
     gradient_styles(&view);
     item_alignment(&view);
+    float_styles(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;

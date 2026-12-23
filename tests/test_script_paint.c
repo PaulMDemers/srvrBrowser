@@ -572,6 +572,51 @@ static void computed_column_paint(void) {
     sb_view_destroy(v);
 }
 
+/* Computed object updates stage text and a float-side class on the same
+ * supported DOM target; the reference uses fixed absolute positions. */
+static void computed_float_paint(void) {
+    const char *html = "<style>body{margin:0}.box{width:100px;height:30px;background:#eeeeee}"
+                       ".item{float:left;width:20px;height:20px;background:#aa0000}"
+                       ".right{float:right}.other{float:left;width:20px;height:20px;background:#0000aa}"
+                       "</style><div class=box><div id=report class=item>0</div><div class=other></div></div>";
+    const char *refs[] = {
+        "<style>body{margin:0}.box{position:relative;width:100px;height:30px;background:#eeeeee}"
+        ".item,.other{position:absolute;top:0;width:20px;height:20px}"
+        ".item{left:0;background:#aa0000}.other{left:20px;background:#0000aa}</style>"
+        "<div class=box><div class=item>0</div><div class=other></div></div>",
+        "<style>body{margin:0}.box{position:relative;width:100px;height:30px;background:#eeeeee}"
+        ".item,.other{position:absolute;top:0;width:20px;height:20px}"
+        ".item{left:80px;background:#aa0000}.other{left:0;background:#0000aa}</style>"
+        "<div class=box><div class=item>2</div><div class=other></div></div>"};
+    const char *script = "function update(){let o={n:0};o['n']++;o['n']+=1;"
+                         "let report=document.getElementById('report');"
+                         "report.textContent=''+o['n'];report.className='item right';}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *v = page(html, frame.w), *expected = page(refs[0], frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(v, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(!strcmp(sb_view_text(v), "0"));
+    paint(v, frame, pixels); paint(expected, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 18) * WIDTH + frame.x + 10] == 0xaa0000);
+    assert(sb_script_realm_call(realm, "update", 6, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(!strcmp(sb_view_text(v), "0"));
+    paint(v, frame, pixels);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK && !strcmp(sb_view_text(v), "2"));
+    sb_view_destroy(expected); expected = page(refs[1], frame.w);
+    paint(v, frame, pixels); paint(expected, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 18) * WIDTH + frame.x + 10] == 0x0000aa);
+    assert(pixels[(frame.y + 18) * WIDTH + frame.x + 90] == 0xaa0000);
+    sb_view_destroy(expected);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(v);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -735,6 +780,7 @@ int main(int argc, char **argv) {
     separator_align_self_paint();
     comma_reverse_wrap_paint();
     computed_column_paint();
+    computed_float_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

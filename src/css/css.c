@@ -86,6 +86,8 @@ enum {
     OBJECT_X,
     OBJECT_Y,
     POSITION,
+    FLOAT,
+    CLEAR,
     INSET_TOP,
     INSET_RIGHT,
     INSET_BOTTOM,
@@ -114,7 +116,7 @@ enum {
     OBJECT_POSITION,
     GAP_SHORTHAND
 };
-enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, FLEX_AUTO_BASIS = 1 << 16 };
+enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5, FLEX_AUTO_BASIS = 1 << 16 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SPACE_NORMAL, SPACE_PRE, SPACE_NOWRAP, SPACE_PRE_LINE, SPACE_INHERIT };
@@ -578,6 +580,15 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
 }
 
 static int value(int prop, const char *s, int *out) {
+    if (prop == FLOAT || prop == CLEAR) {
+        if (eq_ascii(s, "none") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) *out = SB_FLOAT_NONE;
+        else if (eq_ascii(s, "left") || eq_ascii(s, "inline-start")) *out = SB_FLOAT_LEFT;
+        else if (eq_ascii(s, "right") || eq_ascii(s, "inline-end")) *out = SB_FLOAT_RIGHT;
+        else if (prop == CLEAR && eq_ascii(s, "both")) *out = SB_FLOAT_BOTH;
+        else if (eq_ascii(s, "inherit")) *out = -1;
+        else return 0;
+        return 1;
+    }
     if (prop == ALIGN_ITEMS || prop == ALIGN_SELF || prop == JUSTIFY_ITEMS || prop == JUSTIFY_SELF) {
         bool self = prop == ALIGN_SELF || prop == JUSTIFY_SELF;
         bool justify = prop == JUSTIFY_ITEMS || prop == JUSTIFY_SELF;
@@ -711,6 +722,8 @@ static int value(int prop, const char *s, int *out) {
             *out = DISPLAY_FLEX;
         else if (eq_ascii(s, "grid"))
             *out = DISPLAY_GRID;
+        else if (eq_ascii(s, "flow-root"))
+            *out = DISPLAY_FLOW_ROOT;
         else
             return 0;
         return 1;
@@ -941,6 +954,8 @@ static int property(const char *s) {
                  {"object-fit", OBJECT_FIT},
                  {"object-position", OBJECT_POSITION},
                  {"position", POSITION},
+                 {"float", FLOAT},
+                 {"clear", CLEAR},
                  {"top", INSET_TOP},
                  {"right", INSET_RIGHT},
                  {"bottom", INSET_BOTTOM},
@@ -1922,7 +1937,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case DISPLAY:
             s->flex_row = d->value == DISPLAY_FLEX;
             s->grid = d->value == DISPLAY_GRID;
-            s->display = s->flex_row || s->grid ? SB_BLOCK : (sb_display)d->value;
+            s->flow_root = d->value == DISPLAY_FLOW_ROOT;
+            s->display = s->flex_row || s->grid || s->flow_root ? SB_BLOCK : (sb_display)d->value;
             break;
         case ROW_GAP:
             s->row_gap = d->value;
@@ -2041,6 +2057,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         case POSITION:
             s->position = (sb_position)d->value;
+            break;
+        case FLOAT:
+            s->float_side = d->value < 0 ? (parent ? parent->float_side : SB_FLOAT_NONE) : (sb_float)d->value;
+            break;
+        case CLEAR:
+            s->clear_side = d->value < 0 ? (parent ? parent->clear_side : SB_FLOAT_NONE) : (sb_float)d->value;
             break;
         case INSET_TOP:
         case INSET_RIGHT:
@@ -2321,7 +2343,9 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                                              : box_relative(raw, s->font_size, box_root, 0);
                 }
             }
-            if ((s->position == SB_ABSOLUTE || (i && (doc->nodes[n->parent].style.flex_row ||
+            if (s->position == SB_ABSOLUTE) s->float_side = SB_FLOAT_NONE;
+            if ((s->float_side != SB_FLOAT_NONE || s->position == SB_ABSOLUTE ||
+                 (i && (doc->nodes[n->parent].style.flex_row ||
                                                       doc->nodes[n->parent].style.grid))) &&
                 s->display != SB_NONE)
                 s->display = SB_BLOCK;

@@ -8,6 +8,7 @@
 
 typedef struct sb_chunk sb_chunk;
 typedef struct { sb_view *view; sb_chunk *chunks; } sb_arena;
+typedef enum { SB_FLOAT_NONE, SB_FLOAT_LEFT, SB_FLOAT_RIGHT, SB_FLOAT_BOTH } sb_float;
 typedef enum { SB_INLINE, SB_BLOCK, SB_NONE } sb_display;
 typedef enum { SB_BACKGROUND_BORDER, SB_BACKGROUND_PADDING, SB_BACKGROUND_CONTENT } sb_background_clip;
 typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER } sb_fit;
@@ -37,7 +38,8 @@ enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
-    bool flex_row, flex_auto_basis, grid;
+    sb_float float_side, clear_side;
+    bool flex_row, flex_auto_basis, grid, flow_root;
     bool flex_column, flex_reverse, flex_wrap, wrap_reverse;
     sb_justify justify_content, align_content;
     sb_item_align align_items, align_self;

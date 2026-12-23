@@ -33,6 +33,21 @@ typedef struct {
     int x, y, width, height;
     size_t fill, clip, border_first;
 } block_geometry;
+/* A float is placed no higher than any previous float. On each side the
+ * newest intersecting margin edge is the most restrictive one. Older
+ * entries may still matter above this float, or below a shorter float. */
+typedef struct float_edge float_edge;
+struct float_edge {
+    int top, bottom, edge;
+    float_edge *previous, *below;
+};
+typedef struct {
+    float_edge *left, *right;
+    int last_top, left_bottom, right_bottom;
+    size_t count;
+} float_context;
+typedef struct { int left, right, next; } float_space;
+
 typedef struct positioned positioned;
 struct positioned {
     size_t first, after;
@@ -63,6 +78,7 @@ typedef struct {
     int padding_x, padding_y, padding_width, vertical_edges, forced_height;
     size_t clip;
     positioned *absolute;
+    float_context *floats;
 } flow;
 
 static int error(sb_layout *l, const char *message) {
@@ -334,7 +350,44 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
     c->text = p->text; c->node = p->node;
     return 0;
 }
-static int line_limit(const flow *f) { return f->first_line ? f->first_width : f->width; }
+static float_edge *active_edge(float_edge *edge, int y) {
+    while (edge && edge->top > y) edge = edge->previous;
+    while (edge && edge->bottom <= y) edge = edge->below;
+    return edge;
+}
+
+static int clear_y(const float_context *floats, sb_float side, int y) {
+    if ((side & SB_FLOAT_LEFT) && floats->left_bottom > y) y = floats->left_bottom;
+    if ((side & SB_FLOAT_RIGHT) && floats->right_bottom > y) y = floats->right_bottom;
+    return y;
+}
+
+/* Return offsets from the containing content edge, and the next height at
+ * which either exclusion can end. Zero means no obstruction on this line. */
+static float_space available_space(const flow *f, int y) {
+    float_space space = {0, f->width, 0};
+    float_edge *left = active_edge(f->floats->left, y);
+    float_edge *right = active_edge(f->floats->right, y);
+    if (left && left->edge > f->x) {
+        space.left = left->edge - f->x;
+        if (space.left > f->width) space.left = f->width;
+        space.next = left->bottom;
+    }
+    if (right && right->edge < (int64_t)f->x + f->width) {
+        space.right = right->edge > f->x ? right->edge - f->x : 0;
+        if (!space.next || right->bottom < space.next) space.next = right->bottom;
+    }
+    if (space.right < space.left) space.right = space.left;
+    return space;
+}
+
+static int line_limit(const flow *f) {
+    int width = f->first_line ? f->first_width : f->width;
+    if (!f->floats->count) return width;
+    float_space space = available_space(f, f->y);
+    int excluded = f->width - (space.right - space.left);
+    return width > excluded ? width - excluded : 0;
+}
 
 static int flush_line(flow *f, bool force, bool last) {
     int height, offset = 0;
@@ -350,6 +403,8 @@ static int flush_line(flow *f, bool force, bool last) {
         if (align == SB_ALIGN_CENTER) offset = spare / 2;
         else if (align == SB_ALIGN_RIGHT) offset = spare;
     }
+    if (f->floats->count && add(f->layout, offset, available_space(f, f->y).left, &offset))
+        return -1;
     for (p = f->line; p; p = p->next)
         if (paint_fragment(f, p, f->y, f->ascent, offset)) return -1;
     if (add(f->layout, f->y, height, &f->y)) return -1;
@@ -648,6 +703,13 @@ static int flush_word(flow *f) {
             space = NULL;
         }
     }
+    /* A word that cannot begin in the current gap may fit below a
+     * shorter float. Each retry advances past at least one margin edge. */
+    while (!f->line && f->floats->count && f->word_width > line_limit(f)) {
+        float_space area = available_space(f, f->y);
+        if (!area.next || (line_limit(f) && emergency_word(f, &ascii))) break;
+        f->y = area.next;
+    }
     if (space && append_line(f, space)) return -1;
     if (f->word_width > line_limit(f) && emergency_word(f, &ascii)) {
         if (ascii ? emergency_flush(f) : unicode_flush(f)) return -1;
@@ -892,7 +954,7 @@ static int marker(flow *f, size_t node) {
     int x;
     sb_command *c;
     if (signed_coordinate(f->layout, (int64_t)f->x + (f->first_line ? f->indent : 0) +
-                          f->line_width + f->word_width, &x)) return -1;
+                          f->line_width + f->word_width + available_space(f, f->y).left, &x)) return -1;
     c = sb_emit(f->layout, SB_MARKER);
     if (!c) return -1;
     c->x = x; c->y = f->y; c->node = node;
@@ -945,7 +1007,7 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *
     }
     return 0;
 }
-static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, block_geometry *);
+static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, block_geometry *, float_context *);
 static int scaled_inset(sb_layout *l, int value, int *result) {
     int64_t zoom = l->zoom ? l->zoom : 100;
     int64_t magnitude = value < 0 ? -(int64_t)value : value;
@@ -1000,6 +1062,36 @@ static int finish_relative(flow *f, const sb_style *style, size_t first) {
     if (translate_commands(f->layout, first, f->layout->count, dx, dy)) return -1;
     return record_layer(f, style, first);
 }
+/* Independent formatting contexts must fit beside earlier floats or
+ * start lower. Their margins can overlap a float, their border boxes cannot.
+ * Percentage widths still refer to the original containing block. */
+static int avoid_floats(flow *f, const sb_style *s, int *x, int *width, int *y) {
+    int padding[4], edges, vertical, required = 0;
+    int ml = s->margin[3] > 0 ? sb_scaled(f->layout, s->margin[3]) : 0;
+    int mr = s->margin[1] > 0 ? sb_scaled(f->layout, s->margin[1]) : 0;
+    if (box_edges(f->layout, s, *width, padding, &edges, &vertical)) return -1;
+    if (s->width && resolved_width(f->layout, s, s->width, *width, &required)) return -1;
+    if (s->max_width) {
+        int cap;
+        if (resolved_width(f->layout, s, s->max_width, *width, &cap)) return -1;
+        if (cap < required) required = cap;
+    }
+    if (!s->border_box) {
+        if (add(f->layout, required, edges, &required)) return -1;
+    } else if (required < edges) required = edges;
+    for (;;) {
+        float_space area = available_space(f, *y);
+        if (!area.next) return 0;
+        int left = area.left > ml ? area.left : ml;
+        int right = area.right < *width - mr ? area.right : *width - mr;
+        if ((int64_t)right - left >= required && (s->width || right > left)) {
+            *width = right - left + ml + mr;
+            return add(f->layout, *x, left - ml, x);
+        }
+        *y = area.next;
+    }
+}
+
 static int positioned_block(flow *f, size_t node, int x, int width, const char *marker_label, int gutter) {
     const sb_style *s = &f->doc->nodes[node].style;
     bool absolute = s->position == SB_ABSOLUTE;
@@ -1007,6 +1099,11 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     block_geometry box;
     int bottom, initial_y = f->y, static_x = x, percentage_basis = width;
     int left = 0, right = 0;
+    if (!absolute && s->clear_side) {
+        int mt = s->margin[0] > 0 ? sb_scaled(f->layout, s->margin[0]) : 0;
+        int cleared = clear_y(f->floats, s->clear_side, initial_y);
+        if (cleared - mt > initial_y) initial_y = cleared - mt;
+    }
     if (absolute) {
         if ((s->inset_mask & 2u) && scaled_inset(f->layout, s->inset[1], &right)) return -1;
         if ((s->inset_mask & 8u) && scaled_inset(f->layout, s->inset[3], &left)) return -1;
@@ -1017,8 +1114,11 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
             width = available > 0 ? (int)available : 0;
         }
     }
+    bool isolate = absolute || s->clip_overflow || s->flow_root || s->flex_row || s->grid;
+    if (isolate && !absolute && f->floats->count && x == f->x &&
+        avoid_floats(f, s, &x, &width, &initial_y)) return -1;
     if (block(f->layout, f->doc, node, x, width, initial_y, &bottom,
-              marker_label, gutter, percentage_basis, -1, -1, &box)) return -1;
+              marker_label, gutter, percentage_basis, -1, -1, &box, isolate ? NULL : f->floats)) return -1;
     if (!absolute) f->y = bottom;
     if (absolute) {
         positioned *p;
@@ -1030,6 +1130,63 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     } else if (s->position == SB_RELATIVE && finish_relative(f, s, first)) return -1;
     return 0;
 }
+static int fit_auto_width(flow *, size_t, int, int *);
+
+/* Lay out the float as its own formatting context. Its outer margin box
+ * determines exclusions. Relative displacement only moves painted content. */
+static int place_float(flow *f, size_t node) {
+    const sb_node *n = &f->doc->nodes[node];
+    const sb_style *s = &n->style;
+    bool left = s->float_side == SB_FLOAT_LEFT;
+    float_context *floats = f->floats;
+    block_geometry box;
+    int bottom, forced = -1;
+    if (flush_word(f)) return -1;
+    if (!s->width && strcmp(n->tag, "img") && fit_auto_width(f, node, f->width, &forced)) return -1;
+    size_t first = f->layout->count;
+    if (block(f->layout, f->doc, node, f->x, f->width, f->y, &bottom, NULL, 0,
+              f->width, forced, -1, &box, NULL)) return -1;
+    int ml = s->margin[3] > 0 ? sb_scaled(f->layout, s->margin[3]) : 0;
+    int mr = s->margin[1] > 0 ? sb_scaled(f->layout, s->margin[1]) : 0;
+    int width, height = bottom - f->y, origin = f->y;
+    if (add(f->layout, box.width, ml, &width) || add(f->layout, width, mr, &width)) return -1;
+    int y = clear_y(floats, s->clear_side, f->y);
+    if (y < floats->last_top) y = floats->last_top;
+    float_space space;
+    bool finish_line = false;
+    for (;;) {
+        space = available_space(f, y);
+        int room = space.right - space.left;
+        if (!finish_line && f->line && y == f->y && (int64_t)width + f->line_width > room) {
+            /* Keep pending text outside the float's translated command range. */
+            if (add(f->layout, y, f->ascent, &y) || add(f->layout, y, f->descent, &y)) return -1;
+            finish_line = true;
+            continue;
+        }
+        if (width <= room || !space.next) break;
+        y = space.next;
+    }
+    int64_t x = (int64_t)f->x + (left ? space.left : space.right - width);
+    if (translate_commands(f->layout, first, f->layout->count, x + ml - box.x, (int64_t)y - origin) ||
+        (s->position == SB_RELATIVE && finish_relative(f, s, first))) return -1;
+    if (finish_line && flush_line(f, false, false)) return -1;
+    floats->last_top = y;
+    if (!height) return 0;
+    float_edge *edge = sb_alloc(&f->layout->arena, sizeof *edge);
+    if (!edge) return -1;
+    edge->top = y;
+    if (add(f->layout, y, height, &edge->bottom) ||
+        signed_coordinate(f->layout, left ? x + width : x, &edge->edge)) return -1;
+    float_edge **head = left ? &floats->left : &floats->right;
+    int *lowest = left ? &floats->left_bottom : &floats->right_bottom;
+    edge->previous = *head;
+    edge->below = active_edge(*head, edge->bottom);
+    *head = edge;
+    if (edge->bottom > *lowest) *lowest = edge->bottom;
+    ++floats->count;
+    return 0;
+}
+
 static bool list_item(const sb_node *n) {
     return n->tag && !strcmp(n->tag, "li") && n->style.display == SB_BLOCK;
 }
@@ -1086,6 +1243,10 @@ static int children(flow *f, size_t node) {
         if (n->style.display == SB_NONE) continue;
         if (!n->tag) {
             if (text_content(f, i, n->text)) return -1;
+        } else if (n->style.float_side && n->style.position != SB_ABSOLUTE &&
+                   !sb_control_node(n) && strcmp(n->tag, "br") &&
+                   (!f->doc->nodes[f->block].style.flex_row && !f->doc->nodes[f->block].style.grid)) {
+            if (place_float(f, i)) return -1;
         } else if (sb_control_node(n)) {
             int width, height;
             fragment *p;
@@ -1205,6 +1366,7 @@ static int children(flow *f, size_t node) {
             if (break_extents(f, i, &above, &below)) return -1;
             merge_inline(f, above, below);
             if (flush_line(f, true, true)) return -1;
+            f->y = clear_y(f->floats, n->style.clear_side, f->y);
             f->pending_space = false;
             reset_break_state(f);
         } else if (n->style.display == SB_BLOCK) {
@@ -1442,7 +1604,7 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
         int64_t offset = reverse ? (int64_t)f->width - x - available : x;
         if (add(f->layout, f->x, offset > 0 ? (int)offset : 0, &x)) return -1;
         if (block(f->layout, f->doc, i, x, available, f->y, &item->bottom,
-                  NULL, 0, f->width, part, -1, &item->box)) return -1;
+                  NULL, 0, f->width, part, -1, &item->box, NULL)) return -1;
         item->after = f->layout->count;
         if (offset < 0 && translate_commands(f->layout, item->first, item->after, offset, 0)) return -1;
         item->align = item_alignment(style, &n->style);
@@ -1772,7 +1934,7 @@ static int flex_columns(flow *f, const sb_node *container) {
         int base = definite && s->flex && !s->flex_auto_basis ? 0 : -1;
         item->first = f->layout->count;
         if (block(f->layout, f->doc, i, f->x, f->width, f->y, &item->bottom,
-                  NULL, 0, f->width, forced, base, &item->box)) return -1;
+                  NULL, 0, f->width, forced, base, &item->box, NULL)) return -1;
         item->after = f->layout->count;
         int advance = item->bottom - f->y, outer = item->box.width;
         for (int side = 1; side <= 3; side += 2)
@@ -1894,7 +2056,7 @@ static int grid_children(flow *f, size_t node) {
             fit_auto_width(f, i, track_width[col], &forced_width)) return -1;
         before = f->layout->layers; first = f->layout->count;
         if (block(f->layout, f->doc, i, track_x[col], track_width[col], row_y, &bottom,
-                  NULL, 0, track_width[col], forced_width, forced_height, &row[col].box)) return -1;
+                  NULL, 0, track_width[col], forced_width, forced_height, &row[col].box, NULL)) return -1;
         /* Block sizing already resolves auto margins within this track.
          * Otherwise align the entire margin box, then apply relative offsets. */
         if (!auto_margin && (justify == SB_ITEM_CENTER || justify == SB_ITEM_END ||
@@ -1930,7 +2092,7 @@ static int grid_children(flow *f, size_t node) {
 static int block(sb_layout *l, const sb_document *doc, size_t node,
                  int x, int width, int y, int *bottom, const char *marker_label, int gutter,
                  int percentage_basis, int forced_content_width, int forced_content_height,
-                 block_geometry *geometry) {
+                 block_geometry *geometry, float_context *inherited) {
     const sb_style *style = &doc->nodes[node].style;
     int padding[4], horizontal, vertical, padding_width, padding_height, border = sb_scaled(l, style->border);
     int inner_x, inner_y, inner_width, outer_width, end, box_y, box_x;
@@ -1942,6 +2104,9 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     size_t fill = SIZE_MAX, clip, border_first = SIZE_MAX, marker_index = SIZE_MAX, i;
     sb_metrics strut;
     flow f = {0};
+    float_context local = {0};
+    f.floats = inherited ? inherited : &local;
+    size_t initial_floats = f.floats->count;
     if (box_edges(l, style, percentage_basis, padding, &horizontal, &vertical)) return -1;
     if (add(l, padding[1], padding[3], &padding_width) ||
         add(l, padding[0], padding[2], &padding_height)) return -1;
@@ -2072,6 +2237,13 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             }
         }
     }
+    /* Normal blocks share exclusions and do not grow to contain floats.
+     * A formatting-context root includes them in its natural block size. */
+    int float_end = 0;
+    if (initial_floats != f.floats->count) {
+        float_end = clear_y(f.floats, SB_FLOAT_BOTH, 0);
+        if (!inherited && float_end > f.y) f.y = float_end;
+    }
     content_height = f.y - inner_y;
     if (!replaced && resolve_content_height(&f, style, content_height, &content_height)) return -1;
     {
@@ -2110,7 +2282,11 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (add(l, inner_y, content_height, &end) || add(l, end, padding[2], &end) || add(l, end, border, &end)) return -1;
     if (style->clip_overflow) {
         if (add(l, content_height, padding_height, &l->commands[clip].h)) return -1;
-    } else l->commands[clip].h = content_height;
+    } else {
+        l->commands[clip].h = content_height;
+        if (float_end > inner_y && float_end - inner_y > content_height)
+            l->commands[clip].h = float_end - inner_y;
+    }
     if (fill != SIZE_MAX) {
         l->commands[fill].h = end - box_y;
         clip_background(&l->commands[fill], style, border,
@@ -2269,7 +2445,7 @@ int sb_build_layout(sb_layout *layout, const sb_document *doc) {
         !layout->arena.view->measure) return layout && layout->arena.view ?
             error(layout, "invalid layout arguments") : -1;
     if (doc->nodes[0].style.display != SB_NONE &&
-        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, NULL)) return -1;
+        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, NULL, NULL)) return -1;
     layout->height = bottom;
     return index_text(layout, doc);
 }
