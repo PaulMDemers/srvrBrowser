@@ -147,12 +147,55 @@ static void line_heights(sb_view *view) {
     sb_release(&doc.arena);
 }
 
+static void structural_selectors(sb_view *view) {
+    sb_node n[11];
+    sb_document doc = {.nodes = n, .count = 11};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "body", 0); node(&n[2], "style", 0);
+    node(&n[3], NULL, 2); node(&n[4], NULL, 1); node(&n[5], "div", 1);
+    node(&n[6], NULL, 1); node(&n[7], "div", 1); node(&n[8], "div", 1);
+    node(&n[9], NULL, 5); node(&n[10], "span", 7);
+    n[0].first = 1; n[1].next = 2; n[2].first = 3;
+    n[1].first = 4; n[4].next = 5; n[5].next = 6; n[6].next = 7; n[7].next = 8;
+    n[4].text = " "; n[6].text = "text"; n[5].first = 9; n[9].text = " ";
+    n[7].first = 10; n[5].classes = "x"; n[8].classes = "x";
+    n[3].text = ":root:first-child:last-child:only-child{color:#123456}"
+                "body > div:first-child{color:red} .x{color:blue}"
+                "div:last-child:empty{background:green}"
+                "body div:only-child{background:red} div > span:only-child{background:blue}"
+                "div:LAST-CHILD, div > span:only-child{padding:2px}"
+                "body > div:nth-child(2n){width:10px}"
+                "body > div:nth-last-child(1){height:11px}"
+                "body > div:nth-of-type(odd){margin:3px}"
+                "body > div:nth-last-of-type(2){border:3px solid red}"
+                "span:only-of-type:first-of-type:last-of-type{width:7px}"
+                ":root:first-of-type:last-of-type:only-of-type:nth-child(1){height:4px}"
+                "div:nth-child(2n+){padding:9px}"
+                "div:first-child:empty{background:red}"
+                "div:first-child,div:bogus{padding:8px}"
+                "div:nth-unknown(2){border:2px solid red}";
+    assert(!sb_style_document(&doc));
+    assert(n[0].style.color == 0x123456 && n[0].style.height == 4);
+    assert(n[5].style.color == 0xff0000 && !n[5].style.has_background && n[5].style.padding[0] == 0 &&
+           n[5].style.margin[0] == 3 && n[5].style.width == 0);
+    assert(!n[7].style.has_background && n[7].style.border == 3 && n[7].style.width == 10 &&
+           n[7].style.margin[0] == 0);
+    assert(n[8].style.color == 0x0000ff && n[8].style.background == 0x008000 &&
+           n[8].style.padding[0] == 2 && n[8].style.height == 11 && n[8].style.margin[0] == 3);
+    assert(n[10].style.has_background && n[10].style.background == 0x0000ff &&
+           n[10].style.padding[0] == 2 && n[10].style.width == 7);
+    node(&n[10], "plaintext", 7);
+    assert(!sb_style_document(&doc) && n[10].style.pre && n[10].style.display == SB_BLOCK);
+    sb_release(&doc.arena);
+}
+
 int main(void) {
     sb_view view = {0};
     sb_document doc = {0};
     sb_node n[9];
     view.limits.rules = 100;
     view.limits.memory_bytes = 1024 * 1024;
+    structural_selectors(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;

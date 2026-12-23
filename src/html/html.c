@@ -270,7 +270,7 @@ static int block(const char *s, size_t n) {
         "address", "article", "aside",  "blockquote", "center",     "details", "dialog",
         "dir",     "div",     "dl",     "fieldset",   "figcaption", "figure",  "footer",
         "header",  "hgroup",  "hr",     "main",       "menu",       "nav",     "ol",
-        "p",       "pre",     "search", "section",    "summary",    "ul",      "form"};
+        "p",       "pre",     "plaintext", "search", "section", "summary", "ul", "form"};
     size_t i;
     if (heading(s, n))
         return 1;
@@ -858,6 +858,16 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
             }
             if (index == 0 || index == head || index == body)
                 continue;
+            if (same(input + start, end - start, "plaintext")) {
+                /* PLAINTEXT never recognizes end tags or character references.
+                 * Check the same depth bound as other non-void elements even
+                 * though the remainder can be appended without a stack push. */
+                if (depth + 1 >= stack_cap)
+                    return sb_fail(view, "HTML depth limit exceeded");
+                if (text_node(doc, index, input + i, n - i, scratch, 0)) return -1;
+                i = n;
+                continue;
+            }
             if (same(input + start, end - start, "textarea")) {
                 /* RCDATA resolves references but treats markup as text. A
                  * candidate end tag needs a delimiter even at EOF. */

@@ -210,6 +210,56 @@ static void for_current_color_paint(void) {
     sb_view_destroy(view);
 }
 
+/* Changing text alone must invalidate :empty, including when the original
+ * text node is reattached. Compare each published frame with literal CSS. */
+static void structural_update_paint(void) {
+    static const char html[] =
+        "<style>p{width:100px;height:32px;background:red}"
+        "p:nth-child(2):only-of-type{background:#194e87}"
+        "p:nth-child(2):only-of-type:empty{background:#246b4a}</style>"
+        "<div hidden></div><p id=report>Ready</p>";
+    static const char script[] =
+        "function clear(){document.getElementById('report').textContent &&= '';}"
+        "function fill(){document.getElementById('report').textContent ||= 'Restored';}"
+        "function reportText(){return document.getElementById('report').textContent;}";
+    static const struct { const char *call, *text, *color; uint32_t rgb; } stages[] = {
+        {NULL, "Ready", "#194e87", 0x194e87}, {"clear", "", "#246b4a", 0x246b4a},
+        {"fill", "Restored", "#194e87", 0x194e87}, {"fill", "Restored", "#194e87", 0x194e87}
+    };
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *view = page(html, frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    for (size_t i = 0; i < sizeof stages / sizeof *stages; ++i) {
+        const char *call = stages[i].call;
+        if (call) {
+            assert(sb_script_realm_call(realm, call, strlen(call), &result) == SB_SCRIPT_OK);
+            sb_script_result_dispose(&result);
+            assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+        }
+        report_is(realm, stages[i].text);
+        char literal[160];
+        int length = snprintf(literal, sizeof literal,
+            "<p style='width:100px;height:32px;background:%s'>%s</p>",
+            stages[i].color, stages[i].text);
+        assert(length > 0 && (size_t)length < sizeof literal);
+        sb_view *expected = page(literal, frame.w);
+        assert(!strcmp(sb_view_text(view), sb_view_text(expected)));
+        paint(view, frame, pixels);
+        paint(expected, frame, reference);
+        assert(!memcmp(pixels, reference, sizeof pixels));
+        size_t colored = 0;
+        for (size_t j = 0; j < WIDTH * HEIGHT; ++j)
+            if (pixels[j] == stages[i].rgb) ++colored;
+        assert(colored > 1000);
+        sb_view_destroy(expected);
+    }
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -365,6 +415,7 @@ int main(int argc, char **argv) {
     sb_view_destroy(view);
     reveal_update_paint();
     for_current_color_paint();
+    structural_update_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

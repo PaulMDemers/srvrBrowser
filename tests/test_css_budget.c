@@ -118,6 +118,27 @@ static void media_reflow(void) {
     assert(!sb_view_layout(view, 180) && view->layout.width == 180);
     sb_view_destroy(view);
 }
+static void structural_budget(void) {
+    char small[12000], large[24000];
+    const char *prefix = "<style>div:first-child,div:last-child,div:empty,"
+                         "div:nth-of-type(2n+1){color:red}</style><main>";
+    size_t used = (size_t)snprintf(large, sizeof large, "%s", prefix);
+    for (int i = 0; i < 500; ++i) {
+        int n = snprintf(large + used, sizeof large - used, "<div></div>");
+        assert(n > 0 && (size_t)n < sizeof large - used);
+        used += (size_t)n;
+        if (i == 249) {
+            assert(used + sizeof "</main>" < sizeof small);
+            memcpy(small, large, used);
+            memcpy(small + used, "</main>", sizeof "</main>");
+        }
+    }
+    assert(used + sizeof "</main>" < sizeof large);
+    memcpy(large + used, "</main>", sizeof "</main>");
+    size_t small_cost = cost(small), large_cost = cost(large);
+    assert(large_cost > small_cost && large_cost < small_cost * 3);
+    boundary(small);
+}
 int main(void) {
     const char *simple = "<style>p{color:#123456}</style><div><div><p>x</p></div></div>";
     const char *grouped = "<style>p,span,div{color:#123456}</style><div><div><p>x</p></div></div>";
@@ -144,6 +165,7 @@ int main(void) {
     boundary(long_class);
     cancellation();
     media_reflow();
+    structural_budget();
     puts("CSS budget tests passed");
     return 0;
 }

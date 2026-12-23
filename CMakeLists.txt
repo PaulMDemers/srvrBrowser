@@ -87,7 +87,7 @@ add_library(srvr_browser_core STATIC src/core/view.c src/core/interaction.c src/
     src/core/accessibility.c src/core/ax_geometry.c src/core/ax_names.c
     src/core/selection.c src/core/grapheme.c src/core/ellipsis.c src/core/field.c src/core/field_geometry.c
     src/core/site.c src/core/url.c src/core/https_url.c src/core/bmp.c src/html/html.c
-    src/css/css.c src/layout/layout.c src/layout/stacking.c)
+    src/css/css.c src/css/positions.c src/layout/layout.c src/layout/stacking.c)
 target_include_directories(srvr_browser_core PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>"
@@ -164,6 +164,7 @@ if(BUILD_TESTING)
         browser_test(${name} srvr_browser_core)
     endforeach()
     browser_test(grapheme srvr_browser_core "${CMAKE_CURRENT_SOURCE_DIR}/third_party/unicode/GraphemeBreakTest.txt")
+    browser_test(positions srvr_browser_core)
     browser_test(grapheme_view srvr_browser_core)
     browser_test(list_html srvr_browser_core)
     browser_test(list_numbers srvr_browser_core)

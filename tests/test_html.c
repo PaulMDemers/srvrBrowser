@@ -295,6 +295,83 @@ int main(void) {
         sb_release(&doc.arena);
     }
     {
+        const char *plain = "<p id=before>Before<plaintext id=raw/>\r\n"
+                            "  a &amp; <b id=fake>bold</b></plaintext><p>after</p>";
+        doc = document(&view, plain, strlen(plain));
+        size_t raw = by_id(&doc, "raw/");
+        assert(!strcmp(doc.nodes[raw].tag, "plaintext"));
+        assert(doc.nodes[raw].parent == find(&doc, "body"));
+        assert(!strcmp(child_text(&doc, raw), "\n  a &amp; <b id=fake>bold</b></plaintext><p>after</p>"));
+        assert(!find(&doc, "b") && doc.nodes[find(&doc, "p")].next == raw);
+        sb_release(&doc.arena);
+    }
+    {
+        const unsigned char plain[] = "<plaintext>one\r\ntwo &lt;";
+        doc = document(&view, plain, sizeof plain - 1);
+        assert(!strcmp(child_text(&doc, find(&doc, "plaintext")), "one\ntwo &lt;"));
+        sb_release(&doc.arena);
+        doc = document(&view, "<plaintext>", 11);
+        assert(find(&doc, "plaintext") && !doc.nodes[find(&doc, "plaintext")].first);
+        sb_release(&doc.arena);
+    }
+    {
+        const char *actual = "<plaintext>a  b\nc &amp;";
+        const char *reference = "<pre>a  b\nc &amp;amp;</pre>";
+        sb_view *a = sb_view_create(html_metrics, NULL, NULL);
+        sb_view *b = sb_view_create(html_metrics, NULL, NULL);
+        assert(a && b && !sb_view_load_html(a, actual, strlen(actual)) &&
+               !sb_view_load_html(b, reference, strlen(reference)) &&
+               !sb_view_layout(a, 200) && !sb_view_layout(b, 200));
+        assert(!strcmp(sb_view_text(a), sb_view_text(b)));
+        assert(a->layout.count == b->layout.count);
+        size_t lines = 0;
+        int first_y = -1, last_y = -1;
+        for (size_t i = 0; i < a->layout.count; ++i) {
+            const sb_command *left = &a->layout.commands[i], *right = &b->layout.commands[i];
+            assert(left->op == right->op && left->x == right->x && left->y == right->y &&
+                   left->w == right->w && left->h == right->h);
+            if (left->op == SB_TEXT) {
+                assert(!strcmp(left->text, right->text));
+                if (first_y < 0) first_y = left->y;
+                last_y = left->y;
+                ++lines;
+            }
+        }
+        assert(lines >= 2 && last_y > first_y);
+        sb_view_destroy(a);
+        sb_view_destroy(b);
+        const char *styled = "<style>plaintext{display:inline;white-space:normal}</style>"
+                             "<plaintext>a  b";
+        doc = document(&view, styled, strlen(styled));
+        assert(!sb_style_document(&doc));
+        assert(doc.nodes[find(&doc, "plaintext")].style.display == SB_INLINE &&
+               !doc.nodes[find(&doc, "plaintext")].style.pre);
+        sb_release(&doc.arena);
+    }
+    {
+        sb_document limited = {0};
+        limited.arena.view = &view;
+        view.limits.depth = 3;
+        const char *plain = "<div><plaintext>text";
+        assert(sb_parse(&limited, (const unsigned char *)plain, strlen(plain)) == -1);
+        sb_release(&limited.arena);
+        view.error = NULL;
+        view.limits = sb_default_limits();
+        const char *small = "<plaintext>x";
+        limited = (sb_document){0}; limited.arena.view = &view;
+        view.limits.nodes = 4;
+        assert(sb_parse(&limited, (const unsigned char *)small, strlen(small)) == -1);
+        sb_release(&limited.arena);
+        view.error = NULL;
+        view.limits = sb_default_limits();
+        limited = (sb_document){0}; limited.arena.view = &view;
+        view.limits.input_bytes = strlen(small) - 1;
+        assert(sb_parse(&limited, (const unsigned char *)small, strlen(small)) == -1);
+        sb_release(&limited.arena);
+        view.error = NULL;
+        view.limits = sb_default_limits();
+    }
+    {
         const char *pre = "<pre id=a>\r\nfirst\r\nsecond</pre><pre id=b>\n\nline</pre>"
                           "<pre id=c><!--comment-->\nretained</pre><pre id=d>none</pre>"
                           "<pre id=e>&#10;encoded</pre>";

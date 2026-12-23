@@ -1,4 +1,5 @@
 #include "core/internal.h"
+#include "css/positions.h"
 #include <ctype.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -13,10 +14,18 @@ typedef struct decl {
     struct decl *next;
 } decl;
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32 };
+enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
+enum {
+    TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_FIRST_CHILD, TERM_LAST_CHILD,
+    TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
+    TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE
+};
 typedef struct {
-    char kind;
-    const char *name;
-    size_t length;
+    unsigned char kind;
+    union {
+        struct { const char *name; size_t length; };
+        sb_css_anb formula;
+    };
 } term;
 typedef struct {
     int first, count, direct;
@@ -1077,21 +1086,54 @@ static int parse_selector(const char *s, size_t len, selector *out) {
                 ++i;
             if (out->term_count == SELECTOR_TERMS)
                 return -1;
-            out->terms[out->term_count++] = (term){'t', s + start, i - start};
+            out->terms[out->term_count++] = (term){.kind = TERM_TYPE, .name = s + start, .length = i - start};
             ++types;
             have_type = 1;
         }
-        while (i < len && (s[i] == '.' || s[i] == '#')) {
-            char kind = s[i++];
+        while (i < len && (s[i] == '.' || s[i] == '#' || s[i] == ':')) {
+            char prefix = s[i++];
+            unsigned char kind = prefix == '#' ? TERM_ID : TERM_CLASS;
             size_t start = i;
+            sb_css_anb formula = {0};
+            int functional = 0;
             if (!ident_start(s + i, len - i))
                 return 0;
             while (i < len && ident(s[i]))
                 ++i;
+            if (prefix == ':') {
+                static const struct { const char *name; unsigned char kind; } pseudos[] = {
+                    {"root", TERM_ROOT}, {"first-child", TERM_FIRST_CHILD},
+                    {"last-child", TERM_LAST_CHILD}, {"only-child", TERM_ONLY_CHILD},
+                    {"empty", TERM_EMPTY}, {"first-of-type", TERM_FIRST_OF_TYPE},
+                    {"last-of-type", TERM_LAST_OF_TYPE}, {"only-of-type", TERM_ONLY_OF_TYPE},
+                    {"nth-child", TERM_NTH_CHILD}, {"nth-last-child", TERM_NTH_LAST_CHILD},
+                    {"nth-of-type", TERM_NTH_OF_TYPE}, {"nth-last-of-type", TERM_NTH_LAST_OF_TYPE}
+                };
+                kind = 0;
+                for (size_t p = 0; p < sizeof pseudos / sizeof pseudos[0]; ++p) {
+                    size_t n = strlen(pseudos[p].name), j = 0;
+                    if (n != i - start) continue;
+                    while (j < n && tolower((unsigned char)s[start + j]) == pseudos[p].name[j]) ++j;
+                    if (j == n) { kind = pseudos[p].kind; break; }
+                }
+                if (!kind) return 0;
+                functional = kind == TERM_NTH_CHILD || kind == TERM_NTH_LAST_CHILD ||
+                             kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE;
+                if (functional) {
+                    if (i == len || s[i] != '(') return 0;
+                    size_t arg = ++i;
+                    while (i < len && s[i] != ')') ++i;
+                    if (i == len || !sb_css_parse_anb(s + arg, i - arg, &formula)) return 0;
+                    ++i;
+                }
+            }
             if (out->term_count == SELECTOR_TERMS)
                 return -1;
-            out->terms[out->term_count++] = (term){kind, s + start, i - start};
-            if (kind == '#')
+            term *t = &out->terms[out->term_count++];
+            t->kind = kind;
+            if (functional) t->formula = formula;
+            else { t->name = s + start; t->length = i - start; }
+            if (kind == TERM_ID)
                 ++ids;
             else
                 ++classes;
@@ -1394,6 +1436,7 @@ static int class_matches(sb_view *view, sb_style_budget *budget, const char *cla
 }
 
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
+                            size_t index, const unsigned char *structure, const sb_css_position *positions,
                             const selector *sel, int part) {
     if (!node->tag)
         return 0;
@@ -1402,9 +1445,35 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         if (budget && style_charge(view, budget))
             return -1;
         const term *t = &sel->terms[i];
-        int matched = t->kind == 't'   ? term_equal(view, budget, node->tag, t, true)
-                      : t->kind == '#' ? term_equal(view, budget, node->id, t, false)
-                                       : class_matches(view, budget, node->classes, t);
+        unsigned flags = structure ? structure[index] : 0;
+        const sb_css_position *position = positions ? &positions[index] : NULL;
+        int matched;
+        switch (t->kind) {
+        case TERM_TYPE: matched = term_equal(view, budget, node->tag, t, true); break;
+        case TERM_ID: matched = term_equal(view, budget, node->id, t, false); break;
+        case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
+        case TERM_ROOT: matched = index == 0; break;
+        case TERM_FIRST_CHILD: matched = !!(flags & STRUCT_FIRST); break;
+        case TERM_LAST_CHILD: matched = !!(flags & STRUCT_LAST); break;
+        case TERM_ONLY_CHILD:
+            matched = (flags & (STRUCT_FIRST | STRUCT_LAST)) == (STRUCT_FIRST | STRUCT_LAST);
+            break;
+        case TERM_EMPTY: matched = !!(flags & STRUCT_EMPTY); break;
+        case TERM_FIRST_OF_TYPE: matched = position && position->type_forward == 1; break;
+        case TERM_LAST_OF_TYPE: matched = position && position->type_reverse == 1; break;
+        case TERM_ONLY_OF_TYPE:
+            matched = position && position->type_forward == 1 && position->type_reverse == 1;
+            break;
+        case TERM_NTH_CHILD:
+            matched = position && sb_css_anb_matches(t->formula, position->forward); break;
+        case TERM_NTH_LAST_CHILD:
+            matched = position && sb_css_anb_matches(t->formula, position->reverse); break;
+        case TERM_NTH_OF_TYPE:
+            matched = position && sb_css_anb_matches(t->formula, position->type_forward); break;
+        case TERM_NTH_LAST_OF_TYPE:
+            matched = position && sb_css_anb_matches(t->formula, position->type_reverse); break;
+        default: matched = 0; break;
+        }
         if (matched <= 0)
             return matched;
     }
@@ -1412,7 +1481,8 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
 }
 /* Track all possible ancestor paths at once, avoiding exponential backtracking. */
 static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *view,
-                   sb_style_budget *budget) {
+                   sb_style_budget *budget, const unsigned char *structure,
+                   const sb_css_position *positions) {
     const selector *sel = &r->selector;
     uint32_t states = UINT32_C(1) << (sel->part_count - 1);
     for (;;) {
@@ -1423,7 +1493,7 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
             uint32_t bit = UINT32_C(1) << i;
             if (!(states & bit))
                 continue;
-            int matched = compound_matches(view, budget, &doc->nodes[node], sel, i);
+            int matched = compound_matches(view, budget, &doc->nodes[node], node, structure, positions, sel, i);
             if (matched < 0)
                 return -1;
             if (matched) {
@@ -1602,6 +1672,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     rule *rules = NULL, **tail = &rules, *r;
     size_t i, count = 0;
     int result = -1;
+    unsigned char *structure = NULL;
+    sb_css_position *positions = NULL;
     doc->has_media = 0;
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
@@ -1615,6 +1687,46 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                                                           &tail, &count, width, zoom) < 0)
                     goto done;
         }
+    }
+    bool needs_structure = false, needs_positions = false, needs_types = false;
+    for (r = rules; r; r = r->next)
+        for (int j = 0; j < r->selector.term_count; ++j) {
+            unsigned char kind = r->selector.terms[j].kind;
+            if (kind == TERM_FIRST_CHILD || kind == TERM_LAST_CHILD || kind == TERM_ONLY_CHILD ||
+                kind == TERM_EMPTY)
+                needs_structure = true;
+            if (kind == TERM_FIRST_OF_TYPE || kind == TERM_LAST_OF_TYPE ||
+                kind == TERM_ONLY_OF_TYPE || kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE)
+                needs_types = true;
+            if (needs_types || kind == TERM_NTH_CHILD || kind == TERM_NTH_LAST_CHILD)
+                needs_positions = true;
+        }
+    if (needs_structure && doc->count) {
+        structure = sb_alloc(&scratch, doc->count);
+        if (!structure) goto done;
+        memset(structure, 0, doc->count);
+        structure[0] = STRUCT_FIRST | STRUCT_LAST;
+        for (i = 0; i < doc->count; ++i) {
+            if (budget && style_charge(view, budget)) goto done;
+            size_t first = 0, last = 0;
+            structure[i] |= STRUCT_EMPTY;
+            for (size_t child = doc->nodes[i].first; child; child = doc->nodes[child].next) {
+                if (budget && style_charge(view, budget)) goto done;
+                const sb_node *c = &doc->nodes[child];
+                if (c->tag) {
+                    if (!first) first = child;
+                    last = child;
+                    structure[i] &= (unsigned char)~STRUCT_EMPTY;
+                } else if (c->text && *c->text)
+                    structure[i] &= (unsigned char)~STRUCT_EMPTY;
+            }
+            if (first) structure[first] |= STRUCT_FIRST;
+            if (last) structure[last] |= STRUCT_LAST;
+        }
+    }
+    if (needs_positions && doc->count) {
+        positions = sb_css_positions(&scratch, doc, needs_types, budget, style_charge);
+        if (!positions) goto done;
     }
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
@@ -1646,7 +1758,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 "html",   "body", "div",   "p",          "h1",      "h2",         "h3",
                 "h4",     "h5",   "h6",    "pre",        "ul",      "ol",         "li",
                 "dl",     "dt",   "dd",    "main",       "article", "section",    "header",
-                "footer", "nav",  "aside", "blockquote", "figure",  "figcaption", "form"};
+                "footer", "nav",  "aside", "blockquote", "figure",  "figcaption", "form",
+                "plaintext"};
             for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); ++b)
                 if (!strcmp(n->tag, blocks[b]))
                     s->display = SB_BLOCK;
@@ -1655,7 +1768,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             if (!strcmp(n->tag, "h3") || !strcmp(n->tag, "h4") || !strcmp(n->tag, "h5") ||
                 !strcmp(n->tag, "h6"))
                 s->font_size = 16;
-            if (!strcmp(n->tag, "pre") || !strcmp(n->tag, "textarea"))
+            if (!strcmp(n->tag, "pre") || !strcmp(n->tag, "textarea") || !strcmp(n->tag, "plaintext"))
                 s->pre = true;
             if (!strcmp(n->tag, "img")) {
                 s->width = n->hint_width;
@@ -1667,7 +1780,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             if (n->hidden)
                 s->display = SB_NONE;
             for (r = rules; r; r = r->next) {
-                int matched = matches(doc, i, r, view, budget);
+                int matched = matches(doc, i, r, view, budget, structure, positions);
                 if (matched < 0)
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
