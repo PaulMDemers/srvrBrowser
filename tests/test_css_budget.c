@@ -216,6 +216,16 @@ int main(void) {
                         "<div id=box><span>One</span></div><div></div><p>Two</p>");
     boundary("<style>:is(:link, :visited):not(.void){color:green}</style>"
              "<a title='sample' href=''>Link</a>");
+    interrupted_restyle("<style>body:has(> .active + div ~ p) > p{display:none}</style>"
+                        "<div id=box><span>One</span></div><div></div><p>Two</p>");
+    structural_budget("<style>main:has(> div + div ~ div:nth-child(odd))"
+                      " div:has(~ div + div){color:red}</style><main>");
+    cancellation("p:has(+ .entry ~ p + p, ~ :is(p,div) span){color:red}");
+    boundary("<style>main:not(:has(> p + p)):has(a:any-link){color:green}</style>"
+             "<main><p><a href=''>Link</a></p></main>");
+    structural_budget("<style>div:nth-last-child(2n+1 of div, div + div)"
+                      ":nth-child(-n+40 of :not([hidden])){color:green}</style><main>");
+    cancellation("p:nth-child(odd of .entry, :has(+ p)){color:red}");
     attribute_budget();
     boundary("<style>p:is([class*=ent], #missing):not(:where(div > p + p))"
              "{color:green}</style><div><p class=entry>x</p><p>y</p></div>");

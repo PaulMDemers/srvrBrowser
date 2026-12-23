@@ -27,6 +27,8 @@ static void lime_text(const pair *p, const uint32_t *reference, int height);
 static void hue_bands(const pair *p, const uint32_t *reference, int height);
 static void hue_angle_bands(const pair *p, const uint32_t *reference, int height);
 static void solid_rectangle(const pair *p, const uint32_t *reference, int height);
+static void has_sharing_boxes(const pair *p, const uint32_t *reference, int height);
+static void nth_lime_bands(const pair *p, const uint32_t *reference, int height);
 struct pair {
     const char *test, *reference;
     result baseline;
@@ -58,7 +60,24 @@ struct pair {
 #define FLEX_SIZING(name) \
     {"css/css-flexbox/" name ".html", "css/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
+#define NTH_GREEN(name) \
+    {"css/selectors/" name ".html", "css/reference/ref-filled-green-100px-square.xht", \
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
+#define NTH_LAST(name, bands) \
+    {"css/selectors/nth-last-child-of-" name ".html", \
+     "css/selectors/nth-last-child-of-" name "-ref.html", \
+     PASS, NULL, nth_lime_bands, 0, 0, bands, 0}
 static const pair cases[] = {
+    NTH_GREEN("nth-child-of-attribute"),
+    NTH_GREEN("nth-child-of-classname-002"),
+    NTH_GREEN("nth-child-of-has"),
+    NTH_GREEN("nth-child-of-not"),
+    NTH_GREEN("nth-child-of-nth-child"),
+    NTH_LAST("classname", 2),
+    NTH_LAST("style-sharing-1", 3),
+    NTH_LAST("style-sharing-2", 3),
+    {"css/selectors/has-style-sharing-007.html", "css/selectors/has-style-sharing-007-ref.html",
+     PASS, NULL, has_sharing_boxes, 0, 0, 0, 0},
     {"css/selectors/old-tests/css3-modsel-54.xml", "css/selectors/old-tests/reference/three-paragraph-lime-characters.xht",
      PASS, NULL, lime_text, 0, 0, 0, 0},
     {"css/selectors/old-tests/css3-modsel-55.xml", "css/selectors/old-tests/reference/three-paragraph-lime-characters.xht",
@@ -604,6 +623,62 @@ static void order_text(const pair *p, const uint32_t *reference, int height) {
         for (int x = 0; x < WIDTH; ++x)
             ink[y / 22] += reference[y * WIDTH + x] != 0xffffff;
     assert(ink[1] > 100 && ink[0] > 2 * ink[1]);
+}
+
+/* Verify the two purple and one blue 1em squares, including their order,
+ * complete interiors and white edges. Their absolute vertical origin is not
+ * fixed by this guard. */
+static void has_sharing_boxes(const pair *p, const uint32_t *reference, int height) {
+    const uint32_t colors[] = {0x800080, 0x800080, 0x0000ff};
+    int cursor = 0, purple = 0, blue = 0;
+    (void)p;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        purple += reference[i] == colors[0];
+        blue += reference[i] == colors[2];
+    }
+    assert(purple == 2 * 16 * 16 && blue == 16 * 16);
+    for (size_t box = 0; box < sizeof colors / sizeof colors[0]; ++box) {
+        int top = -1, left = -1;
+        for (int y = cursor; y < height && top < 0; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                if (reference[y * WIDTH + x] == colors[0] ||
+                    reference[y * WIDTH + x] == colors[2]) {
+                    top = y;
+                    left = x;
+                    break;
+                }
+        assert(top >= 0 && left >= 0 && top + 16 <= height && left + 16 <= WIDTH);
+        assert(reference[top * WIDTH + left] == colors[box]);
+        for (int y = top; y < top + 16; ++y) {
+            for (int x = left; x < left + 16; ++x)
+                assert(reference[y * WIDTH + x] == colors[box]);
+            if (left > 0) assert(reference[y * WIDTH + left - 1] == 0xffffff);
+            if (left + 16 < WIDTH) assert(reference[y * WIDTH + left + 16] == 0xffffff);
+        }
+        for (int x = left; x < left + 16; ++x) {
+            if (top > 0) assert(reference[(top - 1) * WIDTH + x] == 0xffffff);
+            if (top + 16 < height) assert(reference[(top + 16) * WIDTH + x] == 0xffffff);
+        }
+        cursor = top + 16;
+    }
+}
+
+/* The reverse-index references contain separate lime paragraph bands and
+ * black text. Count full rows rather than allowing a common blank rendering. */
+static void nth_lime_bands(const pair *p, const uint32_t *reference, int height) {
+    int bands = 0, in_band = 0, black = 0;
+    for (int y = 0; y < height; ++y) {
+        int lime = 0;
+        for (int x = 0; x < WIDTH; ++x) {
+            uint32_t pixel = reference[y * WIDTH + x];
+            lime += pixel == 0x00ff00;
+            black += pixel == 0;
+        }
+        int row = lime > 100;
+        if (row && !in_band) ++bands;
+        in_band = row;
+    }
+    assert(bands == p->width && black > 5);
 }
 
 /* The reference must contain green test text and black instructions. For
