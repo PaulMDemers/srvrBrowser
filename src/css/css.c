@@ -1319,10 +1319,10 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->color_kind = kind;
     if (tracks) {
         if (!(*slot)->tracks) {
-            (*slot)->tracks = sb_alloc(a, SB_GRID_COLUMNS * sizeof(*tracks));
+            (*slot)->tracks = sb_alloc(a, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
             if (!(*slot)->tracks) return -1;
         }
-        memcpy((*slot)->tracks, tracks, SB_GRID_COLUMNS * sizeof(*tracks));
+        memcpy((*slot)->tracks, tracks, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
     }
     return 0;
 }
@@ -1616,8 +1616,44 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     return 0;
 }
 /* Fractional fr weights, negative fixed pixel lengths and tagged percentages. */
-static int grid_track(const char **cursor, int32_t *out) {
+static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
     const char *start = *cursor, *p = start, *end;
+    *minimum = 0;
+    if (css_word(&p, "minmax") && *p == '(') {
+        ++p;
+        while (ws(*p)) ++p;
+        bool negative = *p == '-';
+        if (*p == '+' || *p == '-') ++p;
+        if (*p == '+' || *p == '-') return 0;
+        int percent;
+        int64_t num, den;
+        if (percentage_hundredths_end(p, &end, &percent)) {
+            if (negative && percent) return 0;
+            *minimum = SB_GRID_PERCENT + percent;
+            p = end;
+        } else if (sb_css_absolute(&p, 32767, &num, &den)) {
+            if (negative && num) return 0;
+            int pixels = (int)((num + den / 2) / den);
+            *minimum = pixels ? -pixels : SB_GRID_ZERO;
+        } else {
+            int zero;
+            if (!flex_factor_end(p, &end, &zero) || zero) return 0;
+            *minimum = SB_GRID_ZERO;
+            p = end;
+        }
+        while (ws(*p)) ++p;
+        if (*p++ != ',') return 0;
+        while (ws(*p)) ++p;
+        int factor;
+        if (!flex_factor_end(p, &end, &factor) || !css_word(&end, "fr")) return 0;
+        p = end;
+        while (ws(*p)) ++p;
+        if (*p++ != ')' || (*p && !ws(*p) && *p != ')')) return 0;
+        *cursor = p;
+        *out = factor;
+        return 1;
+    }
+    p = start;
     bool negative = *p == '-';
     if (*p == '+' || *p == '-') ++p;
     int percentage;
@@ -1645,14 +1681,15 @@ static int grid_track(const char **cursor, int32_t *out) {
     return 1;
 }
 static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
-    int32_t tracks[SB_GRID_COLUMNS] = {0};
+    int32_t tracks[2 * SB_GRID_COLUMNS] = {0};
+    int32_t *minima = tracks + SB_GRID_COLUMNS;
     int count = 0;
     const char *p = text;
     if (!eq_ascii(p, "none")) {
         while (*p) {
             const char *after_word = p;
             if (css_word(&after_word, "repeat") && *after_word == '(') {
-                int32_t group[SB_GRID_COLUMNS];
+                int32_t group[SB_GRID_COLUMNS], group_min[SB_GRID_COLUMNS];
                 int repeats = 0, group_count = 0;
                 p = after_word + 1;
                 while (ws(*p))
@@ -1675,8 +1712,9 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
                     ++p;
                 for (;;) {
                     if (group_count == SB_GRID_COLUMNS ||
-                        !grid_track(&p, &group[group_count++]))
+                        !grid_track(&p, &group[group_count], &group_min[group_count]))
                         return 0;
+                    ++group_count;
                     if (*p == ')')
                         break;
                     if (!ws(*p))
@@ -1690,11 +1728,15 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
                 if (repeats * group_count > SB_GRID_COLUMNS - count)
                     return 0;
                 for (int i = 0; i < repeats; ++i)
-                    for (int j = 0; j < group_count; ++j)
-                        tracks[count++] = group[j];
+                    for (int j = 0; j < group_count; ++j) {
+                        tracks[count] = group[j];
+                        minima[count++] = group_min[j];
+                    }
             } else {
-                if (count == SB_GRID_COLUMNS || !grid_track(&p, &tracks[count++]))
+                if (count == SB_GRID_COLUMNS ||
+                    !grid_track(&p, &tracks[count], &minima[count]))
                     return 0;
+                ++count;
             }
             if (*p && !ws(*p))
                 return 0;
@@ -2810,10 +2852,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case GRID_COLUMNS:
             s->grid_count = (uint8_t)d->value;
             memcpy(s->grid_columns, d->tracks, sizeof(s->grid_columns));
+            memcpy(s->grid_column_min, d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_column_min));
             break;
         case GRID_ROWS:
             s->grid_row_count = (uint8_t)d->value;
             memcpy(s->grid_rows, d->tracks, sizeof(s->grid_rows));
+            memcpy(s->grid_row_min, d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_row_min));
             break;
         case FLEX_GROW:
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;
