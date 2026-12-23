@@ -6,22 +6,27 @@
 
 /* Only audited, self-contained rel=match pairs. See docs/implementation-plan.md
  * for the pin, unsupported features and how to run without baseline checking. */
-enum { WIDTH = 800, HEIGHT = 600, PIXELS = WIDTH * HEIGHT };
+enum { WIDTH = 800, HEIGHT = 600 };
 typedef enum { PASS, FAIL, SKIP } result;
 typedef struct pair pair;
-static void solid_blocks(const pair *p, const uint32_t *reference);
-static void wrapped_rows(const pair *p, const uint32_t *reference);
+static void solid_blocks(const pair *p, const uint32_t *reference, int height);
+static void wrapped_rows(const pair *p, const uint32_t *reference, int height);
+static void decorated_rows(const pair *p, const uint32_t *reference, int height);
 struct pair {
     const char *test, *reference;
     result baseline;
     const char *skip;
-    void (*validate)(const pair *, const uint32_t *);
+    void (*validate)(const pair *, const uint32_t *, int);
     uint32_t left, right; /* Guard against a blank or incorrectly painted reference. */
     int width, height;
 };
 #define GREEN_SQUARE(test) \
     {"css/css-color/" test ".html", "css/css-color/greensquare-ref.html", \
      PASS, NULL, solid_blocks, 0x008000, 0x008000, 192, 192}
+#define DECORATION(test, color, min_width, lines) \
+    {"css/css-text-decor/text-decoration-" test ".html", \
+     "css/css-text-decor/reference/text-decoration-" test "-ref.html", \
+     PASS, NULL, decorated_rows, color, 0, min_width, lines}
 static const pair cases[] = {
     /* CSS Color 4 uses two 12em by 6em blocks against a 12em square.
      * Check the actual colored area as well as equality: ignoring em
@@ -68,12 +73,17 @@ static const pair cases[] = {
     {"css/css-text/white-space/white-space-wrap-after-nowrap-001.html",
      "css/css-text/white-space/reference/white-space-wrap-after-nowrap-001-ref.html",
      PASS, NULL, wrapped_rows, 0x0000ff, 0x000000, 104, 36},
+    DECORATION("line", 0x000000, 100, 12),
+    DECORATION("shorthands-001", 0x008000, 40, 1),
+    DECORATION("subelements-004", 0x0000ff, 700, 2),
+    DECORATION("subelements-005", 0x000000, 200, 2),
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
      SKIP, "XHTML reference requires XML and CDATA", NULL, 0, 0, 0, 0}
 };
 #undef GREEN_SQUARE
+#undef DECORATION
 
-static void render(const char *root, const char *path, uint32_t *pixels) {
+static sb_view *load(const char *root, const char *path, int skip) {
     char filename[4096], bytes[65536];
     int n = snprintf(filename, sizeof(filename), "%s/%s", root, path);
     assert(n > 0 && (size_t)n < sizeof(filename));
@@ -82,18 +92,22 @@ static void render(const char *root, const char *path, uint32_t *pixels) {
     size_t length = fread(bytes, 1, sizeof(bytes), fp);
     assert(length && !ferror(fp) && feof(fp));
     fclose(fp);
-    if (!pixels) return;
+    if (skip) return NULL;
     sb_view *v = sb_srvrui_create(NULL);
-    struct desk_canvas canvas;
     assert(v && !sb_view_load_html(v, bytes, length) && !sb_view_layout(v, WIDTH));
-    assert(!desk_canvas_init(&canvas, pixels, WIDTH, HEIGHT, WIDTH));
+    return v;
+}
+
+static void render(sb_view *v, uint32_t *pixels, int height) {
+    struct desk_canvas canvas;
+    assert(!desk_canvas_init(&canvas, pixels, WIDTH, height, WIDTH));
     assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
     sb_view_destroy(v);
 }
 
-static void solid_blocks(const pair *p, const uint32_t *reference) {
+static void solid_blocks(const pair *p, const uint32_t *reference, int height) {
     int start = -1, colored = 0;
-    for (int i = 0; i < PIXELS; ++i) {
+    for (int i = 0; i < WIDTH * height; ++i) {
         assert(reference[i] != 0xff0000);
         if (reference[i] == p->left || reference[i] == p->right) {
             if (start < 0) start = i;
@@ -108,7 +122,8 @@ static void solid_blocks(const pair *p, const uint32_t *reference) {
 
 /* Six 10ch digit boxes and two 1em ideograph boxes. Verify the two-pixel
  * border and ink on both lines in every row, independently of equality. */
-static void wrapped_rows(const pair *p, const uint32_t *reference) {
+static void wrapped_rows(const pair *p, const uint32_t *reference, int height) {
+    assert(height >= 8 * p->height);
     for (int row = 0; row < 8; ++row) {
         int width = row < 6 ? p->width : 20;
         int ink[2] = {0};
@@ -125,21 +140,43 @@ static void wrapped_rows(const pair *p, const uint32_t *reference) {
     }
 }
 
+/* Require long continuous strokes in the reference. Equality by itself
+ * cannot detect an engine ignoring both shorthand and longhand declarations. */
+static void decorated_rows(const pair *p, const uint32_t *reference, int height) {
+    int lines = 0;
+    for (int y = 0; y < height; ++y) {
+        int length = 0;
+        for (int x = 0; x < WIDTH; ++x) {
+            if (reference[y * WIDTH + x] == p->left) ++length;
+            else length = 0;
+            if (length >= p->width) { ++lines; break; }
+        }
+    }
+    if (lines != p->height)
+        fprintf(stderr, "%s expected %d decoration lines, found %d\n", p->test, p->height, lines);
+    assert(lines == p->height);
+}
+
 static result compare(const char *root, const pair *p) {
+    sb_view *test = load(root, p->test, p->skip != NULL);
+    sb_view *ref = load(root, p->reference, p->skip != NULL);
     if (p->skip) {
-        render(root, p->test, NULL);
-        render(root, p->reference, NULL);
         printf("SKIP %s (%s)\n", p->test, p->skip);
         return SKIP;
     }
-    uint32_t *actual = malloc(PIXELS * sizeof(*actual));
-    uint32_t *reference = malloc(PIXELS * sizeof(*reference));
+    /* Include the end of tall test pages, including late cascade cases. */
+    int height = HEIGHT;
+    if (sb_view_height(test) > height) height = sb_view_height(test);
+    if (sb_view_height(ref) > height) height = sb_view_height(ref);
+    assert(height <= 4096);
+    uint32_t *actual = malloc(WIDTH * height * sizeof(*actual));
+    uint32_t *reference = malloc(WIDTH * height * sizeof(*reference));
     assert(actual && reference);
-    render(root, p->test, actual);
-    render(root, p->reference, reference);
-    p->validate(p, reference);
+    render(test, actual, height);
+    render(ref, reference, height);
+    p->validate(p, reference, height);
     int differences = 0;
-    for (int i = 0; i < PIXELS; ++i)
+    for (int i = 0; i < WIDTH * height; ++i)
         if (actual[i] != reference[i]) ++differences;
     free(reference);
     free(actual);
