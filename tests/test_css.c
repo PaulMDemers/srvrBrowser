@@ -222,6 +222,68 @@ static void whitespace_modes(sb_view *view) {
     assert(n[7].style.pre && !n[7].style.pre_line && !n[7].style.nowrap);
     sb_release(&doc.arena);
 }
+static void decoration_modes(sb_view *view) {
+    sb_node n[15];
+    sb_document doc = {.nodes = n, .count = 15};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "a", 0); node(&n[2], "span", 1);
+    node(&n[3], "span", 2); node(&n[4], NULL, 3); node(&n[5], "span", 3);
+    node(&n[6], "a", 0); node(&n[7], "a", 0); node(&n[8], "u", 0);
+    node(&n[9], "ins", 0); node(&n[10], "s", 0); node(&n[11], "strike", 0);
+    node(&n[12], "del", 0); node(&n[13], "style", 0); node(&n[14], NULL, 13);
+    n[13].first = 14; n[1].href = "#"; n[6].href = "";
+    n[1].inline_css = "color:red; text-decoration-color:green";
+    n[2].inline_css = "color:blue; text-decoration:none";
+    n[3].inline_css = "text-decoration:solid overline currentColor";
+    n[5].inline_css = "position:absolute; text-decoration:line-through orange";
+    n[6].inline_css = "text-decoration:none";
+    assert(!sb_style_document(&doc));
+    assert(n[1].style.decoration_line == SB_UNDERLINE && n[1].style.decoration_colors[0] == 0x008000);
+    assert(!n[2].style.decoration_line && n[2].style.decorations == SB_UNDERLINE &&
+           n[2].style.decoration_colors[0] == 0x008000);
+    assert(n[3].style.decoration_line == SB_OVERLINE &&
+           n[3].style.decorations == (SB_UNDERLINE | SB_OVERLINE) &&
+           n[3].style.decoration_colors[0] == 0x008000 && n[3].style.decoration_colors[1] == 0x0000ff);
+    assert(n[4].style.decorations == n[3].style.decorations && n[4].style.decoration_colors[1] == 0x0000ff);
+    assert(n[5].style.decorations == SB_LINE_THROUGH && n[5].style.decoration_colors[2] == 0xffa500);
+    assert(!n[6].style.decorations && !n[7].style.decorations);
+    assert(n[8].style.decorations == SB_UNDERLINE && n[9].style.decorations == SB_UNDERLINE);
+    for (int i = 10; i <= 12; ++i) assert(n[i].style.decorations == SB_LINE_THROUGH);
+    n[3].inline_css = "text-decoration-color:red; text-decoration:underline overline; color:blue;"
+                      "text-decoration:underline none red; text-decoration-line:underline underline";
+    assert(!sb_style_document(&doc));
+    assert(n[3].style.decoration_line == (SB_UNDERLINE | SB_OVERLINE) &&
+           n[3].style.decoration_color == 0x0000ff && n[3].style.decoration_colors[0] == 0x0000ff &&
+           n[3].style.decoration_colors[1] == 0x0000ff);
+    n[3].inline_css = "text-decoration:underline red; text-decoration-color:green !important;"
+                      "text-decoration:line-through blue; text-decoration-color:rgba(1,2,3,.5)";
+    assert(!sb_style_document(&doc));
+    assert(n[3].style.decoration_line == SB_LINE_THROUGH && n[3].style.decoration_color == 0x008000 &&
+           n[3].style.decoration_colors[0] == 0x008000 && n[3].style.decoration_colors[2] == 0x008000);
+    n[3].inline_css = "text-decoration-line:underline overline line-through !important;"
+                      "text-decoration:none blue; text-decoration-color:currentColor; color:red";
+    assert(!sb_style_document(&doc));
+    assert(n[3].style.decoration_line == (SB_UNDERLINE | SB_OVERLINE | SB_LINE_THROUGH) &&
+           n[3].style.decoration_color == 0xff0000 && n[3].style.decoration_colors[2] == 0xff0000);
+    n[3].inline_css = "text-decoration:green underline auto; text-decoration:red overline auto auto";
+    assert(!sb_style_document(&doc) && n[3].style.decoration_line == SB_UNDERLINE &&
+           n[3].style.decoration_color == 0x008000);
+    n[3].inline_css = "text-decoration:underline red; text-decoration:overline blue underline;"
+                      "text-decoration:overline solid underline; text-decoration:overline auto underline";
+    assert(!sb_style_document(&doc) && n[3].style.decoration_line == SB_UNDERLINE &&
+           n[3].style.decoration_color == 0xff0000);
+    n[3].inline_css = "text-decoration:blue solid auto blink underline overline;"
+                      "text-decoration:blink blink red; text-decoration-line:blink blink;"
+                      "text-decoration-line:none blink";
+    assert(!sb_style_document(&doc) && n[3].style.decoration_line == (SB_UNDERLINE | SB_OVERLINE) &&
+           n[3].style.decoration_color == 0x0000ff);
+    n[3].inline_css = "text-decoration-line:underline blink; text-decoration-line:blink none";
+    assert(!sb_style_document(&doc) && n[3].style.decoration_line == SB_UNDERLINE);
+    n[3].inline_css = "text-decoration-line:blink";
+    assert(!sb_style_document(&doc) && !n[3].style.decoration_line &&
+           n[3].style.decorations == SB_UNDERLINE);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -231,6 +293,7 @@ int main(void) {
     view.limits.memory_bytes = 1024 * 1024;
     structural_selectors(&view);
     whitespace_modes(&view);
+    decoration_modes(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;

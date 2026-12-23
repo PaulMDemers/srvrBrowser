@@ -15,6 +15,7 @@ typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
 typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT } sb_text_align;
 enum { SB_GRID_COLUMNS = 8 };
+enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
 enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
@@ -31,6 +32,8 @@ typedef struct {
     sb_text_align text_align;
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
+    uint32_t decoration_color, decoration_colors[3]; /* Originating underline, overline, strike colors. */
+    uint8_t decoration_line, decorations; /* Own lines and those propagated through this box. */
     bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
     sb_background_clip background_clip;
     uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */

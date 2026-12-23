@@ -87,17 +87,22 @@ enum {
     BORDER,
     BORDER_STYLE,
     BORDER_COLOR,
+    DECORATION_LINE,
+    DECORATION_COLOR,
     PROPERTIES,
     BACKGROUND_SHORTHAND,
     MARGIN_SHORTHAND,
     PADDING_SHORTHAND,
     BORDER_SHORTHAND,
+    DECORATION_SHORTHAND,
     OBJECT_POSITION,
     GAP_SHORTHAND
 };
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, FLEX_AUTO_BASIS = 1 << 16 };
 enum { ALIGN_INHERIT = 3 };
 enum { SPACE_NORMAL, SPACE_PRE, SPACE_NOWRAP, SPACE_PRE_LINE, SPACE_INHERIT };
+/* Parse the legacy blink token for validity without scheduling blinking. */
+enum { DECORATION_BLINK = 8 };
 static int ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
 static char *trim(char *s) {
     char *e;
@@ -241,6 +246,36 @@ static int border_style_value(const char *s, int *out) {
     if (eq_ascii(s, "solid")) *out = 1;
     else if (eq_ascii(s, "none") || eq_ascii(s, "hidden")) *out = 0;
     else return 0;
+    return 1;
+}
+static int decoration_piece(const char *s) {
+    if (eq_ascii(s, "underline")) return SB_UNDERLINE;
+    if (eq_ascii(s, "overline")) return SB_OVERLINE;
+    if (eq_ascii(s, "line-through")) return SB_LINE_THROUGH;
+    if (eq_ascii(s, "blink")) return DECORATION_BLINK;
+    if (eq_ascii(s, "none")) return -1;
+    return 0;
+}
+static int decoration_line_value(const char *s, int *out) {
+    int bits = 0, none = 0, count = 0;
+    while (*s) {
+        while (ws(*s)) ++s;
+        if (!*s) break;
+        char word[32];
+        size_t n = 0;
+        while (*s && !ws(*s)) {
+            if (n + 1 == sizeof word) return 0;
+            word[n++] = *s++;
+        }
+        word[n] = 0;
+        int bit = decoration_piece(word);
+        if (!bit || (bit < 0 && count) || (bit > 0 && (none || (bits & bit)))) return 0;
+        if (bit < 0) none = 1;
+        else bits |= bit;
+        ++count;
+    }
+    if (!count) return 0;
+    *out = bits & ~DECORATION_BLINK;
     return 1;
 }
 /* Relative sizes are encoded in hundredths so declarations remain
@@ -489,6 +524,8 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
 }
 
 static int value(int prop, const char *s, int *out) {
+    if (prop == DECORATION_LINE) return decoration_line_value(s, out);
+    if (prop == DECORATION_COLOR) return value(COLOR, s, out);
     if (prop == BACKGROUND_CLIP) {
         if (eq_ascii(s, "border-box")) *out = SB_BACKGROUND_BORDER;
         else if (eq_ascii(s, "padding-box")) *out = SB_BACKGROUND_PADDING;
@@ -779,7 +816,10 @@ static int property(const char *s) {
                  {"border", BORDER_SHORTHAND},
                  {"border-width", BORDER},
                  {"border-style", BORDER_STYLE},
-                 {"border-color", BORDER_COLOR}};
+                 {"border-color", BORDER_COLOR},
+                 {"text-decoration", DECORATION_SHORTHAND},
+                 {"text-decoration-line", DECORATION_LINE},
+                 {"text-decoration-color", DECORATION_COLOR}};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
         if (eq_ascii(s, names[i].name))
             return names[i].prop;
@@ -827,14 +867,14 @@ static int background_shorthand(sb_arena *a, decl **first, const char *v, int im
 }
 /* Tokenize the supported shorthands before applying any component. */
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
-    char *tokens[5];
+    char *tokens[7];
     int count = 0, values[4];
     while (*v) {
         while (ws(*v))
             ++v;
         if (!*v)
             break;
-        if (count == 5)
+        if (count == 7)
             return 0;
         tokens[count++] = v;
         int depth = 0;
@@ -845,6 +885,39 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         }
         if (*v)
             *v++ = 0;
+    }
+    if (p == DECORATION_SHORTHAND) {
+        int bits = 0, none = 0, has_line = 0, line_closed = 0, has_color = 0;
+        int solid = 0, automatic = 0, color = 0;
+        color_kind kind = COLOR_CURRENT;
+        if (!count) return 0;
+        for (int i = 0; i < count; ++i) {
+            int bit = decoration_piece(tokens[i]);
+            if (bit) {
+                if (line_closed || (bit < 0 && has_line) ||
+                    (bit > 0 && (none || (bits & bit)))) return 0;
+                if (bit < 0) none = 1;
+                else bits |= bit;
+                has_line = 1;
+            } else if (eq_ascii(tokens[i], "solid") && !solid) {
+                if (has_line) line_closed = 1;
+                solid = 1;
+            } else if (eq_ascii(tokens[i], "auto") && !automatic) {
+                if (has_line) line_closed = 1;
+                automatic = 1;
+            } else if (!has_color && eq_ascii(tokens[i], "currentcolor")) {
+                if (has_line) line_closed = 1;
+                has_color = 1;
+            } else if (!has_color && value(DECORATION_COLOR, tokens[i], &color)) {
+                if (has_line) line_closed = 1;
+                has_color = 1;
+                kind = COLOR_EXPLICIT;
+            } else return 0;
+        }
+        if (set_declaration(a, first, DECORATION_LINE, bits & ~DECORATION_BLINK, imp, NULL) ||
+            set_color_declaration(a, first, DECORATION_COLOR, color, imp, kind))
+            return -1;
+        return 0;
     }
     if (p == GAP_SHORTHAND) {
         if (count < 1 || count > 2 || !length_value(tokens[0], 0, &values[0]))
@@ -1047,13 +1120,14 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             if (p == BACKGROUND_SHORTHAND && background_shorthand(a, &first, v, imp))
                 *failed = 1;
             else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == BORDER_SHORTHAND ||
+                 p == DECORATION_SHORTHAND ||
                  p == OBJECT_POSITION ||
                  p == GAP_SHORTHAND) &&
                 shorthand(a, &first, p, v, imp))
                 *failed = 1;
             else if ((p == GRID_COLUMNS || p == GRID_ROWS) && grid_value(a, &first, p, v, imp))
                 *failed = 1;
-            else if ((p == COLOR || p == BACKGROUND || p == BORDER_COLOR) &&
+            else if ((p == COLOR || p == BACKGROUND || p == BORDER_COLOR || p == DECORATION_COLOR) &&
                      eq_ascii(v, "currentcolor")) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_CURRENT))
                     *failed = 1;
@@ -1663,6 +1737,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->border_color = (uint32_t)d->value & UINT32_C(0xffffff);
             s->border_transparency = (uint8_t)((uint32_t)d->value >> 24);
             break;
+        case DECORATION_LINE:
+            s->decoration_line = (uint8_t)d->value;
+            break;
+        case DECORATION_COLOR:
+            s->decoration_color = (uint32_t)d->value;
+            break;
         }
     }
     return 0;
@@ -1797,8 +1877,13 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 s->width = n->hint_width;
                 s->height = n->hint_height;
             }
-            if (!strcmp(n->tag, "a") && n->href)
+            if (!strcmp(n->tag, "a") && n->href) {
                 s->color = 0x1459aa;
+                s->decoration_line = SB_UNDERLINE;
+            } else if (!strcmp(n->tag, "u") || !strcmp(n->tag, "ins"))
+                s->decoration_line = SB_UNDERLINE;
+            else if (!strcmp(n->tag, "s") || !strcmp(n->tag, "strike") || !strcmp(n->tag, "del"))
+                s->decoration_line = SB_LINE_THROUGH;
             /* The HTML hidden state supplies a default that author display can override. */
             if (n->hidden)
                 s->display = SB_NONE;
@@ -1871,6 +1956,20 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 (!strcmp(n->tag, "select") && !n->choice) ||
                 (!strcmp(n->tag, "input") && !n->checkbox && !n->field && !n->button))
                 s->display = SB_NONE;
+        }
+        if (!ranks[DECORATION_COLOR].set || ranks[DECORATION_COLOR].color_kind == COLOR_CURRENT)
+            s->decoration_color = s->color;
+        if (i && s->position != SB_ABSOLUTE) {
+            const sb_style *p = &doc->nodes[n->parent].style;
+            s->decorations = p->decorations;
+            memcpy(s->decoration_colors, p->decoration_colors, sizeof s->decoration_colors);
+        }
+        static const uint8_t lines[] = {SB_UNDERLINE, SB_OVERLINE, SB_LINE_THROUGH};
+        for (size_t line = 0; line < sizeof lines / sizeof lines[0]; ++line) {
+            if (s->decoration_line & lines[line]) {
+                s->decorations |= lines[line];
+                s->decoration_colors[line] = s->decoration_color;
+            }
         }
     }
     result = 0;

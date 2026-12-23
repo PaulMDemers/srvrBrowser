@@ -300,6 +300,45 @@ static void loop_whitespace_paint(void) {
     sb_view_destroy(view);
 }
 
+/* Publish both the exponentiation result and the winning line style.
+ * HTML defaults on the reference page take a separate cascade path. */
+static void power_decoration_paint(void) {
+    const char *html = "<style>.initial{text-decoration:underline}"
+                       ".done{text-decoration:line-through solid green}</style>"
+                       "<p class=initial id=report>Pending</p>";
+    const char *script = "function update(){let item={amount:2};item.amount **= 3 ** 2;"
+                         "let report=document.getElementById('report');"
+                         "report.textContent='Total '+item.amount;report.className='done';}";
+    const char *refs[] = {"<p><u>Pending</u></p>",
+                          "<p><del style='text-decoration-color:green'>Total 512</del></p>"};
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *v = page(html, frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(v, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    for (size_t step = 0; step < 2; ++step) {
+        if (step) {
+            assert(sb_script_realm_call(realm, "update", 6, &result) == SB_SCRIPT_OK);
+            sb_script_result_dispose(&result);
+            assert(!strcmp(sb_view_text(v), "Pending"));
+            assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+        }
+        sb_view *expected = page(refs[step], frame.w);
+        assert(!strcmp(sb_view_text(v), sb_view_text(expected)));
+        paint(v, frame, pixels);
+        paint(expected, frame, reference);
+        assert(!memcmp(pixels, reference, sizeof pixels));
+        int green = 0;
+        for (int i = 0; i < WIDTH * HEIGHT; ++i)
+            if (pixels[i] == 0x008000) ++green;
+        assert(step ? green > 40 : green == 0);
+        sb_view_destroy(expected);
+    }
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(v);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -457,6 +496,7 @@ int main(int argc, char **argv) {
     for_current_color_paint();
     structural_update_paint();
     loop_whitespace_paint();
+    power_decoration_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }
