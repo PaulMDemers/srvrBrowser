@@ -20,7 +20,7 @@ ctest --test-dir build --output-on-failure
 
 Try `./build/srvr-browser examples/harbour.html` for clickable fragments. Press Tab or Shift+Tab to focus a link and Enter to follow it. Try `./build/srvr-browser examples/night-train.html` for a longer article. Resize the window to reflow the text. Scroll with the wheel, arrow keys, Page Up or Page Down. Outside form controls, Space and Shift+Space also scroll, and Home and End jump to the limits. The viewer chooses 1× or 2× backing at startup. To override it, pass `--density 1` or `--density 2` before the path.
 
-Run `./build/test_wpt_baseline third_party/wpt` to compare the [pinned rendering tests](docs/implementation-plan.md#pinned-reftest-baseline) offline. The runner compares each supported pair at 1× and 2×, reports pixel differences and explains skips. For [HTML, CSS, JavaScript and DOM coverage](docs/implementation-plan.md#parallel-specification-work), run `ctest --test-dir build -R '^(html|page|css|alpha_paint|background_clip|image|script|script_unary|script_mutation|script_paint|wpt_baseline)$' --output-on-failure`.
+Run `./build/test_wpt_baseline third_party/wpt` to compare the [pinned rendering tests](docs/implementation-plan.md#pinned-reftest-baseline) offline. The runner compares 110 pairs at 1× and 2×, including [static XHTML references](docs/implementation-plan.md#static-xhtml-input), and reports pixel differences. For [HTML, CSS, JavaScript and DOM coverage](docs/implementation-plan.md#parallel-specification-work), run `ctest --test-dir build -R '^(html|xhtml|page|css|negative_margin|visible_overflow|alpha_paint|background_clip|image|script|script_unary|script_mutation|script_paint|wpt_baseline)$' --output-on-failure`.
 
 ## Zoom and reading controls
 
