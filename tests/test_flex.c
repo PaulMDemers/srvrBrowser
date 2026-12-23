@@ -32,6 +32,77 @@ static const sb_command *link_text(const sb_view *v, size_t link) {
     assert(!"missing link text");
     return NULL;
 }
+static void cross_alignment_checks(void) {
+    const char *values[] = {"start", "center", "end"};
+    const int expected[] = {5, 35, 65};
+    for (size_t k = 0; k < 3; ++k) {
+        char html[512];
+        snprintf(html, sizeof html, "<div style='display:flex;width:100px;height:100px;align-items:%s'>"
+                 "<div id=a style='width:40px;height:20px;margin-top:5px;margin-bottom:15px;"
+                 "background:#aa0000;overflow:hidden'><a id=link href='#x'>X</a></div></div>", values[k]);
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 120));
+        const sb_command *box = fill(v, by_id(v, "a"), 0xaa0000);
+        const sb_command *link = link_text(v, by_id(v, "link"));
+        assert(box->y == expected[k] && box->h == 20 && link->y == expected[k]);
+        assert(sb_view_link_at(v, link->x, link->y) == by_id(v, "link"));
+        sb_view_destroy(v);
+    }
+    const char *html = "<div style='display:flex;width:100px;height:80px;align-items:end'>"
+                       "<div id=a style='width:10px;height:20px;margin-top:auto;background:#aa0000'></div>"
+                       "<div id=b style='width:10px;height:20px;margin-bottom:auto;background:#00aa00'></div>"
+                       "<div id=c style='width:10px;height:20px;margin-top:auto;margin-bottom:auto;"
+                       "align-self:start;background:#0000aa'></div>"
+                       "<div id=d style='width:10px;height:20px;align-self:center;background:#aaaa00'></div>"
+                       "<div id=e style='width:10px;align-self:stretch;background:#00aaaa'></div></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->y == 60);
+    assert(fill(v, by_id(v, "b"), 0x00aa00)->y == 0);
+    assert(fill(v, by_id(v, "c"), 0x0000aa)->y == 30);
+    assert(fill(v, by_id(v, "d"), 0xaaaa00)->y == 30);
+    assert(fill(v, by_id(v, "e"), 0x00aaaa)->h == 80);
+    sb_view_destroy(v);
+    html = "<div style='display:flex;width:40px;height:10px;align-items:center'>"
+           "<div id=a style='width:20px;height:20px;background:#aa0000'></div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->y == -5);
+    sb_view_destroy(v);
+    html = "<div style='display:flex;width:60px;height:80px;align-items:center'>"
+           "<div id=a style='width:40px;height:20px;background:#aa0000;overflow:hidden'>"
+           "<div style='position:relative;top:2px'><a id=link href='#x'>X</a></div></div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->y == 30);
+    const sb_command *link = link_text(v, by_id(v, "link"));
+    assert(link->y == 32 && sb_view_link_at(v, link->x, link->y) == by_id(v, "link"));
+    sb_view_destroy(v);
+}
+static void main_auto_margins(void) {
+    /* 130px minus three 20px items and two 5px gaps leaves 20px for
+     * each of three auto margins. The hidden item contributes none. */
+    const char *html = "<style>div{display:flex;gap:5px;justify-content:end}"
+                       "a{width:20px;background:blue}#a{margin-right:auto}"
+                       "#b{margin:0 auto}#grow{flex:1}#tail{margin-left:auto}</style>"
+                       "<div><a id=a>A</a><span hidden style='margin:auto'></span>"
+                       "<a id=b href='#x'>B</a><a id=c>C</a></div>"
+                       "<div><a id=grow>G</a><a id=tail>T</a></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 130));
+    size_t b = by_id(v, "b");
+    assert(fill(v, by_id(v, "a"), 0xff)->x == 0);
+    assert(fill(v, b, 0xff)->x == 65 && fill(v, by_id(v, "c"), 0xff)->x == 110);
+    assert(sb_view_link_at(v, 65, 1) == b && !sb_view_link_at(v, 64, 1));
+    assert(fill(v, by_id(v, "grow"), 0xff)->w == 105);
+    assert(fill(v, by_id(v, "tail"), 0xff)->x == 110);
+    assert(!sb_view_layout(v, 131));
+    assert(fill(v, b, 0xff)->x == 66 && fill(v, by_id(v, "c"), 0xff)->x == 111);
+    assert(!sb_view_layout(v, 60));
+    assert(fill(v, b, 0xff)->x == 25 && fill(v, by_id(v, "c"), 0xff)->x == 50);
+    sb_view_destroy(v);
+}
+
 static void justify_checks(void) {
     const char *values[] = {"start", "end", "center", "space-between", "space-around", "space-evenly"};
     const int positions[][3] = {{0,15,30}, {60,75,90}, {30,45,60},
@@ -104,6 +175,8 @@ static void asymmetric_padding_check(void) {
     sb_view_destroy(v);
 }
 int main(void) {
+    cross_alignment_checks();
+    main_auto_margins();
     justify_checks();
     asymmetric_padding_check();
     const char *html =

@@ -59,6 +59,10 @@ enum {
     GRID_ROWS,
     FLEX,
     JUSTIFY_CONTENT,
+    ALIGN_ITEMS,
+    ALIGN_SELF,
+    JUSTIFY_ITEMS,
+    JUSTIFY_SELF,
     PADDING_TOP,
     PADDING_RIGHT,
     PADDING_BOTTOM,
@@ -100,6 +104,8 @@ enum {
     PADDING_SHORTHAND,
     BORDER_SHORTHAND,
     DECORATION_SHORTHAND,
+    PLACE_ITEMS,
+    PLACE_SELF,
     OBJECT_POSITION,
     GAP_SHORTHAND
 };
@@ -566,6 +572,24 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
 }
 
 static int value(int prop, const char *s, int *out) {
+    if (prop == ALIGN_ITEMS || prop == ALIGN_SELF || prop == JUSTIFY_ITEMS || prop == JUSTIFY_SELF) {
+        bool self = prop == ALIGN_SELF || prop == JUSTIFY_SELF;
+        bool justify = prop == JUSTIFY_ITEMS || prop == JUSTIFY_SELF;
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset"))
+            *out = self ? SB_ITEM_AUTO : SB_ITEM_STRETCH;
+        else if (eq_ascii(s, "inherit")) *out = -1;
+        else if (eq_ascii(s, "normal") || eq_ascii(s, "stretch")) *out = SB_ITEM_STRETCH;
+        else if (eq_ascii(s, "start") || eq_ascii(s, "flex-start") || eq_ascii(s, "self-start") ||
+                 (justify && eq_ascii(s, "left")))
+            *out = SB_ITEM_START;
+        else if (eq_ascii(s, "end") || eq_ascii(s, "flex-end") || eq_ascii(s, "self-end") ||
+                 (justify && eq_ascii(s, "right")))
+            *out = SB_ITEM_END;
+        else if (eq_ascii(s, "center")) *out = SB_ITEM_CENTER;
+        else if (self && eq_ascii(s, "auto")) *out = SB_ITEM_AUTO;
+        else return 0;
+        return 1;
+    }
     if (prop == JUSTIFY_CONTENT) {
         if (eq_ascii(s, "normal") || eq_ascii(s, "stretch") || eq_ascii(s, "start") ||
             eq_ascii(s, "flex-start") || eq_ascii(s, "left") || eq_ascii(s, "initial") ||
@@ -611,7 +635,8 @@ static int value(int prop, const char *s, int *out) {
                      {"purple", 0x800080}, {"fuchsia", 0xff00ff}, {"green", 0x008000},
                      {"lime", 0x00ff00},   {"olive", 0x808000},   {"yellow", 0xffff00},
                      {"navy", 0x000080},   {"blue", 0x0000ff},    {"teal", 0x008080},
-                     {"aqua", 0x00ffff},   {"orange", 0xffa500},  {"gold", 0xffd700}};
+                     {"aqua", 0x00ffff},   {"orange", 0xffa500},  {"gold", 0xffd700},
+                     {"pink", 0xffc0cb},   {"lightblue", 0xadd8e6}};
         for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i) {
             if (eq_ascii(s, named[i].name)) {
                 *out = named[i].rgb;
@@ -784,8 +809,14 @@ static int value(int prop, const char *s, int *out) {
             if (*s == '-')
                 sign = -1;
             ++s;
+            if (*s == '+' || *s == '-') return 0;
         }
         if (prop != Z_INDEX) {
+            if (font_value(s, 0, &n) &&
+                ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
+                *out = n * sign;
+                return 1;
+            }
             if (!length_value(s, 0, &n))
                 return 0;
         } else {
@@ -851,6 +882,12 @@ static int property(const char *s) {
                  {"grid-template-rows", GRID_ROWS},
                  {"flex", FLEX},
                  {"justify-content", JUSTIFY_CONTENT},
+                 {"align-items", ALIGN_ITEMS},
+                 {"align-self", ALIGN_SELF},
+                 {"justify-items", JUSTIFY_ITEMS},
+                 {"justify-self", JUSTIFY_SELF},
+                 {"place-items", PLACE_ITEMS},
+                 {"place-self", PLACE_SELF},
                  {"padding", PADDING_SHORTHAND},
                  {"padding-top", PADDING_TOP},
                  {"padding-right", PADDING_RIGHT},
@@ -1056,6 +1093,19 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         }
         if (*v)
             *v++ = 0;
+    }
+    if (p == PLACE_ITEMS || p == PLACE_SELF) {
+        int align = p == PLACE_ITEMS ? ALIGN_ITEMS : ALIGN_SELF;
+        int justify = p == PLACE_ITEMS ? JUSTIFY_ITEMS : JUSTIFY_SELF;
+        if (count < 1 || count > 2) return 0;
+        if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
+                           eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
+                           eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
+        if (!value(align, tokens[0], &values[0]) ||
+            !value(justify, tokens[count - 1], &values[1])) return 0;
+        if (set_declaration(a, first, align, values[0], imp, NULL) ||
+            set_declaration(a, first, justify, values[1], imp, NULL)) return -1;
+        return 0;
     }
     if (p == DECORATION_SHORTHAND) {
         int bits = 0, none = 0, has_line = 0, line_closed = 0, has_color = 0;
@@ -1293,7 +1343,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
             else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == BORDER_SHORTHAND ||
-                 p == DECORATION_SHORTHAND ||
+                 p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF ||
                  p == OBJECT_POSITION ||
                  p == GAP_SHORTHAND) &&
                 shorthand(a, &first, p, v, imp))
@@ -1776,9 +1826,7 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
 }
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
-                 sb_text_align parent_align, sb_text_align parent_align_last,
-                 sb_background_clip parent_background_clip, sb_justify parent_justify,
-                 const sb_gradient *parent_gradient,
+                 const sb_style *parent,
                  int *line_raw, int *indent_raw, int *border_width, int *border_solid, sb_view *view,
                  sb_style_budget *budget) {
     for (; d; d = d->next) {
@@ -1806,12 +1854,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->has_background = s->background_transparency != 255;
             break;
         case BACKGROUND_IMAGE:
-            if (d->value < 0 && parent_gradient) s->gradient = *parent_gradient;
+            if (d->value < 0 && parent) s->gradient = parent->gradient;
             else if (d->gradient) s->gradient = *d->gradient;
             else memset(&s->gradient, 0, sizeof s->gradient);
             break;
         case BACKGROUND_CLIP:
-            s->background_clip = d->value < 0 ? parent_background_clip : (sb_background_clip)d->value;
+            s->background_clip = d->value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
+                                               : (sb_background_clip)d->value;
             break;
         case DISPLAY:
             s->flex_row = d->value == DISPLAY_FLEX;
@@ -1837,7 +1886,24 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
             break;
         case JUSTIFY_CONTENT:
-            s->justify_content = d->value < 0 ? parent_justify : (sb_justify)d->value;
+            s->justify_content = d->value < 0 ? (parent ? parent->justify_content : SB_JUSTIFY_START)
+                                             : (sb_justify)d->value;
+            break;
+        case ALIGN_ITEMS:
+            s->align_items = d->value < 0 ? (parent ? parent->align_items : SB_ITEM_STRETCH)
+                                         : (sb_item_align)d->value;
+            break;
+        case ALIGN_SELF:
+            s->align_self = d->value < 0 ? (parent ? parent->align_self : SB_ITEM_AUTO)
+                                        : (sb_item_align)d->value;
+            break;
+        case JUSTIFY_ITEMS:
+            s->justify_items = d->value < 0 ? (parent ? parent->justify_items : SB_ITEM_STRETCH)
+                                            : (sb_item_align)d->value;
+            break;
+        case JUSTIFY_SELF:
+            s->justify_self = d->value < 0 ? (parent ? parent->justify_self : SB_ITEM_AUTO)
+                                           : (sb_item_align)d->value;
             break;
         case PADDING_TOP:
         case PADDING_RIGHT:
@@ -1862,10 +1928,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->overflow_wrap = d->value == 2 ? parent_wrap : d->value != 0;
             break;
         case TEXT_ALIGN:
-            s->text_align = d->value == ALIGN_INHERIT ? parent_align : (sb_text_align)d->value;
+            s->text_align = d->value == ALIGN_INHERIT ? (parent ? parent->text_align : SB_ALIGN_LEFT)
+                                                    : (sb_text_align)d->value;
             break;
         case TEXT_ALIGN_LAST:
-            s->text_align_last = d->value < 0 ? parent_align_last : (sb_text_align)d->value;
+            s->text_align_last = d->value < 0 ? (parent ? parent->text_align_last : SB_ALIGN_AUTO)
+                                             : (sb_text_align)d->value;
             break;
         case TEXT_INDENT:
             *indent_raw = d->value;
@@ -2046,14 +2114,11 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         int parent_space = !parent ? SPACE_NORMAL : parent->pre ? SPACE_PRE :
                            parent->nowrap ? SPACE_NOWRAP : parent->pre_line ? SPACE_PRE_LINE : SPACE_NORMAL;
         bool parent_wrap = i && doc->nodes[n->parent].style.overflow_wrap;
-        sb_text_align parent_align = i ? doc->nodes[n->parent].style.text_align : SB_ALIGN_LEFT;
-        sb_text_align parent_align_last = i ? doc->nodes[n->parent].style.text_align_last : SB_ALIGN_AUTO;
-        sb_background_clip parent_background_clip =
-            i ? doc->nodes[n->parent].style.background_clip : SB_BACKGROUND_BORDER;
-        sb_justify parent_justify = i ? doc->nodes[n->parent].style.justify_content : SB_JUSTIFY_START;
         memset(s, 0, sizeof(*s));
         s->display = SB_INLINE;
         s->font_size = 16;
+        s->align_self = SB_ITEM_AUTO;
+        s->justify_self = SB_ITEM_AUTO;
         s->text_align_last = SB_ALIGN_AUTO;
         if (i) {
             s->color = doc->nodes[n->parent].style.color;
@@ -2062,8 +2127,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->nowrap = doc->nodes[n->parent].style.nowrap;
             s->pre_line = doc->nodes[n->parent].style.pre_line;
             s->overflow_wrap = parent_wrap;
-            s->text_align = parent_align;
-            s->text_align_last = parent_align_last;
+            s->text_align = parent->text_align;
+            s->text_align_last = parent->text_align_last;
             s->text_indent = doc->nodes[n->parent].style.text_indent;
             s->text_indent_percent = doc->nodes[n->parent].style.text_indent_percent;
             s->line_kind = doc->nodes[n->parent].style.line_kind;
@@ -2118,9 +2183,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 if (matched < 0)
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
-                                     parent_font, root_font, parent_color, parent_space, parent_wrap, parent_align,
-                                     parent_align_last, parent_background_clip, parent_justify,
-                                     i ? &doc->nodes[n->parent].style.gradient : NULL,
+                                     parent_font, root_font, parent_color, parent_space, parent_wrap, parent,
                                      &line_raw, &indent_raw, &border_width, &border_solid, view, budget))
                     goto done;
             }
@@ -2135,8 +2198,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 if (failed)
                     goto done;
                 if (apply(s, ranks, d, INT_MAX, &order, parent_font, root_font, parent_color,
-                          parent_space, parent_wrap, parent_align, parent_align_last, parent_background_clip,
-                          parent_justify, i ? &doc->nodes[n->parent].style.gradient : NULL,
+                          parent_space, parent_wrap, parent,
                           &line_raw, &indent_raw, &border_width, &border_solid,
                           view, budget))
                     goto done;
@@ -2175,6 +2237,11 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             for (int side = 0; side < 4; ++side) {
                 s->padding[side] = box_relative(s->padding[side], s->font_size, box_root, 0);
                 s->margin[side] = box_relative(s->margin[side], s->font_size, box_root, 0);
+                if (s->inset_mask & (1u << side)) {
+                    int raw = s->inset[side];
+                    s->inset[side] = raw < 0 ? -box_relative(-raw, s->font_size, box_root, 0)
+                                             : box_relative(raw, s->font_size, box_root, 0);
+                }
             }
             if ((s->position == SB_ABSOLUTE || (i && (doc->nodes[n->parent].style.flex_row ||
                                                       doc->nodes[n->parent].style.grid))) &&

@@ -422,6 +422,63 @@ static void prefixed_flex_paint(void) {
     sb_view_destroy(view);
 }
 
+/* A numeric-separator mask selects an align-self override. Compare against
+ * flex-start references with explicit margins before and after publication. */
+static void separator_align_self_paint(void) {
+    static const char html[] =
+        "<style>body{margin:0}.row{display:flex;align-items:start;"
+        "width:120px;height:80px;background:#eeeeee}"
+        ".item{width:30px;height:20px;background:#246b4a;color:#ffffff}"
+        ".end{align-self:end}.other{width:20px;height:20px;background:#194e87}</style>"
+        "<div class=row><div id=report class=item>0</div><div class=other></div></div>";
+    static const char before[] =
+        "<style>body{margin:0}.row{display:flex;align-items:start;"
+        "width:120px;height:80px;background:#eeeeee}"
+        ".item{width:30px;height:20px;background:#246b4a;color:#ffffff}"
+        ".other{width:20px;height:20px;background:#194e87}</style>"
+        "<div class=row><div class=item>0</div><div class=other></div></div>";
+    static const char after[] =
+        "<style>body{margin:0}.row{display:flex;align-items:start;"
+        "width:120px;height:80px;background:#eeeeee}"
+        ".item{width:30px;height:20px;margin-top:60px;background:#246b4a;color:#ffffff}"
+        ".other{width:20px;height:20px;background:#194e87}</style>"
+        "<div class=row><div class=item>4</div><div class=other></div></div>";
+    static const char script[] =
+        "function align(){let flags=0b0_100 | 0x0_0;"
+        "let report=document.getElementById('report');"
+        "if(flags & 0o0_4){report.textContent=''+flags; report.className='item end';}}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *view = page(html, frame.w), *reference_view = page(before, frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(strstr(sb_view_text(view), "0"));
+    paint(view, frame, pixels);
+    paint(reference_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 5) * WIDTH + frame.x + 25] == 0x246b4a);
+    assert(pixels[(frame.y + 65) * WIDTH + frame.x + 25] == 0xeeeeee);
+    sb_view_destroy(reference_view);
+
+    assert(sb_script_realm_call(realm, "align", 5, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(strstr(sb_view_text(view), "0"));
+    paint(view, frame, pixels);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "4"));
+    reference_view = page(after, frame.w);
+    paint(view, frame, pixels);
+    paint(reference_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 5) * WIDTH + frame.x + 25] == 0xeeeeee);
+    assert(pixels[(frame.y + 65) * WIDTH + frame.x + 25] == 0x246b4a);
+    sb_view_destroy(reference_view);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -582,6 +639,7 @@ int main(int argc, char **argv) {
     power_decoration_paint();
     bitwise_indent_paint();
     prefixed_flex_paint();
+    separator_align_self_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

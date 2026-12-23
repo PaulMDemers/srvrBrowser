@@ -18,6 +18,9 @@ typedef enum {
     SB_JUSTIFY_START, SB_JUSTIFY_END, SB_JUSTIFY_CENTER,
     SB_JUSTIFY_BETWEEN, SB_JUSTIFY_AROUND, SB_JUSTIFY_EVENLY
 } sb_justify;
+typedef enum {
+    SB_ITEM_STRETCH, SB_ITEM_START, SB_ITEM_END, SB_ITEM_CENTER, SB_ITEM_AUTO
+} sb_item_align;
 enum { SB_GRID_COLUMNS = 8 };
 enum { SB_GRADIENT_STOPS = 12 };
 typedef struct {
@@ -33,6 +36,8 @@ typedef struct {
     sb_display display;
     bool flex_row, flex_auto_basis, grid;
     sb_justify justify_content;
+    sb_item_align align_items, align_self;
+    sb_item_align justify_items, justify_self;
     uint8_t grid_count, grid_row_count;
     int16_t grid_columns[SB_GRID_COLUMNS]; /* positive fr, negative fixed CSS px */
     int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */

@@ -457,6 +457,73 @@ static void gradient_styles(sb_view *view) {
     assert(!sb_style_document(&doc) && !n[2].style.has_background && n[2].style.gradient.count == 2);
     sb_release(&doc.arena);
 }
+static void item_alignment(sb_view *view) {
+    static const struct { const char *value; sb_item_align expected; } cases[] = {
+        {"normal", SB_ITEM_STRETCH}, {"stretch", SB_ITEM_STRETCH},
+        {"start", SB_ITEM_START}, {"flex-start", SB_ITEM_START}, {"self-start", SB_ITEM_START},
+        {"end", SB_ITEM_END}, {"flex-end", SB_ITEM_END}, {"self-end", SB_ITEM_END},
+        {"center", SB_ITEM_CENTER}
+    };
+    sb_node n[5];
+    sb_document doc = {.nodes = n, .count = 5};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "div", 1);
+    node(&n[3], "style", 0); node(&n[4], NULL, 3); n[3].first = 4;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        char declaration[120];
+        snprintf(declaration, sizeof declaration, "align-items:%s;align-self:%s",
+                 cases[i].value, cases[i].value);
+        n[1].inline_css = declaration;
+        assert(!sb_style_document(&doc));
+        assert(n[1].style.align_items == cases[i].expected && n[1].style.align_self == cases[i].expected &&
+               n[2].style.align_items == SB_ITEM_STRETCH && n[2].style.align_self == SB_ITEM_AUTO);
+    }
+    n[1].inline_css = "align-items:end; align-self:center";
+    n[2].inline_css = "align-items:inherit; align-self:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.align_items == SB_ITEM_END &&
+           n[2].style.align_self == SB_ITEM_CENTER);
+    n[2].inline_css = "align-items:unset; align-self:initial";
+    assert(!sb_style_document(&doc) && n[2].style.align_items == SB_ITEM_STRETCH &&
+           n[2].style.align_self == SB_ITEM_AUTO);
+    n[2].inline_css = "align-items:initial; align-self:unset";
+    assert(!sb_style_document(&doc) && n[2].style.align_items == SB_ITEM_STRETCH &&
+           n[2].style.align_self == SB_ITEM_AUTO);
+    n[2].inline_css = "align-items:end !important; align-items:auto !important; align-items:center;"
+                      "align-self:auto !important; align-self:safe end !important; align-self:end";
+    assert(!sb_style_document(&doc) && n[2].style.align_items == SB_ITEM_END &&
+           n[2].style.align_self == SB_ITEM_AUTO);
+    n[4].text = "div {align-items:center !important; align-self:flex-start !important}";
+    n[2].inline_css = "align-items:end; align-self:unsafe center; align-self:baseline";
+    assert(!sb_style_document(&doc) && n[2].style.align_items == SB_ITEM_CENTER &&
+           n[2].style.align_self == SB_ITEM_START);
+    n[4].text = "";
+    n[0].inline_css = "place-items:end start; place-self:center end";
+    n[1].inline_css = "place-items:inherit; place-self:inherit";
+    n[2].inline_css = "";
+    assert(!sb_style_document(&doc) && n[1].style.align_items == SB_ITEM_END &&
+           n[1].style.justify_items == SB_ITEM_START && n[1].style.align_self == SB_ITEM_CENTER &&
+           n[1].style.justify_self == SB_ITEM_END && n[2].style.justify_items == SB_ITEM_STRETCH &&
+           n[2].style.justify_self == SB_ITEM_AUTO);
+    n[1].inline_css = "place-items:center; place-self:start right; justify-items:left";
+    assert(!sb_style_document(&doc) && n[1].style.align_items == SB_ITEM_CENTER &&
+           n[1].style.justify_items == SB_ITEM_START && n[1].style.align_self == SB_ITEM_START &&
+           n[1].style.justify_self == SB_ITEM_END);
+    n[1].inline_css = "align-items:end !important; place-items:center right;"
+                      "justify-self:left !important; place-self:end center";
+    assert(!sb_style_document(&doc) && n[1].style.align_items == SB_ITEM_END &&
+           n[1].style.justify_items == SB_ITEM_END && n[1].style.align_self == SB_ITEM_END &&
+           n[1].style.justify_self == SB_ITEM_START);
+    n[1].inline_css = "place-items:end center; place-items:start inherit; place-items:left;"
+                      "place-self:center right; place-self:auto bogus";
+    assert(!sb_style_document(&doc) && n[1].style.align_items == SB_ITEM_END &&
+           n[1].style.justify_items == SB_ITEM_CENTER && n[1].style.align_self == SB_ITEM_CENTER &&
+           n[1].style.justify_self == SB_ITEM_END);
+    n[1].inline_css = "place-items:unset; place-self:initial";
+    assert(!sb_style_document(&doc) && n[1].style.align_items == SB_ITEM_STRETCH &&
+           n[1].style.justify_items == SB_ITEM_STRETCH && n[1].style.align_self == SB_ITEM_AUTO &&
+           n[1].style.justify_self == SB_ITEM_AUTO);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -470,6 +537,7 @@ int main(void) {
     paragraph_alignment(&view);
     justify_content(&view);
     gradient_styles(&view);
+    item_alignment(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;
@@ -872,6 +940,18 @@ int main(void) {
         assert(sb_style_document(&positioned) == 0);
         assert(nodes[2].style.position == SB_STATIC && nodes[2].style.display == SB_INLINE &&
                !nodes[2].style.inset_mask && nodes[2].style.z_index == 0);
+        nodes[0].inline_css = "font-size:20px";
+        nodes[1].inline_css = "position:relative;top:1.5em;right:-.5rem;bottom:0em;left:21em;"
+                              "font-size:12px;top:-+2em;right:++1rem;left:3%;color:pink;background:lightblue";
+        assert(sb_style_document(&positioned) == 0 && nodes[1].style.inset_mask == 15 &&
+               nodes[1].style.inset[0] == 18 && nodes[1].style.inset[1] == -10 &&
+               nodes[1].style.inset[2] == 0 && nodes[1].style.inset[3] == 252 &&
+               nodes[1].style.color == 0xffc0cb && nodes[1].style.background == 0xadd8e6);
+        nodes[1].inline_css = "left:-1.25em;left:auto;right:+.5em;top:-0.5em;"
+                              "bottom:2rem;font-size:20px";
+        assert(sb_style_document(&positioned) == 0 && nodes[1].style.inset_mask == 7 &&
+               nodes[1].style.inset[0] == -10 && nodes[1].style.inset[1] == 10 &&
+               nodes[1].style.inset[2] == 40 && nodes[1].style.inset[3] == 0);
     }
     {
         sb_node nodes[7];

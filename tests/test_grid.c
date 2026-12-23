@@ -32,6 +32,88 @@ static const sb_command *link_text(const sb_view *v, size_t link) {
     assert(!"missing link text");
     return NULL;
 }
+static void cross_alignment_checks(void) {
+    const char *html = "<div style='display:grid;width:100px;grid-template-columns:1fr 1fr;"
+                       "grid-template-rows:60px 80px;row-gap:5px;align-items:center'>"
+                       "<div id=a style='height:20px;margin-top:3px;margin-bottom:7px;"
+                       "background:#aa0000;overflow:hidden'><a id=link href='#x'>X</a></div>"
+                       "<div id=b style='height:20px;margin-top:3px;margin-bottom:7px;"
+                       "align-self:end;background:#00aa00'></div>"
+                       "<div id=c style='height:20px;margin-top:3px;margin-bottom:7px;"
+                       "align-self:start;background:#0000aa'></div>"
+                       "<div id=d style='height:20px;margin-top:3px;margin-bottom:7px;"
+                       "position:relative;top:2px;background:#aaaa00'>"
+                       "<a id=inner href='#y'>Y</a></div></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->y == 18);
+    assert(fill(v, by_id(v, "b"), 0x00aa00)->y == 33);
+    assert(fill(v, by_id(v, "c"), 0x0000aa)->y == 68);
+    assert(fill(v, by_id(v, "d"), 0xaaaa00)->y == 95);
+    const sb_command *link = link_text(v, by_id(v, "link"));
+    assert(link->y == 18 && sb_view_link_at(v, link->x, link->y) == by_id(v, "link"));
+    link = link_text(v, by_id(v, "inner"));
+    assert(link->y == 95 && sb_view_link_at(v, link->x, link->y) == by_id(v, "inner"));
+    sb_view_destroy(v);
+    html = "<div style='display:grid;width:80px;grid-template-columns:20px 20px 20px 20px;"
+           "grid-template-rows:80px;align-items:end'>"
+           "<div id=a style='height:20px;margin-top:auto;background:#aa0000'></div>"
+           "<div id=b style='height:20px;margin-bottom:auto;background:#00aa00'></div>"
+           "<div id=c style='height:20px;margin-top:auto;margin-bottom:auto;align-self:start;"
+           "background:#0000aa'></div><div id=d style='align-self:stretch;background:#aaaa00'></div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->y == 60);
+    assert(fill(v, by_id(v, "b"), 0x00aa00)->y == 0);
+    assert(fill(v, by_id(v, "c"), 0x0000aa)->y == 30);
+    assert(fill(v, by_id(v, "d"), 0xaaaa00)->h == 80);
+    sb_view_destroy(v);
+}
+static void auto_width_checks(void) {
+    const char *html = "<style>main{display:grid;place-items:center;grid-template-columns:80px;"
+                       "grid-template-rows:repeat(4,60px)}p{background:blue;padding:2px}"
+                       "#b{margin-left:auto}#c{justify-self:end}#d{justify-self:start}</style>"
+                       "<main><p id=a>  ab   cd  </p><p id=b>x</p>"
+                       "<p id=c>abcdefghij abcdefghij</p><p id=d></p></main>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 80));
+    const sb_command *a = fill(v, by_id(v, "a"), 0xff), *b = fill(v, by_id(v, "b"), 0xff);
+    const sb_command *c = fill(v, by_id(v, "c"), 0xff), *d = fill(v, by_id(v, "d"), 0xff);
+    assert(a->x == 25 && a->w == 29 && a->y == 18 && a->h == 24);
+    assert(b->x == 71 && b->w == 9);
+    assert(c->x == 0 && c->w == 80 && c->h == 44);
+    assert(d->x == 0 && d->w == 4);
+    sb_view_destroy(v);
+}
+
+static void place_checks(void) {
+    const char *html = "<style>main{display:grid;grid-template-columns:80px 80px;"
+                       "grid-template-rows:60px 60px;gap:10px;place-items:center}"
+                       "a{width:20px;height:20px;background:blue}"
+                       "#a{width:24px;margin:3px 6px 5px 2px}"
+                       "#b{place-self:start right;position:relative;left:-2px}"
+                       "#c{place-self:end right;margin-right:auto}"
+                       "#d{place-self:end;width:50%;padding:2px;box-sizing:border-box}</style>"
+                       "<main><a id=a href='#one'>A</a><a id=b href='#two'>B</a>"
+                       "<a id=c>C</a><a id=d>D</a></main>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 170));
+    for (int zoom = 1; zoom <= 2; ++zoom) {
+        assert(!sb_view_set_zoom(v, zoom * 100) && !sb_view_layout(v, 170 * zoom));
+        size_t a = by_id(v, "a"), b = by_id(v, "b");
+        const sb_command *first = fill(v, a, 0xff), *second = fill(v, b, 0xff);
+        const sb_command *third = fill(v, by_id(v, "c"), 0xff);
+        const sb_command *fourth = fill(v, by_id(v, "d"), 0xff);
+        assert(first->x == 26 * zoom && first->y == 19 * zoom);
+        assert(second->x == 148 * zoom && second->y == 0);
+        assert(third->x == 0 && third->y == 110 * zoom);
+        assert(fourth->x == 130 * zoom && fourth->w == 40 * zoom && fourth->y == 110 * zoom);
+        assert(sb_view_link_at(v, first->x, first->y) == a);
+        assert(sb_view_link_at(v, second->x, 0) == b && !sb_view_link_at(v, second->x - 1, 0));
+    }
+    sb_view_destroy(v);
+}
+
 static void justify_checks(void) {
     const char *values[] = {"start", "end", "center", "space-between", "space-around", "space-evenly"};
     const int positions[][3] = {{0,15,30}, {60,75,90}, {30,45,60},
@@ -104,6 +186,9 @@ static void asymmetric_padding_check(void) {
     sb_view_destroy(v);
 }
 int main(void) {
+    cross_alignment_checks();
+    auto_width_checks();
+    place_checks();
     justify_checks();
     asymmetric_padding_check();
     const char *html = "<style>#grid{display:grid;grid-template-columns:1fr 2fr;gap:5px 10px;"

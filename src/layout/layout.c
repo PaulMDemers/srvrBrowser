@@ -1255,6 +1255,9 @@ struct flex_item {
     block_geometry box;
     int bottom;
     bool stretch;
+    bool auto_top, auto_bottom;
+    sb_item_align align;
+    size_t first, after;
     flex_item *next;
 };
 /* Round amount * prefix / total without overflowing 64-bit intermediates. */
@@ -1345,6 +1348,23 @@ static int stretch_row_item(sb_layout *l, const block_geometry *box, int delta) 
          add(l, l->commands[b + 3].h, delta, &l->commands[b + 3].h))) return -1;
     return 0;
 }
+static sb_item_align item_alignment(const sb_style *container, const sb_style *item) {
+    return item->align_self == SB_ITEM_AUTO ? container->align_items : item->align_self;
+}
+/* The item was laid out at row top, and bottom includes its margins. */
+static int align_row_item(flow *f, flex_item *item, int end) {
+    int64_t spare = (int64_t)end - item->bottom;
+    int64_t delta = 0;
+    if (item->auto_top || item->auto_bottom) {
+        if (spare > 0 && item->auto_top)
+            delta = item->auto_bottom ? spare / 2 : spare;
+    } else if (item->stretch && spare > 0) {
+        if (spare > INT_MAX) return error(f->layout, "alignment overflow");
+        return stretch_row_item(f->layout, &item->box, (int)spare);
+    } else if (item->align == SB_ITEM_END) delta = spare;
+    else if (item->align == SB_ITEM_CENTER) delta = spare / 2;
+    return delta ? translate_commands(f->layout, item->first, item->after, 0, delta) : 0;
+}
 /* An auto basis needs intrinsic sizing unless the item has no visible content.
  * Whitespace-only and hidden children have zero intrinsic width in this subset. */
 static bool zero_intrinsic_content(const sb_document *doc, size_t node) {
@@ -1363,6 +1383,7 @@ static int flex_children(flow *f, size_t node) {
     const sb_node *container = &f->doc->nodes[node];
     size_t i, count = 0, placed = 0;
     uint64_t weight = 0, fixed = 0, prefix = 0;
+    uint64_t auto_margins = 0, margins_before = 0;
     int gap = sb_scaled(f->layout, container->style.gap), remaining, x = f->x, row_bottom = f->y;
     int allocated_before = 0, align_before = 0, spare;
     flex_item *head = NULL, **tail = &head, *item;
@@ -1388,6 +1409,7 @@ static int flex_children(flow *f, size_t node) {
             weight > UINT64_MAX - (uint64_t)n->style.flex) return error(f->layout, "flex row too large");
         fixed += (uint64_t)extra + (uint64_t)base;
         weight += (uint64_t)n->style.flex;
+        auto_margins += (n->style.margin[3] == -1) + (n->style.margin[1] == -1);
         ++count;
     }
     if (count > 1 && (uint64_t)gap > (UINT64_MAX - fixed) / (count - 1))
@@ -1401,9 +1423,17 @@ static int flex_children(flow *f, size_t node) {
         int extra, base, available, bottom, part = -1;
         block_geometry box;
         sb_layer *before;
+        size_t first;
         if (!n->tag || n->style.display == SB_NONE) continue;
         if (placed && add(f->layout, x, gap, &x)) return -1;
-        int align = justify_offset(container->style.justify_content, spare, count, placed);
+        /* Flexible growth consumes positive space first. Distribute any
+         * remainder to auto margins before applying justify-content. */
+        int align;
+        if (auto_margins) {
+            if (n->style.margin[3] == -1) ++margins_before;
+            align = flex_proportion(spare, margins_before, auto_margins);
+            if (n->style.margin[1] == -1) ++margins_before;
+        } else align = justify_offset(container->style.justify_content, spare, count, placed);
         if (add(f->layout, x, align - align_before, &x)) return -1;
         align_before = align;
         ++placed;
@@ -1419,11 +1449,14 @@ static int flex_children(flow *f, size_t node) {
         if (add(f->layout, extra, base, &available)) return -1;
         item = sb_alloc(&f->layout->arena, sizeof *item);
         if (!item) return -1;
-        before = f->layout->layers;
+        before = f->layout->layers; first = f->layout->count;
         if (block(f->layout, f->doc, i, x, available, f->y, &bottom,
                   NULL, 0, f->width, part, -1, &box)) return -1;
-        item->box = box; item->bottom = bottom;
-        item->stretch = !n->style.height && !n->style.max_height && before == f->layout->layers;
+        item->box = box; item->bottom = bottom; item->first = first; item->after = f->layout->count;
+        item->align = item_alignment(&container->style, &n->style);
+        item->auto_top = n->style.margin[0] == -1; item->auto_bottom = n->style.margin[2] == -1;
+        item->stretch = item->align == SB_ITEM_STRETCH && !item->auto_top && !item->auto_bottom &&
+                        !n->style.height && !n->style.max_height && before == f->layout->layers;
         *tail = item; tail = &item->next;
         if (bottom > row_bottom) row_bottom = bottom;
         if (add(f->layout, x, available, &x)) return -1;
@@ -1435,8 +1468,7 @@ static int flex_children(flow *f, size_t node) {
         for (item = head; item; item = item->next) {
             int target;
             if (add(f->layout, f->y, cross_height, &target)) return -1;
-            if (item->stretch && item->bottom < target &&
-                stretch_row_item(f->layout, &item->box, target - item->bottom)) return -1;
+            if (align_row_item(f, item, target)) return -1;
         }
     }
     f->y = row_bottom;
@@ -1451,10 +1483,52 @@ static int finish_grid_row(flow *f, const sb_style *style, size_t row_index,
         if (add(f->layout, top, sb_scaled(f->layout, value), end)) return -1;
     } else *end = natural_bottom;
     for (i = 0; i < count; ++i)
-        if (items[i].stretch && items[i].bottom < *end &&
-            stretch_row_item(f->layout, &items[i].box, *end - items[i].bottom)) return -1;
+        if (align_row_item(f, &items[i], *end)) return -1;
     return 0;
 }
+/* A non-stretch auto width fits its contents. Handle a plain text child
+ * with the same word and space advances as normal flow. Richer inline
+ * content keeps the available track width until intrinsic sizing covers it. */
+static int grid_auto_width(flow *f, size_t node, int track, int *width) {
+    const sb_node *item = &f->doc->nodes[node];
+    const sb_style *s = &item->style;
+    if (zero_intrinsic_content(f->doc, node)) { *width = 0; return 0; }
+    const sb_node *child = &f->doc->nodes[item->first];
+    if (child->tag || child->next || s->pre || s->pre_line || s->text_indent ||
+        s->overflow_wrap || s->grid || s->flex_row) return 0;
+    for (const unsigned char *p = (const unsigned char *)child->text; *p; ++p)
+        if (*p >= 128) return 0;
+    int padding[4], edge, vertical;
+    if (box_edges(f->layout, s, track, padding, &edge, &vertical)) return -1;
+    int64_t available = (int64_t)track - edge - sb_scaled(f->layout, s->margin[1] > 0 ? s->margin[1] : 0)
+                        - sb_scaled(f->layout, s->margin[3] > 0 ? s->margin[3] : 0);
+    sb_arena scratch = {.view = f->layout->arena.view};
+    char *text = sb_copy(&scratch, child->text, strlen(child->text));
+    int minimum = 0, maximum = 0, result = -1;
+    sb_metrics space;
+    if (!text || measure(f->layout, s->font_size, " ", &space)) goto done;
+    bool seen = false;
+    while (*text) {
+        while (whitespace((unsigned char)*text)) ++text;
+        if (!*text) break;
+        char *word = text;
+        while (*text && !whitespace((unsigned char)*text)) ++text;
+        if (*text) *text++ = 0;
+        sb_metrics m;
+        if (measure(f->layout, s->font_size, word, &m) ||
+            (seen && add(f->layout, maximum, space.width, &maximum)) ||
+            add(f->layout, maximum, m.width, &maximum)) goto done;
+        if (m.width > minimum) minimum = m.width;
+        seen = true;
+    }
+    if (s->nowrap || maximum <= available) *width = maximum;
+    else *width = minimum > available ? minimum : (int)available;
+    result = 0;
+done:
+    sb_release(&scratch);
+    return result;
+}
+
 /* Lay out a bounded explicit grid. Unsupported direct children keep their
  * contents through the ordinary block-flow path instead. */
 static int grid_children(flow *f, size_t node) {
@@ -1520,7 +1594,10 @@ static int grid_children(flow *f, size_t node) {
                 add(f->layout, end, row_gap, &row_y)) return -1;
             row_bottom = row_y; col = 0; have_row = true;
         }
-        if (row_index < style->grid_row_count && !n->style.height) {
+        sb_item_align align = item_alignment(style, &n->style);
+        bool auto_top = n->style.margin[0] == -1, auto_bottom = n->style.margin[2] == -1;
+        if (row_index < style->grid_row_count && !n->style.height &&
+            align == SB_ITEM_STRETCH && !auto_top && !auto_bottom) {
             int track_height = sb_scaled(f->layout, -(int)style->grid_rows[row_index]);
             int edge, horizontal, padding[4], margins;
             if (n->style.margin[0] < -1 || n->style.margin[2] < -1)
@@ -1531,13 +1608,29 @@ static int grid_children(flow *f, size_t node) {
             forced_height = (int64_t)track_height > (int64_t)edge + margins ?
                             (int)((int64_t)track_height - edge - margins) : 0;
         }
+        sb_item_align justify = n->style.justify_self == SB_ITEM_AUTO
+                                    ? style->justify_items : n->style.justify_self;
+        bool auto_margin = n->style.margin[3] == -1 || n->style.margin[1] == -1;
+        int forced_width = -1;
+        if (!n->style.width && (justify != SB_ITEM_STRETCH || auto_margin) &&
+            grid_auto_width(f, i, track_width[col], &forced_width)) return -1;
         before = f->layout->layers; first = f->layout->count;
         if (block(f->layout, f->doc, i, track_x[col], track_width[col], row_y, &bottom,
-                  NULL, 0, track_width[col], -1, forced_height, &row[col].box)) return -1;
+                  NULL, 0, track_width[col], forced_width, forced_height, &row[col].box)) return -1;
+        /* Block sizing already resolves auto margins within this track.
+         * Otherwise align the entire margin box, then apply relative offsets. */
+        if (!auto_margin && (justify == SB_ITEM_CENTER || justify == SB_ITEM_END)) {
+            int64_t dx = (int64_t)track_x[col] + track_width[col] - row[col].box.x -
+                         row[col].box.width - sb_scaled(f->layout, n->style.margin[1]);
+            if (justify == SB_ITEM_CENTER) dx /= 2;
+            if (dx && translate_commands(f->layout, first, f->layout->count, dx, 0)) return -1;
+        }
         descendant_layer = before != f->layout->layers;
         if (n->style.position == SB_RELATIVE && finish_relative(f, &n->style, first)) return -1;
-        row[col].bottom = bottom;
-        row[col].stretch = !n->style.height && !n->style.max_height && !descendant_layer &&
+        row[col].bottom = bottom; row[col].first = first; row[col].after = f->layout->count;
+        row[col].align = align; row[col].auto_top = auto_top; row[col].auto_bottom = auto_bottom;
+        row[col].stretch = align == SB_ITEM_STRETCH && !auto_top && !auto_bottom &&
+                           !n->style.height && !n->style.max_height && !descendant_layer &&
                            n->style.position == SB_STATIC;
         if (bottom > row_bottom) row_bottom = bottom;
         ++col;
