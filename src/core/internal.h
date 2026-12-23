@@ -13,7 +13,7 @@ typedef enum { SB_BACKGROUND_BORDER, SB_BACKGROUND_PADDING, SB_BACKGROUND_CONTEN
 typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER } sb_fit;
 typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
-typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT } sb_text_align;
+typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT, SB_ALIGN_AUTO } sb_text_align;
 enum { SB_GRID_COLUMNS = 8 };
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
@@ -29,7 +29,9 @@ typedef struct {
     int font_size;
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
     sb_line_kind line_kind;
-    sb_text_align text_align;
+    sb_text_align text_align, text_align_last;
+    int text_indent; /* Signed CSS pixels or a whole percentage of the block width. */
+    bool text_indent_percent;
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     uint32_t decoration_color, decoration_colors[3]; /* Originating underline, overline, strike colors. */
@@ -85,6 +87,7 @@ typedef struct {
     bool form_override, required, novalidate, readonly;
     size_t labeled_control;
     bool checkbox, checked, disabled, hidden;
+    uint8_t hint_align; /* 0 when absent, otherwise sb_text_align + 1. */
     bool list_reversed, has_list_number;
     int list_number;
     sb_field *field;

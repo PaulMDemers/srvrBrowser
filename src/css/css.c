@@ -65,6 +65,8 @@ enum {
     WHITESPACE,
     OVERFLOW_WRAP,
     TEXT_ALIGN,
+    TEXT_ALIGN_LAST,
+    TEXT_INDENT,
     WIDTH,
     MAX_WIDTH,
     HEIGHT,
@@ -337,6 +339,43 @@ static int font_value(const char *s, int allow_ch, int *out) {
     *out = unit | (whole * 100 + fraction);
     return 1;
 }
+/* Indent keeps signed units until the winning font size is computed. */
+enum { INDENT_PERCENT = 0x40000000, INDENT_INHERIT = INT_MIN };
+static int indent_value(const char *s, int *out) {
+    if (eq_ascii(s, "inherit") || eq_ascii(s, "unset")) {
+        *out = INDENT_INHERIT;
+        return 1;
+    }
+    if (eq_ascii(s, "initial")) {
+        *out = 0;
+        return 1;
+    }
+    int sign = 1, n;
+    if (*s == '+' || *s == '-') {
+        if (*s == '-') sign = -1;
+        ++s;
+        if (*s == '+' || *s == '-') return 0;
+    }
+    if (font_value(s, 0, &n) &&
+        ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
+        *out = n * sign;
+        return 1;
+    }
+    const char *p = s;
+    int percent = 0;
+    while (isdigit((unsigned char)*p)) {
+        int digit = *p++ - '0';
+        if (percent > (FONT_VALUE_MASK - digit) / 10) return 0;
+        percent = percent * 10 + digit;
+    }
+    if (p != s && !strcmp(p, "%"))
+        *out = (INDENT_PERCENT | percent) * sign;
+    else {
+        if (!length_value(s, 0, &n)) return 0;
+        *out = n * sign;
+    }
+    return 1;
+}
 static int computed_font(int value, int parent, int root) {
     int unit = value & FONT_UNIT_MASK;
     int64_t scaled;
@@ -524,6 +563,16 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
 }
 
 static int value(int prop, const char *s, int *out) {
+    if (prop == TEXT_INDENT) return indent_value(s, out);
+    if (prop == TEXT_ALIGN_LAST) {
+        if (eq_ascii(s, "auto") || eq_ascii(s, "initial")) *out = SB_ALIGN_AUTO;
+        else if (eq_ascii(s, "left") || eq_ascii(s, "start")) *out = SB_ALIGN_LEFT;
+        else if (eq_ascii(s, "right") || eq_ascii(s, "end")) *out = SB_ALIGN_RIGHT;
+        else if (eq_ascii(s, "center")) *out = SB_ALIGN_CENTER;
+        else if (eq_ascii(s, "inherit") || eq_ascii(s, "unset")) *out = -1;
+        else return 0;
+        return 1;
+    }
     if (prop == DECORATION_LINE) return decoration_line_value(s, out);
     if (prop == DECORATION_COLOR) return value(COLOR, s, out);
     if (prop == BACKGROUND_CLIP) {
@@ -659,13 +708,13 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop == TEXT_ALIGN) {
-        if (eq_ascii(s, "left") || eq_ascii(s, "start"))
+        if (eq_ascii(s, "left") || eq_ascii(s, "start") || eq_ascii(s, "initial"))
             *out = SB_ALIGN_LEFT;
         else if (eq_ascii(s, "center"))
             *out = SB_ALIGN_CENTER;
         else if (eq_ascii(s, "right") || eq_ascii(s, "end"))
             *out = SB_ALIGN_RIGHT;
-        else if (eq_ascii(s, "inherit"))
+        else if (eq_ascii(s, "inherit") || eq_ascii(s, "unset"))
             *out = ALIGN_INHERIT;
         else
             return 0;
@@ -794,6 +843,8 @@ static int property(const char *s) {
                  {"overflow-wrap", OVERFLOW_WRAP},
                  {"word-wrap", OVERFLOW_WRAP},
                  {"text-align", TEXT_ALIGN},
+                 {"text-align-last", TEXT_ALIGN_LAST},
+                 {"text-indent", TEXT_INDENT},
                  {"width", WIDTH},
                  {"max-width", MAX_WIDTH},
                  {"height", HEIGHT},
@@ -1127,6 +1178,12 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if ((p == GRID_COLUMNS || p == GRID_ROWS) && grid_value(a, &first, p, v, imp))
                 *failed = 1;
+            else if (p == TEXT_ALIGN && value(p, v, &n)) {
+                int last = n == ALIGN_INHERIT ? -1 : SB_ALIGN_AUTO;
+                if (set_declaration(a, &first, TEXT_ALIGN, n, imp, NULL) ||
+                    set_declaration(a, &first, TEXT_ALIGN_LAST, last, imp, NULL))
+                    *failed = 1;
+            }
             else if ((p == COLOR || p == BACKGROUND || p == BORDER_COLOR || p == DECORATION_COLOR) &&
                      eq_ascii(v, "currentcolor")) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_CURRENT))
@@ -1596,8 +1653,9 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
 }
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
-                 sb_text_align parent_align, sb_background_clip parent_background_clip,
-                 int *line_raw, int *border_width, int *border_solid, sb_view *view,
+                 sb_text_align parent_align, sb_text_align parent_align_last,
+                 sb_background_clip parent_background_clip,
+                 int *line_raw, int *indent_raw, int *border_width, int *border_solid, sb_view *view,
                  sb_style_budget *budget) {
     for (; d; d = d->next) {
         if (budget && style_charge(view, budget))
@@ -1673,6 +1731,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         case TEXT_ALIGN:
             s->text_align = d->value == ALIGN_INHERIT ? parent_align : (sb_text_align)d->value;
+            break;
+        case TEXT_ALIGN_LAST:
+            s->text_align_last = d->value < 0 ? parent_align_last : (sb_text_align)d->value;
+            break;
+        case TEXT_INDENT:
+            *indent_raw = d->value;
             break;
         case WIDTH:
             s->width = d->value;
@@ -1757,6 +1821,22 @@ static int box_relative(int raw, int font, int root, int size) {
     if (result > INT_MAX) result = INT_MAX;
     return !result && size ? INT_MIN : (int)result;
 }
+static void computed_indent(sb_style *s, int raw, int root_font) {
+    int sign = raw < 0 ? -1 : 1;
+    int magnitude = raw < 0 ? -raw : raw;
+    s->text_indent_percent = (magnitude & INDENT_PERCENT) != 0;
+    if (s->text_indent_percent) {
+        s->text_indent = sign * (magnitude & ~INDENT_PERCENT);
+        return;
+    }
+    int unit = magnitude & FONT_UNIT_MASK;
+    if (unit == FONT_EM || unit == FONT_REM) {
+        int64_t px = ((int64_t)(magnitude & FONT_VALUE_MASK) *
+                      (unit == FONT_REM ? root_font : s->font_size) + 50) / 100;
+        s->text_indent = sign * (int)px;
+    } else
+        s->text_indent = raw;
+}
 
 int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     sb_view *view = doc->arena.view;
@@ -1825,7 +1905,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         sb_node *n = &doc->nodes[i];
         rank ranks[PROPERTIES] = {{0}};
         size_t order = 0;
-        int line_raw = 0, border_width = 3, border_solid = 0;
+        int line_raw = 0, indent_raw = INDENT_INHERIT, border_width = 3, border_solid = 0;
         sb_style *s = &n->style;
         int parent_font = i ? doc->nodes[n->parent].style.font_size : 16;
         int root_font = i ? doc->nodes[0].style.font_size : 16;
@@ -1835,11 +1915,13 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                            parent->nowrap ? SPACE_NOWRAP : parent->pre_line ? SPACE_PRE_LINE : SPACE_NORMAL;
         bool parent_wrap = i && doc->nodes[n->parent].style.overflow_wrap;
         sb_text_align parent_align = i ? doc->nodes[n->parent].style.text_align : SB_ALIGN_LEFT;
+        sb_text_align parent_align_last = i ? doc->nodes[n->parent].style.text_align_last : SB_ALIGN_AUTO;
         sb_background_clip parent_background_clip =
             i ? doc->nodes[n->parent].style.background_clip : SB_BACKGROUND_BORDER;
         memset(s, 0, sizeof(*s));
         s->display = SB_INLINE;
         s->font_size = 16;
+        s->text_align_last = SB_ALIGN_AUTO;
         if (i) {
             s->color = doc->nodes[n->parent].style.color;
             s->font_size = doc->nodes[n->parent].style.font_size;
@@ -1848,6 +1930,9 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->pre_line = doc->nodes[n->parent].style.pre_line;
             s->overflow_wrap = parent_wrap;
             s->text_align = parent_align;
+            s->text_align_last = parent_align_last;
+            s->text_indent = doc->nodes[n->parent].style.text_indent;
+            s->text_indent_percent = doc->nodes[n->parent].style.text_indent_percent;
             s->line_kind = doc->nodes[n->parent].style.line_kind;
             s->line_height = doc->nodes[n->parent].style.line_height;
         }
@@ -1857,7 +1942,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 "h4",     "h5",   "h6",    "pre",        "ul",      "ol",         "li",
                 "dl",     "dt",   "dd",    "main",       "article", "section",    "header",
                 "footer", "nav",  "aside", "blockquote", "figure",  "figcaption", "form",
-                "plaintext"};
+                "plaintext", "center"};
             for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); ++b)
                 if (!strcmp(n->tag, blocks[b]))
                     s->display = SB_BLOCK;
@@ -1866,6 +1951,14 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             if (!strcmp(n->tag, "h3") || !strcmp(n->tag, "h4") || !strcmp(n->tag, "h5") ||
                 !strcmp(n->tag, "h6"))
                 s->font_size = 16;
+            if (!strcmp(n->tag, "center")) {
+                s->text_align = SB_ALIGN_CENTER;
+                s->text_align_last = SB_ALIGN_AUTO;
+            }
+            if (n->hint_align) {
+                s->text_align = (sb_text_align)(n->hint_align - 1);
+                s->text_align_last = SB_ALIGN_AUTO;
+            }
             if (!strcmp(n->tag, "pre") || !strcmp(n->tag, "textarea") || !strcmp(n->tag, "plaintext")) {
                 s->pre = true;
                 s->nowrap = s->pre_line = false;
@@ -1893,8 +1986,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
                                      parent_font, root_font, parent_color, parent_space, parent_wrap, parent_align,
-                                     parent_background_clip,
-                                     &line_raw, &border_width, &border_solid, view, budget))
+                                     parent_align_last, parent_background_clip,
+                                     &line_raw, &indent_raw, &border_width, &border_solid, view, budget))
                     goto done;
             }
             if (*n->inline_css) {
@@ -1908,8 +2001,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 if (failed)
                     goto done;
                 if (apply(s, ranks, d, INT_MAX, &order, parent_font, root_font, parent_color,
-                          parent_space, parent_wrap, parent_align, parent_background_clip, &line_raw,
-                          &border_width, &border_solid,
+                          parent_space, parent_wrap, parent_align, parent_align_last, parent_background_clip,
+                          &line_raw, &indent_raw, &border_width, &border_solid,
                           view, budget))
                     goto done;
             }
@@ -1937,6 +2030,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             }
             if (line_raw)
                 computed_line(s, line_raw, i ? root_font : s->font_size);
+            if (indent_raw != INDENT_INHERIT)
+                computed_indent(s, indent_raw, i ? root_font : s->font_size);
             int box_root = i ? root_font : s->font_size;
             s->width = box_relative(s->width, s->font_size, box_root, 1);
             s->max_width = box_relative(s->max_width, s->font_size, box_root, 1);

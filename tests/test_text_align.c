@@ -116,6 +116,73 @@ int main(void) {
     assert(w == 18 && h == 18 && x == 41);
     assert(sb_view_target_at(v, x + 1, y + 1) == check);
     sb_view_destroy(v);
+
+    v = page("<p style='width:50px;text-indent:20px;text-align-last:right'>"
+             "<a href='#x'>aa bb cc</a></p>", 100);
+    a = text(v, "aa"); bb = text(v, "bb"); ccc = text(v, "cc");
+    assert(a->x == 20 && bb->x == 35 && a->y == bb->y);
+    assert(ccc->x == 40 && ccc->y == a->y + 16);
+    assert(sb_view_link_at(v, ccc->x + 1, ccc->y + 1) == ccc->link);
+    assert(!sb_view_select(v, 0, 8) && !strcmp(sb_view_text(v), "aa bb cc"));
+    sb_view_destroy(v);
+
+    v = page("<p style='width:35px;text-align:right;text-align-last:left'>"
+             "a bb ccc<br>d</p>", 100);
+    assert(text(v, "a")->x == 15 && text(v, "bb")->x == 25);
+    assert(text(v, "ccc")->x == 0 && text(v, "d")->x == 0);
+    sb_view_destroy(v);
+
+    v = page("<p style='width:40px;text-indent:50%'>aa<br>bb</p>", 100);
+    assert(text(v, "aa")->x == 20 && text(v, "bb")->x == 0);
+    sb_view_destroy(v);
+    v = page("<p style='text-indent:-10px'>abc</p>", 100);
+    assert(text(v, "abc")->x == -10);
+    assert(!sb_view_set_zoom(v, 150) && text(v, "abc")->x == -15);
+    sb_view_destroy(v);
+    v = page("<p style='text-indent:-10px'><a id=negative href='#x'>abcd</a></p>", 100);
+    const sb_command *negative = text(v, "abcd");
+    assert(negative->x == -10 && negative->w == 20 && !negative->fully_clipped);
+    link = by_id(v, "negative");
+    assert(sb_view_link_at(v, 0, negative->y + 1) == link &&
+           sb_view_link_at(v, 9, negative->y + 1) == link &&
+           sb_view_link_at(v, 10, negative->y + 1) == 0 &&
+           sb_view_link_at(v, -1, negative->y + 1) == 0);
+    assert(!sb_view_select(v, 0, 4) && sb_view_selection_y(v) == negative->y);
+    sb_view_destroy(v);
+    v = page("<p style='margin-left:20px;text-indent:-10px'>"
+             "<a id=overhang href='#x'>abcd</a></p>", 100);
+    negative = text(v, "abcd");
+    link = by_id(v, "overhang");
+    assert(negative->x == 10 && sb_view_link_at(v, 10, negative->y + 1) == link &&
+           sb_view_link_at(v, 29, negative->y + 1) == link &&
+           sb_view_link_at(v, 9, negative->y + 1) == 0);
+    sb_view_destroy(v);
+    v = page("<p style='margin-left:20px;border:2px solid red;overflow:hidden;"
+             "text-indent:-10px'><a id=clipped href='#x'>abcd</a></p>", 100);
+    negative = text(v, "abcd");
+    assert(negative->x == 12 && negative->w == 20);
+    link = by_id(v, "clipped");
+    assert(sb_view_link_at(v, 21, negative->y + 1) == 0 &&
+           sb_view_link_at(v, 22, negative->y + 1) == link &&
+           sb_view_link_at(v, 31, negative->y + 1) == link);
+    sb_view_destroy(v);
+    v = page("<div style='margin-left:20px;overflow:hidden'><p style='text-indent:-10px'>"
+             "<a id=ancestorclip href='#x'>abcd</a></p></div>", 100);
+    negative = text(v, "abcd");
+    link = by_id(v, "ancestorclip");
+    assert(negative->x == 10 && sb_view_link_at(v, 19, negative->y + 1) == 0 &&
+           sb_view_link_at(v, 20, negative->y + 1) == link);
+    sb_view_destroy(v);
+
+    v = page("<div style='text-indent:10px'><p>A</p>B</div>", 100);
+    assert(text(v, "A")->x == 10 && text(v, "B")->x == 0);
+    sb_view_destroy(v);
+    v = page("<p style='text-indent:10px'><br>after</p>", 100);
+    assert(text(v, "after")->x == 0 && text(v, "after")->y == 16);
+    sb_view_destroy(v);
+    v = page("<p style='width:20px;text-indent:10px;text-align:right'>longword</p>", 100);
+    assert(text(v, "longword")->x == 10);
+    sb_view_destroy(v);
     puts("text alignment checks passed");
     return 0;
 }

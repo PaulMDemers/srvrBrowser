@@ -692,7 +692,7 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
         {
             size_t index = (size_t)(node - doc->nodes);
             int saw_width = 0, saw_height = 0, saw_id = 0, saw_class = 0, saw_style = 0;
-            int saw_list_number = 0, saw_min_length = 0, saw_max_length = 0;
+            int saw_align = 0, saw_list_number = 0, saw_min_length = 0, saw_max_length = 0;
             int min_length = -1, max_length = -1;
             j = end;
             int closed = 0, bad = 0;
@@ -805,6 +805,17 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
                 if (node->tag && !strcmp(node->tag, "ol") &&
                     same(input + a, ae - a, "reversed"))
                     node->list_reversed = true;
+                if (node->tag && !saw_align && same(input + a, ae - a, "align") &&
+                    (!strcmp(node->tag, "div") || !strcmp(node->tag, "p") ||
+                     heading(node->tag, strlen(node->tag)))) {
+                    saw_align = 1;
+                    l = references(scratch, input + v, ve - v, true);
+                    if (same(scratch, l, "left")) node->hint_align = SB_ALIGN_LEFT + 1;
+                    else if (same(scratch, l, "right")) node->hint_align = SB_ALIGN_RIGHT + 1;
+                    else if (same(scratch, l, "center") ||
+                             (!strcmp(node->tag, "div") && same(scratch, l, "middle")))
+                        node->hint_align = SB_ALIGN_CENTER + 1;
+                }
                 if (node->tag && !saw_list_number &&
                     ((!strcmp(node->tag, "ol") && same(input + a, ae - a, "start")) ||
                      (!strcmp(node->tag, "li") && same(input + a, ae - a, "value")))) {

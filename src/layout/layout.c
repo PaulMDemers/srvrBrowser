@@ -45,6 +45,8 @@ typedef struct {
     sb_layout *layout;
     const sb_document *doc;
     int x, width, y;
+    int indent, first_width;
+    bool first_line;
     size_t block;
     int strut_ascent, strut_descent;
     fragment *line, *line_last, *word, *word_last;
@@ -243,7 +245,7 @@ static int finish_border(sb_layout *l, size_t first, int width, int height, int 
     int right, middle, lower;
     if (width < b || width - b < b || height < b || height - b < b)
         return error(l, "invalid border dimensions");
-    if (add(l, side->x, width - b, &right) ||
+    if (signed_coordinate(l, (int64_t)side->x + width - b, &right) ||
         signed_coordinate(l, (int64_t)side->y + b, &middle) ||
         signed_coordinate(l, (int64_t)side->y + height - b, &lower)) return -1;
     side[0].w = side[2].w = width;
@@ -259,10 +261,11 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
     const sb_node *n = &f->doc->nodes[p->node];
     int x, top, height, edge;
     size_t ancestors[129], count = 0, i, parent = p->node;
-    if (add(f->layout, f->x, offset, &x) || add(f->layout, x, p->x, &x) ||
+    if (signed_coordinate(f->layout, (int64_t)f->x + (f->first_line ? f->indent : 0) +
+                          offset + p->x, &x) ||
         signed_coordinate(f->layout, (int64_t)line_y + ascent - p->metrics.ascent, &top) ||
         add(f->layout, p->metrics.ascent, p->metrics.descent, &height) ||
-        add(f->layout, x, p->metrics.width, &edge) ||
+        signed_coordinate(f->layout, (int64_t)x + p->metrics.width, &edge) ||
         signed_coordinate(f->layout, (int64_t)top + height, &edge)) return -1;
     while (parent != f->block && parent != 0) {
         const sb_node *a = &f->doc->nodes[parent];
@@ -282,9 +285,9 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
     if (p->image) {
         int bx, by, ix, iy;
         int b = p->image->border;
-        if (add(f->layout, x, p->image->left, &bx) ||
+        if (signed_coordinate(f->layout, (int64_t)x + p->image->left, &bx) ||
             signed_coordinate(f->layout, (int64_t)top + p->image->top, &by) ||
-            add(f->layout, bx, p->image->edge_x, &ix) ||
+            signed_coordinate(f->layout, (int64_t)bx + p->image->edge_x, &ix) ||
             signed_coordinate(f->layout, (int64_t)by + p->image->edge_y, &iy)) return -1;
         if (n->style.has_background && f->layout->canvas_source != p->node + 1) {
             size_t fill = f->layout->count;
@@ -316,14 +319,19 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
     c->text = p->text; c->node = p->node;
     return 0;
 }
-static int flush_line(flow *f, bool force) {
+static int line_limit(const flow *f) { return f->first_line ? f->first_width : f->width; }
+
+static int flush_line(flow *f, bool force, bool last) {
     int height, offset = 0;
     fragment *p;
     if (!f->line && !force) return 0;
     if (add(f->layout, f->ascent, f->descent, &height)) return -1;
-    if (f->line_width < f->width) {
-        int spare = f->width - f->line_width;
-        int align = f->doc->nodes[f->block].style.text_align;
+    int limit = line_limit(f);
+    if (f->line_width < limit) {
+        int spare = limit - f->line_width;
+        const sb_style *style = &f->doc->nodes[f->block].style;
+        int align = last && style->text_align_last != SB_ALIGN_AUTO
+                        ? style->text_align_last : style->text_align;
         if (align == SB_ALIGN_CENTER) offset = spare / 2;
         else if (align == SB_ALIGN_RIGHT) offset = spare;
     }
@@ -332,6 +340,7 @@ static int flush_line(flow *f, bool force) {
     if (add(f->layout, f->y, height, &f->y)) return -1;
     f->line = f->line_last = NULL;
     f->line_width = 0;
+    f->first_line = false;
     f->ascent = f->strut_ascent; f->descent = f->strut_descent;
     return 0;
 }
@@ -420,14 +429,15 @@ static int emergency_flush(flow *f) {
         size_t remaining = strlen(text);
         bool whole = true;
         while (remaining) {
-            int available = f->line_width < f->width ? f->width - f->line_width : 0;
+            int limit = line_limit(f);
+            int available = f->line_width < limit ? limit - f->line_width : 0;
             size_t count = 0;
             sb_metrics m;
             if (whole && p->metrics.width <= available) {
                 count = remaining; m = p->metrics;
             } else if (fitting_prefix(f, p, text, NULL, 0, remaining, 0, available, &count, &m)) return -1;
             if (!count && f->line) {
-                if (flush_line(f, false)) return -1;
+                if (flush_line(f, false, false)) return -1;
                 continue;
             }
             if (!count) {
@@ -448,7 +458,7 @@ static int emergency_flush(flow *f) {
             piece->metrics = m;
             if (append_line(f, piece)) return -1;
             text += count; remaining -= count; whole = false;
-            if (remaining && flush_line(f, false)) return -1;
+            if (remaining && flush_line(f, false, false)) return -1;
         }
         p = next;
     }
@@ -492,7 +502,7 @@ static int spanning_cluster(flow *f, word_cursor *cursor, size_t end) {
         if (width > INT_MAX) return error(f->layout, "layout coordinate overflow");
         cursor_advance(&scan, n);
     }
-    if (f->line && (int64_t)f->line_width + width > f->width && flush_line(f, false)) return -1;
+    if (f->line && (int64_t)f->line_width + width > line_limit(f) && flush_line(f, false, false)) return -1;
     while (cursor->position < end) {
         size_t n = cursor->length - cursor->offset;
         sb_metrics m;
@@ -550,12 +560,13 @@ static int unicode_flush_scratch(flow *f, sb_arena *scratch) {
             if (offsets[mid] <= end) lo = mid + 1; else hi = mid;
         }
         size_t last = lo - 1, chosen;
-        int available = f->line_width < f->width ? f->width - f->line_width : 0;
+        int limit = line_limit(f);
+        int available = f->line_width < limit ? limit - f->line_width : 0;
         sb_metrics m;
         if (fitting_prefix(f, c.part, c.part->text + c.offset, offsets, index, last,
                            c.position, available, &chosen, &m)) return -1;
         if (chosen == index && f->line) {
-            if (flush_line(f, false)) return -1;
+            if (flush_line(f, false, false)) return -1;
             continue;
         }
         if (chosen == index) {
@@ -565,7 +576,7 @@ static int unicode_flush_scratch(flow *f, sb_arena *scratch) {
         }
         if (unicode_piece(f, &c, (size_t)offsets[chosen] - c.position, &m)) return -1;
         index = chosen;
-        if (index < last && flush_line(f, false)) return -1;
+        if (index < last && flush_line(f, false, false)) return -1;
     }
     return 0;
 }
@@ -605,7 +616,7 @@ static int flush_word(flow *f) {
         space->inline_below = f->prefix_space ? f->prefix_below : f->space_below;
     }
     needed = (int64_t)f->line_width + (space ? space->metrics.width : 0) + f->word_width;
-    if (f->line && needed > f->width) {
+    if (f->line && needed > line_limit(f)) {
         bool space_locked = space && (f->prefix_space ? f->prefix_nowrap : f->space_nowrap);
         bool wrap = !space_locked;
         if ((f->line_last->image || f->word->image) && (!space || space_locked)) {
@@ -618,12 +629,12 @@ static int flush_word(flow *f) {
             if (atomic_boundary_wrap(f, left, right, &wrap)) return -1;
         }
         if (wrap) {
-            if (flush_line(f, false)) return -1;
+            if (flush_line(f, false, false)) return -1;
             space = NULL;
         }
     }
     if (space && append_line(f, space)) return -1;
-    if (f->word_width > f->width && emergency_word(f, &ascii)) {
+    if (f->word_width > line_limit(f) && emergency_word(f, &ascii)) {
         if (ascii ? emergency_flush(f) : unicode_flush(f)) return -1;
     } else {
         for (p = f->word; p; p = next) {
@@ -756,8 +767,8 @@ static int pre_content(flow *f, size_t node, const char *s) {
         if (new_fragment(f, f->space_node, " ", 1, false, &space) ||
             pre_first_line_width(f, node, s, &next_width)) return -1;
         space->inline_above = f->space_above; space->inline_below = f->space_below;
-        if ((int64_t)f->line_width + space->metrics.width + next_width > f->width) {
-            if (flush_line(f, false)) return -1;
+        if ((int64_t)f->line_width + space->metrics.width + next_width > line_limit(f)) {
+            if (flush_line(f, false, false)) return -1;
         } else if (append_line(f, space)) return -1;
     }
     f->pending_space = false;
@@ -769,7 +780,7 @@ static int pre_content(flow *f, size_t node, const char *s) {
                 break_cached = true;
             }
             merge_inline(f, break_above, break_below);
-            if (flush_line(f, true)) return -1;
+            if (flush_line(f, true, true)) return -1;
             ++s;
         } else if (*s == '\t') {
             if (new_fragment(f, node, "        ", 8, true, &p) || append_line(f, p)) return -1;
@@ -793,7 +804,7 @@ static int text_content(flow *f, size_t node, const char *s) {
             int above, below;
             if (flush_word(f) || break_extents(f, node, &above, &below)) return -1;
             merge_inline(f, above, below);
-            if (flush_line(f, true)) return -1;
+            if (flush_line(f, true, true)) return -1;
             f->pending_space = false;
             reset_break_state(f);
             ++s;
@@ -865,8 +876,8 @@ static bool empty_inline(const sb_document *doc, size_t node) {
 static int marker(flow *f, size_t node) {
     int x;
     sb_command *c;
-    if (add(f->layout, f->x, f->line_width, &x) ||
-        add(f->layout, x, f->word_width, &x)) return -1;
+    if (signed_coordinate(f->layout, (int64_t)f->x + (f->first_line ? f->indent : 0) +
+                          f->line_width + f->word_width, &x)) return -1;
     c = sb_emit(f->layout, SB_MARKER);
     if (!c) return -1;
     c->x = x; c->y = f->y; c->node = node;
@@ -1065,7 +1076,7 @@ static int children(flow *f, size_t node) {
             fragment *p;
             reset_break_state(f);
             if (n->style.display == SB_BLOCK) {
-                if (flush_word(f) || flush_line(f, false)) return -1;
+                if (flush_word(f) || flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             } else if (flush_word(f)) return -1;
             if (n->checkbox) width = height = sb_scaled(f->layout, 18);
@@ -1114,13 +1125,13 @@ static int children(flow *f, size_t node) {
             f->word = f->word_last = p; f->word_width = width;
             if (flush_word(f)) return -1;
             if (n->style.display == SB_BLOCK) {
-                if (flush_line(f, false)) return -1;
+                if (flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             }
         } else if (!strcmp(n->tag, "img")) {
             reset_break_state(f);
             if (n->style.display == SB_BLOCK) {
-                if (flush_word(f) || flush_line(f, false)) return -1;
+                if (flush_word(f) || flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             }
             if (n->pixels && n->image_width > 0 && n->image_height > 0) {
@@ -1161,7 +1172,7 @@ static int children(flow *f, size_t node) {
             } else if (n->alt && text_content(f, i, n->alt)) return -1;
             reset_break_state(f);
             if (n->style.display == SB_BLOCK) {
-                if (flush_word(f) || flush_line(f, false)) return -1;
+                if (flush_word(f) || flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             }
         } else if (!strcmp(n->tag, "wbr") && n->style.display == SB_INLINE) {
@@ -1178,11 +1189,11 @@ static int children(flow *f, size_t node) {
             if (((n->id && *n->id) || (n->name && *n->name)) && marker(f, i)) return -1;
             if (break_extents(f, i, &above, &below)) return -1;
             merge_inline(f, above, below);
-            if (flush_line(f, true)) return -1;
+            if (flush_line(f, true, true)) return -1;
             f->pending_space = false;
             reset_break_state(f);
         } else if (n->style.display == SB_BLOCK) {
-            if (flush_word(f) || flush_line(f, false)) return -1;
+            if (flush_word(f) || flush_line(f, false, true)) return -1;
             f->pending_space = false;
             reset_break_state(f);
             {
@@ -1199,6 +1210,7 @@ static int children(flow *f, size_t node) {
                 }
                 if (add(f->layout, f->x, indent, &item_x) ||
                     positioned_block(f, i, item_x, f->width - indent, mark, indent)) return -1;
+                if (n->style.position != SB_ABSOLUTE) f->first_line = false;
             }
         } else {
             if (((n->id && *n->id) || (n->name && *n->name)) &&
@@ -1582,6 +1594,27 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (emit_rect(l, SB_PUSH_CLIP, clip_x, clip_y, clip_width, 0, 0, node)) return -1;
     if (measure(l, style->font_size, "", &strut)) return -1;
     f.layout = l; f.doc = doc; f.x = inner_x; f.width = inner_width; f.y = inner_y;
+    {
+        int64_t numerator = (int64_t)style->text_indent *
+            (style->text_indent_percent ? inner_width : (l->zoom ? l->zoom : 100));
+        int64_t indent = numerator < 0 ? -((-numerator + 50) / 100) : (numerator + 50) / 100;
+        int64_t first_width = (int64_t)inner_width - indent;
+        if (signed_coordinate(l, indent, &f.indent) || first_width > INT_MAX)
+            return error(l, "text indent overflow");
+        f.first_width = first_width > 0 ? (int)first_width : 0;
+        f.first_line = true;
+        /* Preserve the visible first-line overhang without changing the
+         * existing clipping policy for other overflow. Ancestor clips and
+         * the viewport still constrain the resulting rectangle. */
+        if (f.indent < 0 && !style->clip_overflow) {
+            int64_t left = (int64_t)inner_x + f.indent;
+            if (left < 0) left = 0;
+            int64_t expanded = (int64_t)clip_width + inner_x - left;
+            if (expanded > INT_MAX) return error(l, "text indent clip overflow");
+            l->commands[clip].x = (int)left;
+            l->commands[clip].w = (int)expanded;
+        }
+    }
     f.block = node; f.clip = clip; f.vertical_edges = vertical;
     l->commands[clip].clip_inset = style->clip_overflow ? border : border + padding[0];
     if (add(l, box_x, border, &f.padding_x) || add(l, box_y, border, &f.padding_y) ||
@@ -1596,7 +1629,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         int row = style->grid ? grid_children(&f, node) :
                   style->flex_row ? flex_children(&f, node) : 0;
         if (row < 0) return -1;
-        if (!row && (children(&f, node) || flush_word(&f) || flush_line(&f, false))) return -1;
+        if (!row && (children(&f, node) || flush_word(&f) || flush_line(&f, false, true))) return -1;
     }
     if (marker_index != SIZE_MAX) {
         int minimum;

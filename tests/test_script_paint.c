@@ -339,6 +339,31 @@ static void power_decoration_paint(void) {
     sb_view_destroy(v);
 }
 
+static void bitwise_indent_paint(void) {
+    const char *html = "<style>.shifted{text-indent:10%}</style><p id=report>Pending</p>";
+    const char *script = "function update(){let mask=1;mask<<=3;if(mask&8){"
+                         "let report=document.getElementById('report');"
+                         "report.className='shifted';report.textContent='Note '+mask;}}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *v = page(html, frame.w);
+    sb_view *expected = page("<p style='margin-left:18px'>Note 8</p>", frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(v, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_call(realm, "update", 6, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(!strcmp(sb_view_text(v), "Pending"));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(!strcmp(sb_view_text(v), "Note 8"));
+    paint(v, frame, pixels);
+    paint(expected, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(expected);
+    sb_view_destroy(v);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -497,6 +522,7 @@ int main(int argc, char **argv) {
     structural_update_paint();
     loop_whitespace_paint();
     power_decoration_paint();
+    bitwise_indent_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

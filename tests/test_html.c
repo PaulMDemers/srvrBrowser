@@ -745,6 +745,31 @@ int main(void) {
         sb_release(&doc.arena);
         free(many);
     }
+    {
+        const char *hints = "<style>.reset{text-align:left}</style>"
+                            "<div id=outer AliGN=MiDDle><p id=child>Centered</p>"
+                            "<h6 id=title align='r&#105;ght'>Right</h6>"
+                            "<p id=override align=right class=reset>Left</p>"
+                            "<div id=explicit align=left>Left</div></div>"
+                            "<p id=bad align=middle>Left</p><p id=space align=' right'>Left</p>"
+                            "<h1 id=dup align=bad align=right>Left</h1>"
+                            "<span id=span align=center>Left</span>"
+                            "<center><p id=legacy>Centered</p></center>";
+        doc = document(&view, hints, strlen(hints));
+        assert(!sb_style_document(&doc));
+        assert(doc.nodes[by_id(&doc, "outer")].style.text_align == SB_ALIGN_CENTER);
+        assert(doc.nodes[by_id(&doc, "child")].style.text_align == SB_ALIGN_CENTER);
+        assert(doc.nodes[by_id(&doc, "title")].style.text_align == SB_ALIGN_RIGHT);
+        assert(doc.nodes[by_id(&doc, "override")].style.text_align == SB_ALIGN_LEFT);
+        assert(doc.nodes[by_id(&doc, "explicit")].style.text_align == SB_ALIGN_LEFT);
+        assert(!doc.nodes[by_id(&doc, "bad")].hint_align);
+        assert(!doc.nodes[by_id(&doc, "space")].hint_align);
+        assert(!doc.nodes[by_id(&doc, "dup")].hint_align);
+        assert(!doc.nodes[by_id(&doc, "span")].hint_align);
+        assert(doc.nodes[find(&doc, "center")].style.display == SB_BLOCK);
+        assert(doc.nodes[by_id(&doc, "legacy")].style.text_align == SB_ALIGN_CENTER);
+        sb_release(&doc.arena);
+    }
     doc = document(&view, "", 0);
     assert(find(&doc, "head") && find(&doc, "body"));
     sb_release(&doc.arena);

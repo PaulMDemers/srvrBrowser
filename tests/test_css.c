@@ -284,6 +284,70 @@ static void decoration_modes(sb_view *view) {
            n[3].style.decorations == SB_UNDERLINE);
     sb_release(&doc.arena);
 }
+static void paragraph_alignment(sb_view *view) {
+    sb_node n[8];
+    sb_document doc = {.nodes = n, .count = 8};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "p", 1);
+    node(&n[3], "span", 2); node(&n[4], "center", 1); node(&n[5], "p", 1);
+    node(&n[6], "style", 0); node(&n[7], NULL, 6); n[6].first = 7;
+    n[0].inline_css = "font-size:20px";
+    n[1].inline_css = "text-indent:1.5em; text-align-last:right; font-size:12px";
+    n[2].inline_css = "font-size:40px; text-indent:inherit; text-align-last:unset";
+    n[4].hint_align = SB_ALIGN_RIGHT + 1;
+    assert(!sb_style_document(&doc));
+    assert(n[1].style.text_indent == 18 && !n[1].style.text_indent_percent &&
+           n[2].style.text_indent == 18 && n[3].style.text_indent == 18);
+    assert(n[1].style.text_align_last == SB_ALIGN_RIGHT && n[2].style.text_align_last == SB_ALIGN_RIGHT &&
+           n[3].style.text_align_last == SB_ALIGN_RIGHT);
+    assert(n[4].style.display == SB_BLOCK && n[4].style.text_align == SB_ALIGN_RIGHT &&
+           n[4].style.text_align_last == SB_ALIGN_AUTO);
+    n[4].inline_css = "text-align-last:left";
+    assert(!sb_style_document(&doc) && n[4].style.text_align_last == SB_ALIGN_LEFT);
+    n[4].hint_align = 0;
+    n[4].inline_css = "";
+    assert(!sb_style_document(&doc) && n[4].style.text_align == SB_ALIGN_CENTER &&
+           n[4].style.text_align_last == SB_ALIGN_AUTO);
+    n[4].inline_css = "text-align:unset";
+    n[1].inline_css = "text-indent:-25%; text-align:center; text-align-last:end";
+    n[2].inline_css = "text-indent:unset; text-align-last:initial";
+    n[5].inline_css = "text-indent:0%; text-align-last:start";
+    assert(!sb_style_document(&doc));
+    assert(n[1].style.text_indent == -25 && n[1].style.text_indent_percent &&
+           n[2].style.text_indent == -25 && n[2].style.text_indent_percent);
+    assert(!n[5].style.text_indent && n[5].style.text_indent_percent);
+    assert(n[1].style.text_align_last == SB_ALIGN_RIGHT && n[2].style.text_align_last == SB_ALIGN_AUTO &&
+           n[5].style.text_align_last == SB_ALIGN_LEFT && n[4].style.text_align == SB_ALIGN_CENTER);
+    n[1].inline_css = "text-indent:-1.25rem; text-indent:bogus; text-align-last:right; text-align:center";
+    n[2].inline_css = "text-indent:initial; text-align-last:center !important; text-align:left";
+    assert(!sb_style_document(&doc));
+    assert(n[1].style.text_indent == -25 && !n[1].style.text_indent_percent &&
+           n[1].style.text_align == SB_ALIGN_CENTER && n[1].style.text_align_last == SB_ALIGN_AUTO);
+    assert(!n[2].style.text_indent && !n[2].style.text_indent_percent &&
+           n[2].style.text_align_last == SB_ALIGN_CENTER);
+    n[5].hint_align = SB_ALIGN_RIGHT + 1;
+    n[5].inline_css = "text-align:initial; text-indent:4px; text-indent:2.5px; text-indent:3ch";
+    assert(!sb_style_document(&doc));
+    assert(n[5].style.text_align == SB_ALIGN_LEFT && n[5].style.text_indent == 4 &&
+           !n[5].style.text_indent_percent);
+    n[5].inline_css = "text-indent:+1em; text-indent:-+1em; text-indent:++2rem;"
+                      "text-indent:--2px; text-indent:+-3%; text-indent:++0";
+    assert(!sb_style_document(&doc) && n[5].style.text_indent == 20 &&
+           !n[5].style.text_indent_percent);
+    n[5].parent = 4;
+    n[5].hint_align = 0;
+    n[4].hint_align = SB_ALIGN_RIGHT + 1;
+    n[4].inline_css = "";
+    n[5].inline_css = "text-indent:-1234%";
+    assert(!sb_style_document(&doc) && n[4].style.text_align == SB_ALIGN_RIGHT &&
+           n[5].style.text_align == SB_ALIGN_RIGHT && n[5].style.text_indent_percent &&
+           n[5].style.text_indent == -1234);
+    n[1].inline_css = "text-align:center;text-align-last:right";
+    n[4].inline_css = "text-align:inherit";
+    assert(!sb_style_document(&doc) && n[4].style.text_align == SB_ALIGN_CENTER &&
+           n[5].style.text_align == SB_ALIGN_CENTER && n[4].style.text_align_last == SB_ALIGN_RIGHT);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -294,6 +358,7 @@ int main(void) {
     structural_selectors(&view);
     whitespace_modes(&view);
     decoration_modes(&view);
+    paragraph_alignment(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;
