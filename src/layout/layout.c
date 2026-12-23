@@ -2142,6 +2142,24 @@ static int position_flex_lines(flow *f, const sb_style *style, flex_line *lines,
 
 static int flex_columns(flow *, const sb_node *);
 
+/* Compare the unrounded main-axis sum to the line limit. The previous
+ * line advance and each item fit in int, so 1/10000px fits in int64_t. */
+static bool exceeds_line(const flex_line *line, int gap, int64_t outer, int limit,
+                         int remainder, int fraction) {
+    return line && (line->fixed + gap + outer - limit) * 10000 + remainder + fraction > 0;
+}
+/* Round the cumulative edge in physical coordinates. Each line starts
+ * with zero remainder, including in reverse directions. */
+static int snap_flex_size(int size, int fraction, bounds limits, bool reverse, int *remainder) {
+    if (!fraction) return size;
+    int sum = *remainder + fraction;
+    int shift = (int)(reverse ? -snap_edge(-2 * sum) : snap_edge(2 * sum));
+    int64_t adjusted = (int64_t)size + shift;
+    if (adjusted < limits.min || adjusted > limits.max) return size;
+    *remainder = sum - shift * 10000;
+    return (int)adjusted;
+}
+
 /* Validate every child before emitting anything so an unsupported item
  * still selects ordinary block flow for the entire container. */
 static int flex_children(flow *f, size_t node) {
@@ -2176,8 +2194,7 @@ static int flex_children(flow *f, size_t node) {
         /* Break on the unrounded sum. Two halves of an odd width fit
          * exactly, even when each item would round up in isolation. */
         int64_t outer = (int64_t)item->extra + item->base;
-        if (!line || (style->flex_wrap &&
-            (line->fixed + gap + outer - f->width) * 10000 + remainder + fraction > 0)) {
+        if (!line || (style->flex_wrap && exceeds_line(line, gap, outer, f->width, remainder, fraction))) {
             remainder = 0;
             flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
             if (!next) return -1;
@@ -2187,17 +2204,10 @@ static int flex_children(flow *f, size_t node) {
             tail = &line->items;
             ++count;
         }
-        /* Snap the cumulative edge in physical coordinates. Carry only
-         * the subpixel remainder into the next item on this line. */
         if (fraction) {
-            int sum = remainder + fraction;
-            int shift = (int)(style->flex_reverse ? -snap_edge(-2 * sum) : snap_edge(2 * sum));
-            int64_t adjusted = (int64_t)item->base + shift;
-            if (adjusted >= item->limits.min && adjusted <= item->limits.max) {
-                item->base = item->raw = (int)adjusted;
-                outer += shift;
-                remainder = sum - shift * 10000;
-            }
+            item->base = item->raw = snap_flex_size(item->base, fraction, item->limits,
+                                                   style->flex_reverse, &remainder);
+            outer = (int64_t)item->extra + item->base;
         }
         if (line->count >= (UINT64_MAX - 1) / 2) return error(f->layout, "flex row too large");
         *tail = item; tail = &item->next;
@@ -2411,6 +2421,43 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
     return 0;
 }
 
+/* A column item lays out its children before the line is positioned.
+ * Resolve the percentage and anticipate a line break here so descendants
+ * receive the same snapped content height as the item's background. */
+static int column_basis(flow *f, const sb_style *s, int edges, int margins[4], bounds limits,
+                        const flex_line *line, int remainder, int *base, int *fraction) {
+    const sb_style *container = &f->doc->nodes[f->block].style;
+    int basis = s->flex_basis, hundredths;
+    *fraction = 0;
+    if (basis < 0 && basis != INT_MIN) {
+        /* An indefinite percentage, including 0%, resolves to content.
+         * A 0px length stays definite even in an auto-height column. */
+        if (f->child_height < 0) { *base = CONTENT_BASIS; return 0; }
+        hundredths = basis == INT_MIN + 1 ? 0 : width_hundredths(basis);
+    } else if (!basis && f->child_height >= 0 && percent_height(s->height)) {
+        hundredths = -s->height - 1;
+    } else {
+        *base = -1;
+        if (basis) {
+            if (resolved_size(f->layout, basis, f->child_height, base)) return -1;
+            if (s->border_box) *base = content_limit(*base, edges);
+        }
+        return 0;
+    }
+    int64_t exact = (int64_t)f->child_height * hundredths;
+    if (s->border_box) exact -= (int64_t)edges * 10000;
+    if (nonnegative_size(f->layout, (exact + 5000) / 10000, base)) return -1;
+    if (exact <= 0 || *base != constrained(*base, limits)) return 0;
+    int part = (int)(exact - (int64_t)*base * 10000);
+    int64_t outer = (int64_t)*base + edges + margins[0] + margins[2];
+    if (container->flex_wrap && exceeds_line(line, f->row_gap, outer, f->child_height, remainder, part))
+        remainder = 0;
+    int previous = remainder;
+    *base = snap_flex_size(*base, part, limits, container->flex_reverse, &remainder);
+    *fraction = remainder - previous;
+    return 0;
+}
+
 static int flex_columns(flow *f, const sb_node *container) {
     const sb_style *style = &container->style;
     bool definite = f->child_height >= 0;
@@ -2419,7 +2466,7 @@ static int flex_columns(flow *f, const sb_node *container) {
     int limit = height;
     if (!definite && resolve_content_height(f, style, INT_MAX, &limit))
         return -1;
-    int gap = f->row_gap, column_gap = f->column_gap;
+    int gap = f->row_gap, column_gap = f->column_gap, remainder = 0;
     flex_line *lines = NULL, *line = NULL;
     flex_item **tail = NULL;
     size_t count = 0;
@@ -2436,24 +2483,17 @@ static int flex_columns(flow *f, const sb_node *container) {
         int forced = -1;
         if (!s->width && (s->fit_content_width || style->flex_wrap || item->align != SB_ITEM_STRETCH ||
                           s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) && fit_auto_width(f, i, f->width, f->width, &forced)) return -1;
-        int base = -1, padding[4], horizontal, edge;
-        if (box_edges(f->layout, s, f->width, padding, &horizontal, &edge)) return -1;
-        if (s->flex_basis) {
-            int basis = s->flex_basis;
-            if (basis < 0 && basis != INT_MIN && !definite) base = CONTENT_BASIS;
-            else {
-                if (basis == INT_MIN + 1) basis = INT_MIN;
-                if (resolved_size(f->layout, basis, height, &base)) return -1;
-                if (s->border_box) base = content_limit(base, edge);
-            }
-        }
+        int base, fraction, padding[4], horizontal, edge, margins[4];
+        bounds limits;
+        if (box_edges(f->layout, s, f->width, padding, &horizontal, &edge) ||
+            box_margins(f->layout, s, f->width, margins) ||
+            height_bounds(f->layout, s, f->child_height, edge, &limits) ||
+            column_basis(f, s, edge, margins, limits, line, remainder, &base, &fraction)) return -1;
         item->first = f->layout->count;
         if (block(f->layout, f->doc, i, f->x, f->width, f->y, &item->bottom,
                   NULL, 0, f->width, f->child_height, forced, base, &item->box, NULL)) return -1;
         item->after = f->layout->count;
         if (finish_item(f, s, item->first)) return -1;
-        bounds limits;
-        if (height_bounds(f->layout, s, f->child_height, edge, &limits)) return -1;
         int inner = item->box.height - edge;
         if (!s->min_height && !s->clip_overflow) {
             limits.min = item->box.natural_height;
@@ -2474,12 +2514,15 @@ static int flex_columns(flow *f, const sb_node *container) {
         item->base = inner;
         item->raw = item->box.raw_height;
         item->limits = limits;
-        int advance, outer, margins[4];
+        /* A content minimum can enlarge the item after measuring it.
+         * Only an unchanged percentage basis carries its fraction. */
+        if (inner != base) fraction = 0;
+        int advance, outer;
         if (signed_coordinate(f->layout, (int64_t)item->bottom - f->y, &advance) ||
-            box_margins(f->layout, s, f->width, margins) ||
             nonnegative_size(f->layout, (int64_t)item->box.width + margins[1] + margins[3], &outer)) return -1;
         if (!line || (style->flex_wrap && (definite || has_height(style->max_height, f->height_basis)) &&
-                      line->fixed + gap + advance > limit)) {
+                      exceeds_line(line, gap, advance, limit, remainder, fraction))) {
+            remainder = 0;
             flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
             if (!next) return -1;
             if (line) line->next = next;
@@ -2489,6 +2532,7 @@ static int flex_columns(flow *f, const sb_node *container) {
             ++count;
         }
         *tail = item; tail = &item->next;
+        remainder += fraction;
         line->fixed += advance + (line->count ? gap : 0);
         if (line->fixed > INT_MAX || line->fixed < INT_MIN)
             return error(f->layout, "flex column too large");

@@ -168,6 +168,8 @@ static const pair cases[] = {
     FLEX_SIZING("flex-basis-006"),
     FLEX_SIZING("flex-basis-007"),
     FLEX_SIZING("flex-basis-008"),
+    FLEX_SIZING("flex-basis-010"),
+    FLEX_SIZING("flex-basis-012"),
     FLEX_SIZING("flex-grow-002"),
     FLEX_SIZING("flex-shrink-001"),
     FLEX_SIZING("flex-shrink-003"),

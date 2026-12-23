@@ -1077,6 +1077,40 @@ static void flex_components(sb_view *view) {
     n[2].inline_css = "flex:2 3 20px;flex:unset";
     assert(!sb_style_document(&doc) && !n[2].style.flex && n[2].style.flex_shrink == 1 &&
            !n[2].style.flex_basis);
+    n[1].inline_css = "flex:2 3 12.50%";
+    n[2].inline_css = "flex:inherit";
+    assert(!sb_style_document(&doc) && n[1].style.flex_basis == -2250 &&
+           n[2].style.flex == 2 && n[2].style.flex_shrink == 3 && n[2].style.flex_basis == -2250);
+    n[2].inline_css = "flex-basis:+.01%";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == -1001);
+    n[2].inline_css = "flex:1 0 999.99%";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == -100999);
+    n[2].inline_css = "flex-basis:1000.00%";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == -1000);
+    n[2].inline_css = "flex-basis:3%;flex-basis:-0.00%";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == INT_MIN + 1);
+    n[2].inline_css = "flex:0 0 0";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == INT_MIN);
+    n[2].inline_css = "flex-basis:-0.00px";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == INT_MIN);
+    n[2].inline_css = "flex-basis:-0";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == INT_MIN);
+    n[2].inline_css = "flex:1";
+    assert(!sb_style_document(&doc) && n[2].style.flex_basis == INT_MIN + 1);
+    n[2].inline_css = "flex:2 3 12.5%;flex:4 5 12.501% !important;flex:4 5 -0.01% !important;"
+                      "flex:4 5 1000.01% !important;flex-basis:1%junk !important;"
+                      "flex-basis:1%% !important;flex-basis:--1% !important;flex-basis:-0.1px !important";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
+           n[2].style.flex_basis == -2250);
+    n[2].inline_css = "flex-basis:12.5% !important;flex:3 4 33.25%";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 3 && n[2].style.flex_shrink == 4 &&
+           n[2].style.flex_basis == -2250);
+    n[2].inline_css = "";
+    n[4].text = "span{flex-basis:12.5% !important}"
+                "@media (min-width:400px){span{flex:2 3 33.25% !important}}";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[2].style.flex_basis == -2250);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.flex == 2 &&
+           n[2].style.flex_shrink == 3 && n[2].style.flex_basis == -4325);
     sb_release(&doc.arena);
 }
 

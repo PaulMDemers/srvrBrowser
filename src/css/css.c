@@ -339,6 +339,19 @@ static int percentage_hundredths(const char *s, int *out) {
     *out = whole * 100 + fraction;
     return 1;
 }
+static int nonnegative_percentage(const char *s, int *out) {
+    bool negative = *s == '-';
+    if (*s == '+' || *s == '-') ++s;
+    int value;
+    if (!percentage_hundredths(s, &value) || (negative && value)) return 0;
+    *out = value;
+    return 1;
+}
+/* Widths and flex bases share nonzero percent encodings but use distinct
+ * zero-percent sentinels, since flex-basis also distinguishes zero pixels. */
+static int width_percent_encoding(int hundredths, int zero) {
+    return !hundredths ? zero : !(hundredths % 100) ? -(hundredths / 100) : -(1000 + hundredths);
+}
 static int inset_percent_value(const char *s, int sign, int *out) {
     int value;
     if (!percentage_hundredths(s, &value)) return 0;
@@ -377,9 +390,22 @@ static int flex_factor(const char *s, int *out) {
 static int flex_basis_value(const char *s, int *out) {
     if (eq_ascii(s, "auto")) { *out = 0; return 1; }
     int n;
-    if (!length_value(s, 1, &n)) return 0;
-    if (n == INT_MIN) *out = INT_MIN + 1; /* 0% */
-    else *out = n ? n : INT_MIN; /* positive px, negative %, or zero px */
+    if (nonnegative_percentage(s, &n)) {
+        *out = width_percent_encoding(n, INT_MIN + 1);
+        return 1;
+    }
+    if (strchr(s, '%')) return 0;
+    if (*s == '-') {
+        const char *zero = s + 1;
+        int64_t numerator, denominator;
+        if ((!strcmp(zero, "0")) ||
+            (sb_css_absolute(&zero, 32767, &numerator, &denominator) && !*zero && !numerator)) {
+            *out = INT_MIN; return 1;
+        }
+        return 0;
+    }
+    if (!length_value(s, 0, &n)) return 0;
+    *out = n ? n : INT_MIN; /* positive pixels or zero pixels */
     return 1;
 }
 static int decoration_piece(const char *s) {
@@ -1014,18 +1040,12 @@ static int value(int prop, const char *s, int *out) {
     }
     if (prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
         prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT) {
-        bool negative = *s == '-';
-        const char *percentage = (*s == '+' || *s == '-') ? s + 1 : s;
         int hundredths;
-        if (percentage_hundredths(percentage, &hundredths)) {
-            if (negative && hundredths) return 0;
+        if (nonnegative_percentage(s, &hundredths)) {
             if (prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT)
                 *out = -(hundredths + 1);
             else
-                /* Keep legacy whole-percent encodings; non-whole hundredths
-                 * use the disjoint range interpreted by width resolution. */
-                *out = !hundredths ? INT_MIN : !(hundredths % 100) ? -(hundredths / 100)
-                                                                  : -(1000 + hundredths);
+                *out = width_percent_encoding(hundredths, INT_MIN);
             return 1;
         }
         /* Invalid percent tokens must not reach the whole-percent fallback. */

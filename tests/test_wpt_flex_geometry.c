@@ -186,10 +186,55 @@ static int percent_margins(const char *directory) {
     return errors;
 }
 
+/* The original references use inline-block. Read the flex fixtures directly
+ * and check each item's colored border box and its text-independent spacing. */
+static int percent_basis(const char *directory, const char *name, int parent_width, int item_width) {
+    char html[8192];
+    size_t length = read_fixture(directory, name, html, sizeof html);
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, length) && !sb_view_layout(v, 800));
+    size_t container = 0, items[4], count = 0;
+    for (size_t i = 0; i < v->doc.count; ++i)
+        if (v->doc.nodes[i].tag && !strcmp(v->doc.nodes[i].tag, "div")) {
+            assert(!container);
+            container = i;
+        }
+    assert(container);
+    for (size_t i = v->doc.nodes[container].first; i; i = v->doc.nodes[i].next) {
+        if (!v->doc.nodes[i].tag) continue;
+        assert(count < 4 && !strcmp(v->doc.nodes[i].tag, "span"));
+        items[count++] = i;
+    }
+    assert(count == 4);
+    const uint32_t colors[] = {0xffff00, 0xffc0cb, 0xadd8e6, 0x808080};
+    int errors = 0;
+    for (int zoom = 1; zoom <= 2; ++zoom) {
+        assert(!sb_view_set_zoom(v, 100 * zoom) && !sb_view_layout(v, 800 * zoom));
+        const sb_command *box = fill(v, container, 0x0000ff);
+        if (!box || box->w != (parent_width + 2) * zoom || box->h != 130 * zoom) {
+            fprintf(stderr, "%s at %d%%: container geometry mismatch\n", name, 100 * zoom);
+            ++errors;
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            const sb_command *item = fill(v, items[i], colors[i]);
+            if (!box || !item || item->x != box->x + (1 + (int)i * item_width) * zoom ||
+                item->y != box->y + 17 * zoom || item->w != item_width * zoom || item->h != 96 * zoom) {
+                fprintf(stderr, "%s at %d%%: item %zu geometry mismatch\n", name, 100 * zoom, i);
+                ++errors;
+            }
+        }
+    }
+    sb_view_destroy(v);
+    return errors;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     int errors = reverse_gap(argv[1]);
     errors += percent_margins(argv[1]);
+    errors += percent_basis(argv[1], "flexbox_flex-0-0-Npercent.html", 640, 128);
+    errors += percent_basis(argv[1], "flexbox_flex-0-1-Npercent.html", 640, 128);
+    errors += percent_basis(argv[1], "flexbox_flex-0-1-Npercent-shrink.html", 192, 48);
     const struct { const char *name; int width; } fixtures[] = {
         {"align-content-vert-001a.html", 240}, {"align-content-vert-001b.html", 240},
         {"align-content-vert-002.html", 240}, {"align-content-horiz-001a.html", 800},
