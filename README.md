@@ -135,6 +135,8 @@ ctest --test-dir build-appkit -R '^appkit' --output-on-failure
 
 The [native page group](apps/viewer/appkit.m) exposes labelled controls, links, headings, static text and images. Focus **Viewing spot** and select part of the text. The field exposes its live selection and caret location to AppKit. Try replacing the selection, opening **Cloud cover**, ticking **Moon visible** and activating **Preview report**. The offline result appears as static text. Native accessibility queries and actions can be tested directly in the process. VoiceOver speech and navigation still need a separate check. The site toolbar and Find remain outside the group.
 
+For a manual check with VoiceOver and a physical input method, open `./build-appkit/srvr-browser examples/tag.html`. Focus **Field tag (required)** and type **ow**. Start a composition and cancel it with Escape. The field should still contain **ow**. Press Return and listen for **Use at least 3 characters**. Add **l** and press Return again. Listen for the 14-byte offline preview. Record any missing or repeated announcements separately from the automated results.
+
 ## Run a scripted page in a window
 
 After the [Mac build](#run-on-macos), run these commands from the browser checkout. The preview is a separate test executable. Use only trusted local pages and sample form data. The standard `srvr-browser` viewer continues to ignore scripts.
