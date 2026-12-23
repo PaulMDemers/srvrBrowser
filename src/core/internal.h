@@ -38,6 +38,8 @@ typedef struct {
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
 enum { SB_WIDTH_CH = 0x40000000 };
+/* Flex factors are nonnegative fixed-point values with four decimals. */
+enum { SB_FLEX_ONE = 10000 };
 typedef struct {
     sb_display display;
     sb_float float_side, clear_side;
@@ -53,7 +55,7 @@ typedef struct {
     bool gap_percent, row_gap_percent;
     int row_gap;
     int order;
-    int gap, flex, flex_shrink; /* horizontal gap in CSS px or percent, integer grow and shrink factors */
+    int gap, flex, flex_shrink; /* horizontal gap in CSS px or percent, fixed-point grow and shrink factors */
     int flex_basis; /* width encoding, with INT_MIN + 1 for zero percent */
     int font_size;
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */

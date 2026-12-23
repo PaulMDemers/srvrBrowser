@@ -423,7 +423,7 @@ int main(void) {
     first = by_id(v, "first");
     second = by_id(v, "second");
     assert(v->doc.nodes[row].style.flex_row && v->doc.nodes[row].style.display == SB_BLOCK);
-    assert(v->doc.nodes[a].style.flex == 1 && v->doc.nodes[b].style.flex == 2);
+    assert(v->doc.nodes[a].style.flex == SB_FLEX_ONE && v->doc.nodes[b].style.flex == 2 * SB_FLEX_ONE);
     fa = fill(v, a, 0xaaaaaa);
     fb = fill(v, b, 0xbbbbbb);
     ff = fill(v, fixed, 0xcccccc);

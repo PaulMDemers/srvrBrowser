@@ -40,7 +40,7 @@ static void lengths(sb_view *view) {
     assert(s->font_size == 16 && s->line_kind == SB_LINE_LENGTH && s->line_height == 18667);
     assert(s->border == 2 && s->inset[0] == -16 && s->inset[3] == 24);
     assert(s->text_indent == -5 && !s->text_indent_percent);
-    assert(s->flex == 2 && s->flex_shrink == 3 && s->flex_basis == 24);
+    assert(s->flex == 2 * SB_FLEX_ONE && s->flex_shrink == 3 * SB_FLEX_ONE && s->flex_basis == 24);
     assert(s->row_gap == 16 && s->gap == 8 && !s->row_gap_percent && !s->gap_percent);
     assert(s->gradient.count == 2 && s->gradient.positions[0] == 16 && s->gradient.positions[1] == 96);
     s = by_id(view, "child");

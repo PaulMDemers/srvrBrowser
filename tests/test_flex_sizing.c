@@ -133,13 +133,13 @@ static void maximum_clamps(void) {
 }
 /* The deficit times the sum of scaled shrink weights exceeds UINT64_MAX.
  * Equal weights cancel in the reference calculation. */
-static void large_shrink_weights(void) {
-    enum { count = 50, extent = 32767 * 3, basis = extent * 10 };
+static void large_shrink_weights(const char *factor) {
+    enum { count = 50, extent = 32767 * 3 };
     char html[8192] = "<div style='display:flex;width:32767px;height:5px'>";
     size_t used = strlen(html);
     for (int i = 0; i < count; ++i) {
         int n = snprintf(html + used, sizeof html - used,
-            "<div id=n%d style='flex:0 32767 1000%%;min-width:0;background:#aa0000'></div>", i);
+            "<div id=n%d style='flex:0 %s 1000%%;min-width:0;background:#aa0000'></div>", i, factor);
         assert(n > 0 && (size_t)n < sizeof html - used);
         used += (size_t)n;
     }
@@ -148,12 +148,12 @@ static void large_shrink_weights(void) {
     sb_view *v = page(html);
     assert(!sb_view_set_zoom(v, 300));
     int cursor = 0;
-    int64_t deficit = basis * count - extent;
+    /* Snap the remaining width directly to get the physical midpoint. */
     for (int i = 0; i < count; ++i) {
         char id[16];
         snprintf(id, sizeof id, "n%d", i);
         const sb_command *c = fill(v, id);
-        int end = basis * (i + 1) - (int)((deficit * (i + 1) + count / 2) / count);
+        int end = (extent * (i + 1) + count / 2) / count;
         assert(c->x == cursor && c->w == end - cursor);
         cursor = end;
     }
@@ -199,7 +199,12 @@ int main(void) {
     indefinite_column_basis();
     automatic_content_minimums();
     maximum_clamps();
-    large_shrink_weights();
+    pair("width:103px;height:20px;flex-direction:row-reverse", "flex:1", "flex:1",
+         52,0,51,20, 0,0,52,20);
+    pair("width:20px;height:103px;flex-direction:column", "flex:0 1 80px", "flex:0 1 80px",
+         0,0,20,52, 0,52,20,51);
+    large_shrink_weights("32767");
+    large_shrink_weights("32766.9999");
     puts("flex basis and factor geometry passed");
     return 0;
 }

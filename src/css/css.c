@@ -374,17 +374,33 @@ static int border_style_value(const char *s, int *out) {
     else return 0;
     return 1;
 }
+/* Nonnegative fixed-point factors: four fractional digits, followed by
+ * optional zeroes, with the existing maximum of 32767. */
 static int flex_factor(const char *s, int *out) {
-    if (*s == '+') ++s;
-    if (!isdigit((unsigned char)*s)) return 0;
-    int n = 0;
-    while (isdigit((unsigned char)*s)) {
+    bool negative = *s == '-';
+    if (*s == '+' || *s == '-') ++s;
+    int whole = 0, fraction = 0, places = 0, digits = 0;
+    while (*s >= '0' && *s <= '9') {
         int digit = *s++ - '0';
-        if (n > (32767 - digit) / 10) return 0;
-        n = n * 10 + digit;
+        if (whole > (32767 - digit) / 10) return 0;
+        whole = whole * 10 + digit;
+        digits = 1;
     }
-    if (*s) return 0;
-    *out = n;
+    if (*s == '.') {
+        ++s;
+        if (*s < '0' || *s > '9') return 0;
+        while (*s >= '0' && *s <= '9') {
+            int digit = *s++ - '0';
+            if (places < 4) { fraction = fraction * 10 + digit; ++places; }
+            else if (digit) return 0;
+            digits = 1;
+        }
+    }
+    if (!digits || *s || (whole == 32767 && fraction)) return 0;
+    while (places < 4) { fraction *= 10; ++places; }
+    int value = whole * SB_FLEX_ONE + fraction;
+    if (negative && value) return 0;
+    *out = value;
     return 1;
 }
 static int flex_basis_value(const char *s, int *out) {
@@ -395,6 +411,7 @@ static int flex_basis_value(const char *s, int *out) {
         return 1;
     }
     if (strchr(s, '%')) return 0;
+    if (flex_factor(s, &n) && !n) { *out = INT_MIN; return 1; }
     if (*s == '-') {
         const char *zero = s + 1;
         int64_t numerator, denominator;
@@ -763,7 +780,7 @@ static int z_index_value(const char *s, int *out, z_kind *kind) {
 static int value(int prop, const char *s, int *out) {
     if (prop == FLEX_GROW || prop == FLEX_SHRINK) {
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
-            *out = prop == FLEX_GROW ? 0 : 1;
+            *out = prop == FLEX_GROW ? 0 : SB_FLEX_ONE;
             return 1;
         }
         if (eq_ascii(s, "inherit")) { *out = -1; return 1; }
@@ -1387,7 +1404,7 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
             *v++ = 0;
     }
     if (p == FLEX_SHORTHAND) {
-        int grow = 1, shrink = 1, basis = INT_MIN + 1;
+        int grow = SB_FLEX_ONE, shrink = SB_FLEX_ONE, basis = INT_MIN + 1;
         int factors = 0, have_basis = 0, factors_closed = 0;
         if (count < 1 || count > 3) return 0;
         if (count == 1 && (eq_ascii(tokens[0], "none") || eq_ascii(tokens[0], "auto") ||
@@ -1395,8 +1412,8 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
                            eq_ascii(tokens[0], "inherit"))) {
             if (eq_ascii(tokens[0], "inherit")) { grow = shrink = -1; basis = INT_MAX; }
             else if (eq_ascii(tokens[0], "none")) { grow = shrink = 0; basis = 0; }
-            else if (eq_ascii(tokens[0], "auto")) { grow = shrink = 1; basis = 0; }
-            else { grow = 0; shrink = 1; basis = 0; }
+            else if (eq_ascii(tokens[0], "auto")) { grow = shrink = SB_FLEX_ONE; basis = 0; }
+            else { grow = 0; shrink = SB_FLEX_ONE; basis = 0; }
         } else {
             for (int i = 0; i < count; ++i) {
                 int n;
@@ -2780,7 +2797,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;
             break;
         case FLEX_SHRINK:
-            s->flex_shrink = d->value < 0 ? (parent ? parent->flex_shrink : 1) : d->value;
+            s->flex_shrink = d->value < 0 ? (parent ? parent->flex_shrink : SB_FLEX_ONE) : d->value;
             break;
         case FLEX_BASIS:
             s->flex_basis = d->value == INT_MAX ? (parent ? parent->flex_basis : 0) : d->value;
@@ -3182,7 +3199,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         memset(s, 0, sizeof(*s));
         s->display = SB_INLINE;
         s->font_size = 16;
-        s->flex_shrink = 1;
+        s->flex_shrink = SB_FLEX_ONE;
         s->justify_content = s->align_content = SB_JUSTIFY_STRETCH;
         s->align_self = SB_ITEM_AUTO;
         s->justify_self = SB_ITEM_AUTO;

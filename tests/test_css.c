@@ -1033,21 +1033,62 @@ static void inset_values(sb_view *view) {
            n[2].style.inset[3] == -250);
     sb_release(&doc.arena);
 }
+static void fractional_flex_factors(sb_view *view) {
+    sb_node n[5];
+    sb_document doc = {.nodes = n, .count = 5};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "style", 0); node(&n[4], NULL, 3); n[3].first = 4;
+    n[1].inline_css = "flex-grow:.25;flex-shrink:1.125";
+    n[2].inline_css = "flex-grow:inherit;flex-shrink:inherit";
+    assert(!sb_style_document(&doc) && n[1].style.flex == 2500 && n[1].style.flex_shrink == 11250 &&
+           n[2].style.flex == 2500 && n[2].style.flex_shrink == 11250);
+    n[1].inline_css = "flex:.25 .5 12.5%";
+    n[2].inline_css = "flex:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2500 && n[2].style.flex_shrink == 5000 &&
+           n[2].style.flex_basis == -2250);
+    n[2].inline_css = "flex-grow:+32767.0000;flex-shrink:.0001";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 32767 * SB_FLEX_ONE && n[2].style.flex_shrink == 1);
+    n[2].inline_css = "flex:-0.0000 +0.00000 -0.0000";
+    assert(!sb_style_document(&doc) && !n[2].style.flex && !n[2].style.flex_shrink &&
+           n[2].style.flex_basis == INT_MIN);
+    n[2].inline_css = "flex:.25";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2500 &&
+           n[2].style.flex_shrink == SB_FLEX_ONE && n[2].style.flex_basis == INT_MIN + 1);
+    n[2].inline_css = "flex:2 3 20px;flex:.5 .25 30px;flex:1.00001 1 10px !important;"
+                      "flex:-.01 1 10px !important;flex:32767.0001 1 10px !important;"
+                      "flex-grow:1.00001 !important;flex-shrink:1. !important;flex-grow:1e-2 !important";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 5000 && n[2].style.flex_shrink == 2500 &&
+           n[2].style.flex_basis == 30);
+    n[2].inline_css = "flex-grow:.25 !important;flex:2 .75 12.5%";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2500 && n[2].style.flex_shrink == 7500 &&
+           n[2].style.flex_basis == -2250);
+    n[2].inline_css = "flex:.25 .5 12px;flex:initial";
+    assert(!sb_style_document(&doc) && !n[2].style.flex && n[2].style.flex_shrink == SB_FLEX_ONE &&
+           !n[2].style.flex_basis);
+    n[2].inline_css = "flex-grow:inherit;flex-shrink:unset";
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2500 && n[2].style.flex_shrink == SB_FLEX_ONE);
+    n[2].inline_css = "";
+    n[4].text = "span{flex-grow:.25 !important}@media (min-width:400px){span{flex-grow:.75 !important}}";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[2].style.flex == 2500);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.flex == 7500);
+    sb_release(&doc.arena);
+}
 static void flex_components(sb_view *view) {
     sb_node n[5];
     sb_document doc = {.nodes = n, .count = 5};
     doc.arena.view = view;
     node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
     node(&n[3], "style", 0); node(&n[4], NULL, 3); n[3].first = 4;
-    assert(!sb_style_document(&doc) && n[1].style.flex == 0 && n[1].style.flex_shrink == 1 &&
+    assert(!sb_style_document(&doc) && n[1].style.flex == 0 && n[1].style.flex_shrink == SB_FLEX_ONE &&
            n[1].style.flex_basis == 0);
     n[1].inline_css = "flex:2 3 25%";
     n[2].inline_css = "flex:inherit";
-    assert(!sb_style_document(&doc) && n[1].style.flex == 2 && n[1].style.flex_shrink == 3 &&
-           n[1].style.flex_basis == -25 && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
+    assert(!sb_style_document(&doc) && n[1].style.flex == 2 * SB_FLEX_ONE && n[1].style.flex_shrink == 3 * SB_FLEX_ONE &&
+           n[1].style.flex_basis == -25 && n[2].style.flex == 2 * SB_FLEX_ONE && n[2].style.flex_shrink == 3 * SB_FLEX_ONE &&
            n[2].style.flex_basis == -25);
     n[2].inline_css = "flex-grow:inherit;flex-shrink:inherit;flex-basis:inherit";
-    assert(!sb_style_document(&doc) && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2 * SB_FLEX_ONE && n[2].style.flex_shrink == 3 * SB_FLEX_ONE &&
            n[2].style.flex_basis == -25);
     n[2].inline_css = "flex:1;flex-grow:0;flex-shrink:0;flex-basis:0px";
     assert(!sb_style_document(&doc) && !n[2].style.flex && !n[2].style.flex_shrink &&
@@ -1055,32 +1096,32 @@ static void flex_components(sb_view *view) {
     n[2].inline_css = "flex:0 0 0%;flex-basis:0;flex-basis:0%";
     assert(!sb_style_document(&doc) && n[2].style.flex_basis == INT_MIN + 1);
     n[2].inline_css = "flex:auto";
-    assert(!sb_style_document(&doc) && n[2].style.flex == 1 && n[2].style.flex_shrink == 1 &&
+    assert(!sb_style_document(&doc) && n[2].style.flex == SB_FLEX_ONE && n[2].style.flex_shrink == SB_FLEX_ONE &&
            !n[2].style.flex_basis);
     n[2].inline_css = "flex:none";
     assert(!sb_style_document(&doc) && !n[2].style.flex && !n[2].style.flex_shrink &&
            !n[2].style.flex_basis);
     n[2].inline_css = "flex:10px 2 3";
-    assert(!sb_style_document(&doc) && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2 * SB_FLEX_ONE && n[2].style.flex_shrink == 3 * SB_FLEX_ONE &&
            n[2].style.flex_basis == 10);
     n[2].inline_css = "flex:2 3 20px;flex:1 2px 3;flex:1 1 32768px;flex:1 2 -1%;"
                       "flex-grow:32768;flex-shrink:-1;flex-basis:1.5px;flex-basis:1..5px";
-    assert(!sb_style_document(&doc) && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2 * SB_FLEX_ONE && n[2].style.flex_shrink == 3 * SB_FLEX_ONE &&
            n[2].style.flex_basis == 2);
     n[2].inline_css = "flex:2 3 20px;flex-grow:4 !important;flex:5 6 30px;"
                       "flex-basis:0% !important;flex:7 8 40px";
-    assert(!sb_style_document(&doc) && n[2].style.flex == 4 && n[2].style.flex_shrink == 8 &&
+    assert(!sb_style_document(&doc) && n[2].style.flex == 4 * SB_FLEX_ONE && n[2].style.flex_shrink == 8 * SB_FLEX_ONE &&
            n[2].style.flex_basis == INT_MIN + 1);
     n[2].inline_css = "flex:2 3 20px;flex:initial";
-    assert(!sb_style_document(&doc) && !n[2].style.flex && n[2].style.flex_shrink == 1 &&
+    assert(!sb_style_document(&doc) && !n[2].style.flex && n[2].style.flex_shrink == SB_FLEX_ONE &&
            !n[2].style.flex_basis);
     n[2].inline_css = "flex:2 3 20px;flex:unset";
-    assert(!sb_style_document(&doc) && !n[2].style.flex && n[2].style.flex_shrink == 1 &&
+    assert(!sb_style_document(&doc) && !n[2].style.flex && n[2].style.flex_shrink == SB_FLEX_ONE &&
            !n[2].style.flex_basis);
     n[1].inline_css = "flex:2 3 12.50%";
     n[2].inline_css = "flex:inherit";
     assert(!sb_style_document(&doc) && n[1].style.flex_basis == -2250 &&
-           n[2].style.flex == 2 && n[2].style.flex_shrink == 3 && n[2].style.flex_basis == -2250);
+           n[2].style.flex == 2 * SB_FLEX_ONE && n[2].style.flex_shrink == 3 * SB_FLEX_ONE && n[2].style.flex_basis == -2250);
     n[2].inline_css = "flex-basis:+.01%";
     assert(!sb_style_document(&doc) && n[2].style.flex_basis == -1001);
     n[2].inline_css = "flex:1 0 999.99%";
@@ -1100,17 +1141,17 @@ static void flex_components(sb_view *view) {
     n[2].inline_css = "flex:2 3 12.5%;flex:4 5 12.501% !important;flex:4 5 -0.01% !important;"
                       "flex:4 5 1000.01% !important;flex-basis:1%junk !important;"
                       "flex-basis:1%% !important;flex-basis:--1% !important;flex-basis:-0.1px !important";
-    assert(!sb_style_document(&doc) && n[2].style.flex == 2 && n[2].style.flex_shrink == 3 &&
+    assert(!sb_style_document(&doc) && n[2].style.flex == 2 * SB_FLEX_ONE && n[2].style.flex_shrink == 3 * SB_FLEX_ONE &&
            n[2].style.flex_basis == -2250);
     n[2].inline_css = "flex-basis:12.5% !important;flex:3 4 33.25%";
-    assert(!sb_style_document(&doc) && n[2].style.flex == 3 && n[2].style.flex_shrink == 4 &&
+    assert(!sb_style_document(&doc) && n[2].style.flex == 3 * SB_FLEX_ONE && n[2].style.flex_shrink == 4 * SB_FLEX_ONE &&
            n[2].style.flex_basis == -2250);
     n[2].inline_css = "";
     n[4].text = "span{flex-basis:12.5% !important}"
                 "@media (min-width:400px){span{flex:2 3 33.25% !important}}";
     assert(!sb_style_for_viewport(&doc, 399, 100) && n[2].style.flex_basis == -2250);
-    assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.flex == 2 &&
-           n[2].style.flex_shrink == 3 && n[2].style.flex_basis == -4325);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.flex == 2 * SB_FLEX_ONE &&
+           n[2].style.flex_shrink == 3 * SB_FLEX_ONE && n[2].style.flex_basis == -4325);
     sb_release(&doc.arena);
 }
 
@@ -1137,6 +1178,7 @@ int main(void) {
     fractional_widths(&view);
     percentage_heights(&view);
     inset_values(&view);
+    fractional_flex_factors(&view);
     flex_components(&view);
     doc.arena.view = &view;
     doc.nodes = n;
@@ -1706,8 +1748,8 @@ int main(void) {
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
         assert(nodes[1].style.display == SB_BLOCK && nodes[1].style.flex_row &&
                nodes[1].style.gap == 8);
-        assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 2);
-        assert(nodes[3].style.display == SB_NONE && nodes[3].style.flex == 3);
+        assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 2 * SB_FLEX_ONE);
+        assert(nodes[3].style.display == SB_NONE && nodes[3].style.flex == 3 * SB_FLEX_ONE);
         assert(nodes[4].style.display == SB_BLOCK && nodes[4].style.flex == 0);
         assert(nodes[5].style.display == SB_INLINE && nodes[6].style.display == SB_INLINE);
         assert(sb_style_for_viewport(&flexdoc, 600, 100) == 0);
@@ -1718,8 +1760,8 @@ int main(void) {
         nodes[2].inline_css = "flex:+7; flex:0; flex:-2; flex:1.5; flex:32768; flex:2 1 auto";
         assert(sb_style_for_viewport(&flexdoc, 600, 100) == 0);
         assert(nodes[1].style.flex_row && nodes[1].style.gap == 0);
-        assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 2 &&
-               nodes[2].style.flex_shrink == 1 && !nodes[2].style.flex_basis);
+        assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 2 * SB_FLEX_ONE &&
+               nodes[2].style.flex_shrink == SB_FLEX_ONE && !nodes[2].style.flex_basis);
         nodes[1].inline_css = "display:flex; gap:1.5px !important; gap:1..5px !important";
         assert(!sb_style_for_viewport(&flexdoc, 600, 100) && nodes[1].style.gap == 2 &&
                nodes[1].style.row_gap == 2);
@@ -1738,17 +1780,17 @@ int main(void) {
         assert(nodes[2].style.flex == 0 && nodes[2].style.flex_shrink == 0 && !nodes[2].style.flex_basis);
         nodes[2].inline_css = "flex:1 0 auto; flex:3";
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
-        assert(nodes[2].style.flex == 3 && nodes[2].style.flex_shrink == 1 &&
+        assert(nodes[2].style.flex == 3 * SB_FLEX_ONE && nodes[2].style.flex_shrink == SB_FLEX_ONE &&
                nodes[2].style.flex_basis == INT_MIN + 1);
         nodes[2].inline_css = "flex:2; flex:4 0 AUTO";
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
-        assert(nodes[2].style.flex == 4 && nodes[2].style.flex_shrink == 0 && !nodes[2].style.flex_basis);
+        assert(nodes[2].style.flex == 4 * SB_FLEX_ONE && nodes[2].style.flex_shrink == 0 && !nodes[2].style.flex_basis);
         nodes[2].inline_css = "flex:4 0 auto; flex:none";
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
         assert(nodes[2].style.flex == 0 && nodes[2].style.flex_shrink == 0 && !nodes[2].style.flex_basis);
         nodes[2].inline_css = "flex:5 0 auto !important; flex:none; flex:2";
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
-        assert(nodes[2].style.flex == 5 && nodes[2].style.flex_shrink == 0 && !nodes[2].style.flex_basis);
+        assert(nodes[2].style.flex == 5 * SB_FLEX_ONE && nodes[2].style.flex_shrink == 0 && !nodes[2].style.flex_basis);
         nodes[2].inline_css = "flex:5 0 auto; flex:none !important";
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);
         assert(nodes[2].style.flex == 0 && nodes[2].style.flex_shrink == 0 && !nodes[2].style.flex_basis);

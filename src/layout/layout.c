@@ -1600,6 +1600,7 @@ struct flex_item {
     int base, raw, extra, delay, delta;
     bounds limits;
     uint64_t weight;
+    signed char violation;
     bool active;
     bool stretch;
     bool auto_top, auto_bottom;
@@ -1607,22 +1608,29 @@ struct flex_item {
     size_t first, after, node;
     flex_item *next;
 };
-/* Round amount * prefix / total without overflowing 64-bit intermediates. */
-static int flex_proportion(int amount, uint64_t prefix, uint64_t total) {
+/* Divide amount * prefix by total, retaining the remainder for ties.
+ * prefix <= total, so the quotient fits even when the product does not. */
+static uint64_t weighted_share(uint64_t amount, uint64_t prefix, uint64_t total, uint64_t *rest) {
+    if (!amount || prefix <= UINT64_MAX / amount) {
+        *rest = amount * prefix % total;
+        return amount * prefix / total;
+    }
     uint64_t quotient = 0, remainder = 0;
-    unsigned bit;
-    if (!amount) return 0;
-    if (prefix <= (UINT64_MAX - total / 2) / (uint64_t)amount)
-        return (int)(((uint64_t)amount * prefix + total / 2) / total);
-    for (bit = 1u << 30; bit; bit >>= 1) {
+    for (uint64_t bit = UINT64_C(1) << 63; bit; bit >>= 1) {
         quotient *= 2;
         if (remainder >= total - remainder) { remainder -= total - remainder; ++quotient; }
         else remainder += remainder;
-        if ((unsigned)amount & bit) {
+        if (amount & bit) {
             if (remainder >= total - prefix) { remainder -= total - prefix; ++quotient; }
             else remainder += prefix;
         }
     }
+    *rest = remainder;
+    return quotient;
+}
+static int flex_proportion(int amount, uint64_t prefix, uint64_t total) {
+    uint64_t remainder;
+    uint64_t quotient = weighted_share(amount, prefix, total, &remainder);
     if (remainder >= total / 2 + total % 2) ++quotient;
     return (int)quotient;
 }
@@ -1961,22 +1969,116 @@ static int threshold_order(const void *a, const void *b) {
     return ratio_order(x->amount, x->item->weight, y->amount, y->item->weight);
 }
 
+static int line_factor(const flow *f, const flex_item *item, bool grow) {
+    const sb_style *s = &f->doc->nodes[item->node].style;
+    return grow ? s->flex : s->flex_shrink;
+}
+
+/* CSS Flexbox §9.7. When a factor is fractional, freezing one item can
+ * change the fraction of the initial space requested by the remaining
+ * items. Measure all changes as positive distances from the raw basis,
+ * including shrinkage. Keep the direction separate until assigning sizes. */
+static int fractional_lengths(flow *f, const flex_line *line, int *spare) {
+    bool grow = *spare > 0;
+    int initial = grow ? *spare : -*spare;
+    bool round_up = grow != f->doc->nodes[f->block].style.flex_reverse;
+    for (flex_item *i = line->items; i; i = i->next) {
+        int factor = line_factor(f, i, grow);
+        i->delay = grow ? i->base - i->raw : i->raw - i->base;
+        if (!factor || i->delay < 0) continue;
+        if (add(f->layout, initial, i->delay, &initial)) return -1;
+        i->active = true;
+        i->weight = grow ? (unsigned)factor : (uint64_t)factor * i->raw;
+    }
+
+    int remaining = initial;
+    /* A pass freezes at least one item. Bound rescanning on long lines
+     * with a different constraint on each successive item. */
+    size_t scans = 0;
+    for (;;) {
+        if (++scans > 64 && scans > 1048576 / line->count)
+            return error(f->layout, "flex distribution work limit");
+        uint64_t total = 0;
+        int factors = 0;
+        for (flex_item *i = line->items; i; i = i->next) if (i->active) {
+            if (total > UINT64_MAX - i->weight) return error(f->layout, "flex weight overflow");
+            total += i->weight;
+            if (factors < SB_FLEX_ONE) factors += line_factor(f, i, grow);
+        }
+        if (!total) break;
+        /* The partial-fill test uses unscaled factors even for shrinking.
+         * Only the distribution weights include the inner base size. */
+        uint64_t amount = (uint64_t)remaining * SB_FLEX_ONE;
+        if (factors < SB_FLEX_ONE && (uint64_t)initial * factors < amount)
+            amount = (uint64_t)initial * factors;
+
+        uint64_t pinned = 0, weights = 0;
+        for (flex_item *i = line->items; i; i = i->next) if (i->active && i->weight) {
+            int max = i->limits.max < i->limits.min ? i->limits.min : i->limits.max;
+            int end = grow ? max - i->raw : i->raw - i->limits.min;
+            i->violation = 0;
+            if (ratio_order((uint64_t)i->delay * SB_FLEX_ONE, i->weight, amount, total) > 0)
+                i->violation = 1;
+            else if (ratio_order((uint64_t)end * SB_FLEX_ONE, i->weight, amount, total) < 0)
+                i->violation = -1;
+            if (i->violation) {
+                int bound = i->violation > 0 ? i->delay : end;
+                i->delta = grow ? bound - i->delay : i->delay - bound;
+                pinned += bound;
+                weights += i->weight;
+            }
+        }
+        /* Compare the sum of the clamped distances with their exact
+         * combined share. Rounding individual items can freeze the wrong
+         * side when minimums and maximums both apply. */
+        int side = !weights ? 0 : pinned > (unsigned)remaining ? 1 :
+            ratio_order(pinned * SB_FLEX_ONE, weights, amount, total);
+        if (side) {
+            for (flex_item *i = line->items; i; i = i->next)
+                if (i->active && i->violation == side) {
+                    i->active = false;
+                    remaining -= i->delay + (grow ? i->delta : -i->delta);
+                }
+            continue;
+        }
+
+        uint64_t prefix = 0;
+        int allocated = 0;
+        for (flex_item *i = line->items; i; i = i->next) if (i->active && !i->violation) {
+            prefix += i->weight;
+            uint64_t rest, ticks = weighted_share(amount, prefix, total, &rest);
+            /* Snap the cumulative edge toward the greater physical
+             * coordinate on an exact half, including reversed axes. */
+            int through = (int)((ticks + SB_FLEX_ONE / 2 - (!round_up && !rest)) / SB_FLEX_ONE);
+            int share = through - allocated - i->delay;
+            i->delta = grow ? share : -share;
+            allocated = through;
+        }
+        break;
+    }
+    for (flex_item *i = line->items; i; i = i->next) *spare -= i->delta;
+    return 0;
+}
+
 /* Line breaking uses clamped sizes, but flexing starts at raw bases.
  * Sweep in increasing pixels per unit weight. A bound can delay when an
  * item joins the distribution, or stop its share at a finite size.
  * Crossing each bound once avoids rescanning the line after each freeze. */
 static int flex_lengths(flow *f, const flex_line *line, int *spare) {
     if (!*spare) return 0;
+    if (*spare == INT_MIN) return error(f->layout, "flex deficit overflow");
     bool grow = *spare > 0;
+    for (flex_item *i = line->items; i; i = i->next)
+        if (line_factor(f, i, grow) % SB_FLEX_ONE) return fractional_lengths(f, line, spare);
     int amount = grow ? *spare : -*spare;
     uint64_t total = 0;
     size_t count = 0;
     flex_threshold *events = NULL;
     for (flex_item *item = line->items; item; item = item->next) {
-        const sb_style *s = &f->doc->nodes[item->node].style;
+        int factor = line_factor(f, item, grow) / SB_FLEX_ONE;
         int max = item->limits.max < item->limits.min ? item->limits.min : item->limits.max;
         int room = grow ? max - item->base : item->base - item->limits.min;
-        item->weight = grow ? (unsigned)s->flex : (uint64_t)s->flex_shrink * item->raw;
+        item->weight = grow ? (unsigned)factor : (uint64_t)factor * item->raw;
         if (!room || !item->weight) continue;
         item->delay = grow ? item->base - item->raw : item->raw - item->base;
         if (item->delay || !grow || max < INT_MAX) {
@@ -2016,10 +2118,14 @@ static int flex_lengths(flow *f, const flex_line *line, int *spare) {
     *spare = total ? 0 : grow ? amount : -amount;
     uint64_t prefix = 0;
     int allocated = 0;
+    bool round_up = grow != f->doc->nodes[f->block].style.flex_reverse;
     for (flex_item *item = line->items; item; item = item->next) {
         if (!item->active) continue;
         prefix += item->weight;
-        int through = flex_proportion(amount, prefix, total);
+        /* Round the physical edge, just as for fractional factors.
+         * Measuring the complementary share reverses the tie direction. */
+        int through = round_up ? flex_proportion(amount, prefix, total) :
+                                 amount - flex_proportion(amount, total - prefix, total);
         int share = through - allocated - item->delay;
         item->delta = grow ? share : -share;
         allocated = through;
