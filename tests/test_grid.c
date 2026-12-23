@@ -32,7 +32,20 @@ static const sb_command *link_text(const sb_view *v, size_t link) {
     assert(!"missing link text");
     return NULL;
 }
+static void asymmetric_padding_check(void) {
+    const char *html = "<div style='display:grid;grid-template-columns:1fr;"
+        "grid-template-rows:40px;padding:2px 5px 7px 11px;border:1px solid #000000'>"
+        "<div id=item style='padding:3px 4px 8px 6px;border:1px solid #000000;"
+        "background-color:#abcdef'>x</div></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    const sb_command *c;
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+    c = fill(v, by_id(v, "item"), 0xabcdef);
+    assert(c->x == 12 && c->y == 3 && c->w == 82 && c->h == 40);
+    sb_view_destroy(v);
+}
 int main(void) {
+    asymmetric_padding_check();
     const char *html = "<style>#grid{display:grid;grid-template-columns:1fr 2fr;gap:5px 10px;"
                        "padding:10px;border:2px solid #010101}"
                        ".item{margin:1px;padding:2px;border:1px solid #111111}"

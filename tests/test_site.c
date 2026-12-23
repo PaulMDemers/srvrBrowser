@@ -81,7 +81,7 @@ int main(void) {
     assert(sb_view_layout(v, 200) == 0);
     size_t p = find_node(v, "p"), image = find_node(v, "img");
     assert(p && image && v->doc.nodes[p].style.color == 0x445566);
-    assert(v->doc.nodes[p].style.padding == 3);
+    assert(v->doc.nodes[p].style.padding[0] == 3);
     assert(!v->doc.nodes[image].pixels && has_text(v, "Image"));
     assert(strstr(sb_site_message(site), "Image"));
 

@@ -11,8 +11,9 @@ static void dump_tree(const sb_document *doc, size_t index, int depth) {
     const sb_style *style = &node->style;
     const char *display[] = {"inline", "block", "none"};
     if (node->tag) {
-        printf("%*s[%zu] <%s> %s %dpx #%06x padding=%d\n", depth * 2, "", index, node->tag,
-               display[style->display], style->font_size, (unsigned)style->color, style->padding);
+        printf("%*s[%zu] <%s> %s %dpx #%06x padding(TRBL)=%d %d %d %d\n", depth * 2, "",
+               index, node->tag, display[style->display], style->font_size, (unsigned)style->color,
+               style->padding[0], style->padding[1], style->padding[2], style->padding[3]);
     } else if (node->text[strspn(node->text, " \t\n\r\f")]) {
         printf("%*s[%zu] %s\n", depth * 2, "", index, node->text);
     }

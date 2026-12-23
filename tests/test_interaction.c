@@ -94,6 +94,16 @@ int main(void) {
         sb_view_destroy(v);
     }
     {
+        const char *page = "<section id='asym' style='margin-top:9px;"
+                           "padding:2px 5px 7px 11px; border:1px solid #123456'>"
+                           "<a href='asym-link'>text</a></section>";
+        v = sb_view_create(metrics, NULL, NULL);
+        assert(v && !sb_view_load_html(v, page, strlen(page)) && !sb_view_layout(v, 120));
+        assert(sb_view_fragment_y(v, "#asym") == 9);
+        assert(sb_view_link_y(v, find_link(v, "asym-link")) == 12);
+        sb_view_destroy(v);
+    }
+    {
         const char *page = "<section id='window' style='margin-top:9px; padding:3px;"
                            "height:13px; overflow:clip; border:2px solid #123456'>"
                            "<a href='first'>top</a><br><a href='missing'>buried</a></section>"
@@ -213,7 +223,7 @@ int main(void) {
                             .zoom = 100};
         synthetic.limits = sb_default_limits();
         nodes[1].style.border = INT_MAX;
-        nodes[1].style.padding = INT_MAX;
+        for (size_t side = 0; side < 4; ++side) nodes[1].style.padding[side] = INT_MAX;
         assert(!sb_index_interactions(&layout, &doc));
         assert(layout.target_y[1] == 0 && layout.target_y[2] == 0);
         sb_release(&layout.arena);

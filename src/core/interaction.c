@@ -38,7 +38,7 @@ int sb_index_interactions(sb_layout *layout, const sb_document *doc) {
         if (c->op == SB_PUSH_CLIP && layout->target_y[c->node] < 0) {
             const sb_style *style = &doc->nodes[c->node].style;
             int64_t y = (int64_t)c->y - sb_scaled(layout, style->border);
-            if (!style->clip_overflow) y -= sb_scaled(layout, style->padding);
+            if (!style->clip_overflow) y -= sb_scaled(layout, style->padding[0]);
             layout->target_y[c->node] = y < 0 ? 0 : y > INT_MAX ? INT_MAX : (int)y;
         }
         bool control = sb_control_op(c->op);

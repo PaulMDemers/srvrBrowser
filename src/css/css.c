@@ -43,7 +43,10 @@ enum {
     GRID_COLUMNS,
     GRID_ROWS,
     FLEX,
-    PADDING,
+    PADDING_TOP,
+    PADDING_RIGHT,
+    PADDING_BOTTOM,
+    PADDING_LEFT,
     FONT_SIZE,
     LINE_HEIGHT,
     WHITESPACE,
@@ -72,6 +75,7 @@ enum {
     BORDER_COLOR,
     PROPERTIES,
     MARGIN_SHORTHAND,
+    PADDING_SHORTHAND,
     BORDER_SHORTHAND,
     OBJECT_POSITION,
     GAP_SHORTHAND
@@ -392,13 +396,14 @@ static int value(int prop, const char *s, int *out) {
             }
         }
         int n = 0;
-        if (strlen(s) != 7 || *s != '#')
+        size_t length = strlen(s);
+        if ((length != 4 && length != 7) || *s != '#')
             return 0;
-        for (size_t i = 1; i < 7; ++i) {
+        for (size_t i = 1; i < length; ++i) {
             int h = hex(s[i]);
             if (h < 0)
                 return 0;
-            n = n * 16 + h;
+            n = length == 4 ? n * 256 + h * 17 : n * 16 + h;
         }
         *out = n;
         return 1;
@@ -585,7 +590,11 @@ static int property(const char *s) {
                  {"grid-template-columns", GRID_COLUMNS},
                  {"grid-template-rows", GRID_ROWS},
                  {"flex", FLEX},
-                 {"padding", PADDING},
+                 {"padding", PADDING_SHORTHAND},
+                 {"padding-top", PADDING_TOP},
+                 {"padding-right", PADDING_RIGHT},
+                 {"padding-bottom", PADDING_BOTTOM},
+                 {"padding-left", PADDING_LEFT},
                  {"font-size", FONT_SIZE},
                  {"line-height", LINE_HEIGHT},
                  {"white-space", WHITESPACE},
@@ -696,11 +705,12 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
             return -1;
         return 0;
     }
-    if (p == MARGIN_SHORTHAND) {
+    if (p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND) {
+        int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP : PADDING_TOP;
         if (!count || count > 4)
             return 0;
         for (int i = 0; i < count; ++i)
-            if (!value(MARGIN_TOP, tokens[i], &values[i]))
+            if (!value(first_property, tokens[i], &values[i]))
                 return 0;
         if (count == 1)
             values[1] = values[2] = values[3] = values[0];
@@ -710,7 +720,8 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         } else if (count == 3)
             values[3] = values[1];
         for (int i = 0; i < 4; ++i)
-            if (set_declaration(a, first, MARGIN_TOP + i, values[i], imp, NULL))
+            if (set_declaration(a, first, first_property + i,
+                                values[i], imp, NULL))
                 return -1;
         return 0;
     }
@@ -842,7 +853,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     p = -1;
                 v = trim(v);
             }
-            if ((p == MARGIN_SHORTHAND || p == BORDER_SHORTHAND || p == OBJECT_POSITION ||
+            if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == BORDER_SHORTHAND ||
+                 p == OBJECT_POSITION ||
                  p == GAP_SHORTHAND) &&
                 shorthand(a, &first, p, v, imp))
                 *failed = 1;
@@ -1296,8 +1308,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->flex = d->value & ~FLEX_AUTO_BASIS;
             s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
             break;
-        case PADDING:
-            s->padding = d->value;
+        case PADDING_TOP:
+        case PADDING_RIGHT:
+        case PADDING_BOTTOM:
+        case PADDING_LEFT:
+            s->padding[d->prop - PADDING_TOP] = d->value;
             break;
         case FONT_SIZE:
             s->font_size = computed_font(d->value, parent_font, root_font);

@@ -14,6 +14,9 @@ static sb_style style(sb_display display, int size) {
     s.display = display; s.font_size = size; s.color = 0x123456;
     return s;
 }
+static void uniform_padding(sb_style *s, int value) {
+    for (size_t i = 0; i < 4; ++i) s->padding[i] = value;
+}
 static void init_node(sb_node *n, const char *tag, const char *text, size_t parent,
                       size_t first, size_t next, sb_style s) {
     memset(n, 0, sizeof *n);
@@ -31,7 +34,7 @@ static void layout_checks(void) {
     assert(v);
     init_node(&nodes[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
     init_node(&nodes[1], "div", "", 0, 2, 0, style(SB_BLOCK, 16));
-    nodes[1].style.padding = 2; nodes[1].style.has_background = true;
+    uniform_padding(&nodes[1].style, 2); nodes[1].style.has_background = true;
     nodes[1].style.background = 0xaabbcc;
     init_node(&nodes[2], NULL, "  aa ", 1, 0, 3, style(SB_INLINE, 16));
     init_node(&nodes[3], "span", "", 1, 4, 5, style(SB_INLINE, 20));
@@ -77,7 +80,7 @@ static void extended_checks(void) {
     init_node(&n[1], "div", "", 0, 2, 3, style(SB_BLOCK, 16));
     n[1].style.width = -50; n[1].style.border_box = true;
     n[1].style.margin[0] = 3; n[1].style.margin[1] = n[1].style.margin[3] = -1;
-    n[1].style.margin[2] = 4; n[1].style.padding = 5; n[1].style.border = 2;
+    n[1].style.margin[2] = 4; uniform_padding(&n[1].style, 5); n[1].style.border = 2;
     n[1].style.border_color = 0x112233; n[1].style.has_background = true;
     n[1].style.background = 0xabcdef;
     init_node(&n[2], NULL, "x", 1, 0, 0, style(SB_INLINE, 16));
@@ -339,7 +342,7 @@ static void zoom_checks(void) {
     assert(v);
     init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
     init_node(&n[1], "div", "", 0, 2, 4, style(SB_BLOCK, 16));
-    n[1].style.width = 40; n[1].style.padding = 2; n[1].style.border = 1;
+    n[1].style.width = 40; uniform_padding(&n[1].style, 2); n[1].style.border = 1;
     n[1].style.margin[0] = 3; n[1].style.margin[3] = 4;
     n[1].style.has_background = true; n[1].style.background = 0xabcdef;
     init_node(&n[2], NULL, "x", 1, 0, 3, style(SB_INLINE, 16));
@@ -504,7 +507,7 @@ static void responsive_image_checks(void) {
         n[1].style.width = cases[pass].width; n[1].style.height = cases[pass].height;
         n[1].style.max_width = cases[pass].max_width; n[1].style.max_height = cases[pass].max_height;
         n[1].style.border_box = cases[pass].border_box;
-        n[1].style.padding = cases[pass].border_box ? 5 : 0;
+        uniform_padding(&n[1].style, cases[pass].border_box ? 5 : 0);
         n[1].style.border = cases[pass].border_box ? 2 : 0;
         l = (sb_layout){0}; l.arena.view = v; l.width = 200; l.zoom = cases[pass].zoom;
         assert(sb_build_layout(&l, &d) == 0);
@@ -514,7 +517,7 @@ static void responsive_image_checks(void) {
         assert(i < l.count); sb_release(&l.arena);
     }
     n[1].style = style(SB_BLOCK, 16); n[1].style.width = 100;
-    n[1].style.padding = 4; n[1].style.border = 1;
+    uniform_padding(&n[1].style, 4); n[1].style.border = 1;
     n[1].style.margin[0] = 3; n[1].style.margin[2] = 4;
     n[1].style.margin[1] = n[1].style.margin[3] = -1;
     n[1].style.has_background = true; n[1].style.background = 0xabc123;
@@ -546,7 +549,7 @@ static void inline_image_box_checks(void) {
     init_node(&n[2], "img", "", 1, 0, 0, style(SB_INLINE, 16));
     n[2].pixels = &pixel; n[2].image_width = 4; n[2].image_height = 2;
     n[2].style.width = 20; n[2].style.height = 12; n[2].style.border_box = true;
-    n[2].style.padding = 2; n[2].style.border = 1; n[2].style.border_color = 0x123456;
+    uniform_padding(&n[2].style, 2); n[2].style.border = 1; n[2].style.border_color = 0x123456;
     n[2].style.has_background = true; n[2].style.background = 0xaabbcc;
     n[2].style.margin[0] = 2; n[2].style.margin[1] = 3;
     n[2].style.margin[2] = 4; n[2].style.margin[3] = 5;
@@ -596,7 +599,7 @@ static void block_clip_checks(void) {
     assert(v);
     init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
     init_node(&n[1], "div", "", 0, 2, 0, style(SB_BLOCK, 16));
-    n[1].style.padding = 3; n[1].style.border = 1; n[1].style.height = 12;
+    uniform_padding(&n[1].style, 3); n[1].style.border = 1; n[1].style.height = 12;
     n[1].style.has_background = true; n[1].style.background = 0x123abc;
     init_node(&n[2], NULL, "a", 1, 0, 3, style(SB_INLINE, 16));
     init_node(&n[3], "br", "", 1, 0, 4, style(SB_INLINE, 16));
@@ -634,7 +637,7 @@ static void positioned_overlay_checks(void) {
     assert(v);
     init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
     init_node(&n[1], "figure", "", 0, 2, 6, style(SB_BLOCK, 16));
-    n[1].style.position = SB_RELATIVE; n[1].style.padding = 4; n[1].style.border = 1;
+    n[1].style.position = SB_RELATIVE; uniform_padding(&n[1].style, 4); n[1].style.border = 1;
     n[1].style.clip_overflow = true;
     init_node(&n[2], "img", "", 1, 0, 3, style(SB_BLOCK, 16));
     n[2].pixels = &pixel; n[2].image_width = 40; n[2].image_height = 20;
@@ -779,7 +782,58 @@ static void overflow_checks(void) {
     assert(sb_build_layout(&l, &d) == -1 && *sb_view_error(v));
     sb_release(&l.arena); sb_view_destroy(v);
 }
+static void asymmetric_padding_checks(void) {
+    sb_view *v = sb_view_create(metrics, NULL, NULL);
+    sb_node n[3]; sb_document d = {0}; sb_layout l = {0};
+    uint32_t pixel = 0;
+    size_t i; int pass, fill = 0, clip = 0, text = 0;
+    assert(v);
+    init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
+    init_node(&n[1], "div", "", 0, 2, 0, style(SB_BLOCK, 16));
+    init_node(&n[2], NULL, "x", 1, 0, 0, style(SB_INLINE, 16));
+    n[1].style.padding[0] = 2; n[1].style.padding[1] = 5;
+    n[1].style.padding[2] = 7; n[1].style.padding[3] = 11;
+    n[1].style.border = 1; n[1].style.width = 60; n[1].style.height = 40;
+    n[1].style.border_box = true; n[1].style.clip_overflow = true;
+    n[1].style.has_background = true; n[1].style.background = 0xabc123;
+    d.nodes = n; d.count = 3; l.arena.view = v; l.width = 100;
+    assert(!sb_build_layout(&l, &d) && l.height == 40);
+    for (i = 0; i < l.count; ++i) {
+        sb_command *c = &l.commands[i];
+        if (c->node == 1 && c->op == SB_FILL && c->color == 0xabc123) {
+            assert(c->x == 0 && c->y == 0 && c->w == 60 && c->h == 40); ++fill;
+        }
+        if (c->node == 1 && c->op == SB_PUSH_CLIP) {
+            assert(c->x == 1 && c->y == 1 && c->w == 58 && c->h == 38); ++clip;
+        }
+        if (c->node == 2 && c->op == SB_TEXT) {
+            assert(c->x == 12 && c->y == 3); ++text;
+        }
+    }
+    assert(fill == 1 && clip == 1 && text == 1);
+    sb_release(&l.arena);
+    /* Both inline and block replaced elements use the corresponding axis. */
+    n[1].tag = "img"; n[1].first = 0; n[1].pixels = &pixel;
+    n[1].image_width = 40; n[1].image_height = 20;
+    for (pass = 0; pass < 2; ++pass) {
+        int found = 0;
+        n[1].style.display = pass ? SB_BLOCK : SB_INLINE;
+        l = (sb_layout){0}; l.arena.view = v; l.width = 100;
+        assert(!sb_build_layout(&l, &d));
+        for (i = 0; i < l.count; ++i) if (l.commands[i].op == SB_IMAGE) {
+            assert(l.commands[i].x == 12 && l.commands[i].y == 3 &&
+                   l.commands[i].w == 42 && l.commands[i].h == 29);
+            ++found;
+        }
+        assert(found == 1); sb_release(&l.arena);
+    }
+    n[1].style.padding[2] = -1;
+    l = (sb_layout){0}; l.arena.view = v; l.width = 100;
+    assert(sb_build_layout(&l, &d) == -1);
+    sb_release(&l.arena); sb_view_destroy(v);
+}
 int main(void) {
+    asymmetric_padding_checks();
     layout_checks();
     extended_checks();
     list_wrapping_checks();

@@ -179,7 +179,7 @@ int main(void) {
     n[5].inline_css = "color:#fedcba; padding:9px; font-size:7px; background-color:#aabbcc";
     assert(sb_style_document(&doc) == 0);
     assert(n[0].style.display == SB_BLOCK && n[1].style.display == SB_NONE);
-    assert(n[5].style.color == 0xabcdef && n[5].style.padding == 9);
+    assert(n[5].style.color == 0xabcdef && n[5].style.padding[0] == 9);
     assert(n[5].style.font_size == 20 && n[5].style.background == 0xaabbcc &&
            n[5].style.has_background);
     assert(n[6].style.color == 0xabcdef && n[6].style.font_size == 20);
@@ -202,10 +202,46 @@ int main(void) {
                 "@unknown { p { color:#ffffff !important; padding:99px !important } }";
     assert(sb_style_document(&doc) == 0);
     assert(n[5].style.color == 0x112233);
-    assert(n[5].style.padding == 4);
+    assert(n[5].style.padding[0] == 4);
     assert(n[5].style.background == 0x000002 && n[5].style.has_background);
     assert(n[5].style.font_size == 20);
-    assert(n[8].style.color == 0x112233 && n[8].style.padding == 0);
+    assert(n[8].style.color == 0x112233 && n[8].style.padding[0] == 0);
+
+    /* Padding shorthands expand in top/right/bottom/left order. */
+    n[3].text = "";
+    const char *padding_forms[] = {"padding:1px", "padding:1px 2px",
+                                   "padding:1px 2px 3px", "padding:1px 2px 3px 4px"};
+    const int padding_expected[][4] = {{1, 1, 1, 1}, {1, 2, 1, 2},
+                                       {1, 2, 3, 2}, {1, 2, 3, 4}};
+    for (int i = 0; i < 4; ++i) {
+        n[5].inline_css = padding_forms[i];
+        assert(sb_style_document(&doc) == 0);
+        for (int side = 0; side < 4; ++side)
+            assert(n[5].style.padding[side] == padding_expected[i][side]);
+    }
+    n[3].text = "#thing {padding:1px 2px 3px 4px; padding-right:9px !important}"
+                "p {padding:8px !important; padding-bottom:7px !important}";
+    n[5].inline_css = "padding-left:6px !important; padding-top:5px;"
+                      "padding:10px 11px 12px 13px; padding-bottom:0 !important";
+    assert(sb_style_document(&doc) == 0);
+    assert(n[5].style.padding[0] == 8 && n[5].style.padding[1] == 9 &&
+           n[5].style.padding[2] == 0 && n[5].style.padding[3] == 6);
+    n[3].text = "";
+    n[5].inline_css = "padding:1px 2px 3px 4px; padding-top:5px; padding-right:6px;"
+                      "padding-bottom:7px; padding-left:8px;"
+                      "padding:10px -1px 12px 13px !important; padding:1px auto !important;"
+                      "padding:1px 2px 3px 4px 5px !important; padding:1px bogus !important;"
+                      "padding-top:-1px !important; padding-right:auto !important;"
+                      "padding-bottom:1.5px !important; padding-left:2 !important";
+    assert(sb_style_document(&doc) == 0);
+    assert(n[5].style.padding[0] == 5 && n[5].style.padding[1] == 6 &&
+           n[5].style.padding[2] == 7 && n[5].style.padding[3] == 8);
+    n[5].inline_css = "padding:4px !important; padding-left:3px;"
+                      "padding-right:0 !important; padding:2px !important";
+    assert(sb_style_document(&doc) == 0);
+    for (int side = 0; side < 4; ++side)
+        assert(n[5].style.padding[side] == 2);
+    n[5].inline_css = "";
 
     /* Link defaults are below author rules and apply even to an empty href. */
     n[3].text = "";
@@ -239,7 +275,7 @@ int main(void) {
         ordered[3].text = "p {color:#222222; padding:4px}";
         ordered[4].sheet = "p {color:#333333}";
         assert(sb_style_document(&sheets) == 0);
-        assert(ordered[6].style.color == 0x333333 && ordered[6].style.padding == 4);
+        assert(ordered[6].style.color == 0x333333 && ordered[6].style.padding[0] == 4);
         assert(ordered[1].style.display == SB_NONE && ordered[7].style.display == SB_NONE);
         ordered[4].sheet = NULL;
         assert(sb_style_document(&sheets) == 0);
@@ -286,7 +322,7 @@ int main(void) {
             "p {width:1001%; max-width:32768px; border:2px dashed #ffffff}"
             "h2 {width:0; max-width:0%; padding:0; margin:18px 0 5px; white-space:normal}";
         assert(sb_style_document(&complex) == 0);
-        assert(nodes[4].style.color == 0x778899 && nodes[4].style.padding == 3);
+        assert(nodes[4].style.color == 0x778899 && nodes[4].style.padding[0] == 3);
         assert(!nodes[4].style.has_background);
         assert(nodes[4].style.width == -80 && nodes[4].style.max_width == 250);
         assert(nodes[4].style.margin[0] == 8 && nodes[4].style.margin[1] == 7 &&
@@ -296,7 +332,7 @@ int main(void) {
         assert(nodes[4].style.pre && nodes[5].style.pre && nodes[8].style.pre &&
                nodes[9].style.pre);
         assert(nodes[10].style.display == SB_BLOCK && nodes[10].style.font_size == 20);
-        assert(nodes[10].style.padding == 0 && nodes[10].style.width == INT_MIN &&
+        assert(nodes[10].style.padding[0] == 0 && nodes[10].style.width == INT_MIN &&
                nodes[10].style.max_width == INT_MIN && !nodes[10].style.pre &&
                nodes[10].style.margin[0] == 18 && nodes[10].style.margin[1] == 0 &&
                nodes[10].style.margin[2] == 5 && nodes[10].style.margin[3] == 0);
@@ -312,7 +348,7 @@ int main(void) {
         nodes[7].text = "body > .outer p {color:#123456} .inner > p {padding:5px}";
         nodes[4].inline_css = "";
         assert(sb_style_document(&complex) == 0);
-        assert(nodes[4].style.color == 0x123456 && nodes[4].style.padding == 5);
+        assert(nodes[4].style.color == 0x123456 && nodes[4].style.padding[0] == 5);
         char long_selector[256] = {0};
         for (int part = 0; part < 33; ++part)
             strcat(long_selector, "p ");
@@ -507,14 +543,14 @@ int main(void) {
         nodes[4].sheet = "@media print, screen and (min-width:601px) {p {color:#0000aa}}"
                          "@media all {p {font-size:20px}} p {font-size:16px}";
         assert(sb_style_for_viewport(&media, 0, 100) == 0 && media.has_media);
-        assert(nodes[5].style.color == 0x111111 && nodes[5].style.padding == 0 &&
+        assert(nodes[5].style.color == 0x111111 && nodes[5].style.padding[0] == 0 &&
                !nodes[5].style.has_background && nodes[5].style.font_size == 16);
         assert(sb_style_for_viewport(&media, 600, 100) == 0);
-        assert(nodes[5].style.color == 0x00aa00 && nodes[5].style.padding == 4 &&
+        assert(nodes[5].style.color == 0x00aa00 && nodes[5].style.padding[0] == 4 &&
                nodes[5].style.has_background && nodes[5].style.background == 0xaabbcc &&
                nodes[5].style.font_size == 16 && nodes[6].style.color == 0x00aa00);
         assert(sb_style_for_viewport(&media, 601, 100) == 0);
-        assert(nodes[5].style.color == 0x0000aa && nodes[5].style.padding == 0);
+        assert(nodes[5].style.color == 0x0000aa && nodes[5].style.padding[0] == 0);
         assert(sb_style_for_viewport(&media, 749, 125) == 0 && nodes[5].style.color == 0xaa0000);
         assert(sb_style_for_viewport(&media, 750, 125) == 0 && nodes[5].style.color == 0x00aa00);
         assert(sb_style_for_viewport(&media, 751, 125) == 0 && nodes[5].style.color == 0x111111);
@@ -523,7 +559,7 @@ int main(void) {
         nodes[3].text = "@media all { p {padding:6px} }";
         nodes[4].sheet = "";
         assert(sb_style_for_viewport(&media, 900, 100) == 0 && nodes[5].style.color == 0x123456 &&
-               nodes[5].style.padding == 6);
+               nodes[5].style.padding[0] == 6);
         nodes[1].sheet = "@media (min-width:999px) {p {color:#ffffff}} p {color:#123456}";
         nodes[3].text = "";
         view.limits.rules = 1;
@@ -647,6 +683,17 @@ int main(void) {
         nodes[1].inline_css = "background-color: red !important; background: blue !important;"
                               "background: green red !important";
         assert(sb_style_document(&palette) == 0 && nodes[1].style.background == 0x0000ff);
+        nodes[1].inline_css = "color:#aBc; background:#Fd9; border:2px solid #000";
+        assert(sb_style_document(&palette) == 0);
+        assert(nodes[1].style.color == 0xaabbcc && nodes[1].style.background == 0x0000ff &&
+               nodes[1].style.border == 2 && nodes[1].style.border_color == 0);
+        nodes[1].inline_css = "color:#aBc; color:#12; color:#1234; color:#12g;"
+                              "color:#12345678; color:#12345z;"
+                              "border:3px solid #fD9; border:9px solid #12g;"
+                              "border:8px solid #abcd";
+        assert(sb_style_document(&palette) == 0);
+        assert(nodes[1].style.color == 0xaabbcc && nodes[1].style.border == 3 &&
+               nodes[1].style.border_color == 0xffdd99);
         for (size_t i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i) {
             char declaration[80];
             assert(snprintf(declaration, sizeof(declaration), "color:%s", colors[i].name) > 0);

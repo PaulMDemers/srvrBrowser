@@ -22,7 +22,8 @@ typedef struct {
     int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */
     int row_gap;
     int gap, flex; /* horizontal gap in CSS px, positive flex grow weight */
-    int font_size, padding;
+    int font_size;
+    int padding[4]; /* top, right, bottom, left */
     sb_line_kind line_kind;
     sb_text_align text_align;
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */

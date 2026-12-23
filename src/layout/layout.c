@@ -16,7 +16,7 @@ struct inline_strut {
     bool has_explicit, cached;
 };
 typedef struct {
-    int width, height, edge, border;
+    int width, height, edge_x, edge_y, border;
     int box_width, box_height, left, top;
     bool checkbox, field, choice, button;
 } inline_image;
@@ -67,6 +67,23 @@ static int add(sb_layout *l, int a, int b, int *out) {
     int64_t v = (int64_t)a + b;
     if (v < 0 || v > INT_MAX) return error(l, "layout coordinate overflow");
     *out = (int)v;
+    return 0;
+}
+/* Scaled padding is kept per side; sums are checked before use. */
+static int box_edges(sb_layout *l, const sb_style *style, int padding[4],
+                     int *horizontal, int *vertical) {
+    int border, i, twice;
+    if (style->border < 0) return error(l, "invalid box dimensions");
+    border = sb_scaled(l, style->border);
+    for (i = 0; i < 4; ++i) {
+        if (style->padding[i] < 0) return error(l, "invalid box dimensions");
+        padding[i] = sb_scaled(l, style->padding[i]);
+    }
+    if (add(l, border, border, &twice) ||
+        add(l, padding[1], padding[3], horizontal) ||
+        add(l, *horizontal, twice, horizontal) ||
+        add(l, padding[0], padding[2], vertical) ||
+        add(l, *vertical, twice, vertical)) return -1;
     return 0;
 }
 static int signed_coordinate(sb_layout *l, int64_t value, int *out) {
@@ -198,8 +215,8 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
         int b = p->image->border;
         if (add(f->layout, x, p->image->left, &bx) ||
             signed_coordinate(f->layout, (int64_t)top + p->image->top, &by) ||
-            add(f->layout, bx, p->image->edge, &ix) ||
-            signed_coordinate(f->layout, (int64_t)by + p->image->edge, &iy)) return -1;
+            add(f->layout, bx, p->image->edge_x, &ix) ||
+            signed_coordinate(f->layout, (int64_t)by + p->image->edge_y, &iy)) return -1;
         if (n->style.has_background && f->layout->canvas_source != p->node + 1 &&
             emit_rect(f->layout, SB_FILL, bx, by, p->image->box_width, p->image->box_height,
                       n->style.background, p->node)) return -1;
@@ -728,26 +745,25 @@ static int ratio_size(sb_layout *l, int value, int numerator, int denominator, i
  * percentages are not part of this subset. */
 static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *w, int *h) {
     const sb_style *s = &n->style;
-    int edge, cap, width_cap = INT_MAX, width = s->width, height = s->height;
+    int padding[4], horizontal, vertical, cap, width_cap = INT_MAX, width = s->width, height = s->height;
     bool auto_w = width == 0, auto_h = height == 0;
-    if (add(l, sb_scaled(l, s->padding), sb_scaled(l, s->border), &edge) ||
-        (int64_t)edge * 2 > INT_MAX) return error(l, "image dimensions overflow");
+    if (box_edges(l, s, padding, &horizontal, &vertical)) return -1;
     if (auto_w) *w = sb_scaled(l, n->image_width);
     else {
         if (resolved_size(l, width, available, w)) return -1;
-        if (s->border_box) *w = *w > edge * 2 ? *w - edge * 2 : 0;
+        if (s->border_box) *w = *w > horizontal ? *w - horizontal : 0;
     }
     if (auto_h) *h = sb_scaled(l, n->image_height);
     else {
         if (height < 0 && height != INT_MIN) return error(l, "invalid image height");
         *h = height == INT_MIN ? 0 : sb_scaled(l, height);
-        if (s->border_box) *h = *h > edge * 2 ? *h - edge * 2 : 0;
+        if (s->border_box) *h = *h > vertical ? *h - vertical : 0;
     }
     if (!auto_w && auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
     if (auto_w && !auto_h && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
     if (s->max_width) {
         if (resolved_size(l, s->max_width, available, &cap)) return -1;
-        if (s->border_box) cap = cap > edge * 2 ? cap - edge * 2 : 0;
+        if (s->border_box) cap = cap > horizontal ? cap - horizontal : 0;
         width_cap = cap;
         if (*w > cap) {
             *w = cap;
@@ -757,7 +773,7 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *
     if (s->max_height) {
         if (s->max_height < 0 && s->max_height != INT_MIN) return error(l, "invalid image maximum height");
         cap = s->max_height == INT_MIN ? 0 : sb_scaled(l, s->max_height);
-        if (s->border_box) cap = cap > edge * 2 ? cap - edge * 2 : 0;
+        if (s->border_box) cap = cap > vertical ? cap - vertical : 0;
         if (*h > cap) {
             *h = cap;
             if (auto_w && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
@@ -974,7 +990,7 @@ static int children(flow *f, size_t node) {
                 if (n->style.display == SB_BLOCK) {
                     if (positioned_block(f, i, f->x, f->width, NULL, 0)) return -1;
                 } else {
-                    int iw, ih, edge, bw, bh, outer_width, outer_height;
+                    int iw, ih, padding[4], horizontal, vertical, bw, bh, outer_width, outer_height;
                     int margin[4]; size_t side;
                     fragment *p;
                     if (flush_word(f) || image_dimensions(f->layout, n, f->width, &iw, &ih)) return -1;
@@ -982,10 +998,9 @@ static int children(flow *f, size_t node) {
                         if (n->style.margin[side] < -1) return error(f->layout, "invalid image margin");
                         margin[side] = n->style.margin[side] < 0 ? 0 : sb_scaled(f->layout, n->style.margin[side]);
                     }
-                    if (add(f->layout, sb_scaled(f->layout, n->style.padding),
-                            sb_scaled(f->layout, n->style.border), &edge) ||
-                        add(f->layout, edge, edge, &bw) || add(f->layout, iw, bw, &bw) ||
-                        add(f->layout, edge, edge, &bh) || add(f->layout, ih, bh, &bh) ||
+                    if (box_edges(f->layout, &n->style, padding, &horizontal, &vertical) ||
+                        add(f->layout, iw, horizontal, &bw) ||
+                        add(f->layout, ih, vertical, &bh) ||
                         add(f->layout, bw, margin[3], &outer_width) ||
                         add(f->layout, outer_width, margin[1], &outer_width) ||
                         add(f->layout, bh, margin[0], &outer_height) ||
@@ -996,7 +1011,9 @@ static int children(flow *f, size_t node) {
                     if (snapshot_inline(f, false, &p->inline_above, &p->inline_below)) return -1;
                     p->image = sb_alloc(&f->layout->arena, sizeof *p->image);
                     if (!p->image) return -1;
-                    p->image->width = iw; p->image->height = ih; p->image->edge = edge;
+                    p->image->width = iw; p->image->height = ih;
+                    if (add(f->layout, padding[3], sb_scaled(f->layout, n->style.border), &p->image->edge_x) ||
+                        add(f->layout, padding[0], sb_scaled(f->layout, n->style.border), &p->image->edge_y)) return -1;
                     p->image->border = sb_scaled(f->layout, n->style.border);
                     p->image->box_width = bw; p->image->box_height = bh;
                     p->image->left = margin[3]; p->image->top = margin[0];
@@ -1089,11 +1106,10 @@ static int flex_proportion(int amount, uint64_t prefix, uint64_t total) {
 }
 static int flex_item_sizes(flow *f, const sb_node *n, int *extra, int *base) {
     const sb_style *s = &n->style;
-    int edge, margins, cap;
-    if (s->padding < 0 || s->border < 0 || s->margin[1] < -1 || s->margin[3] < -1)
+    int edge, vertical, padding[4], margins, cap;
+    if (s->margin[1] < -1 || s->margin[3] < -1)
         return error(f->layout, "invalid flex item dimensions");
-    if (add(f->layout, sb_scaled(f->layout, s->padding), sb_scaled(f->layout, s->border), &edge) ||
-        add(f->layout, edge, edge, &edge) ||
+    if (box_edges(f->layout, s, padding, &edge, &vertical) ||
         add(f->layout, s->margin[1] < 0 ? 0 : sb_scaled(f->layout, s->margin[1]),
             s->margin[3] < 0 ? 0 : sb_scaled(f->layout, s->margin[3]), &margins) ||
         add(f->layout, edge, margins, extra)) return -1;
@@ -1219,10 +1235,9 @@ static int flex_children(flow *f, size_t node) {
     }
     {
         int cross_height = row_bottom - f->y;
-        int edge;
+        int edge, horizontal, padding[4];
         const sb_style *style = &container->style;
-        if (add(f->layout, sb_scaled(f->layout, style->padding),
-                sb_scaled(f->layout, style->border), &edge) || add(f->layout, edge, edge, &edge)) return -1;
+        if (box_edges(f->layout, style, padding, &horizontal, &edge)) return -1;
         if (resolve_content_height(f->layout, style, edge, cross_height, &cross_height)) return -1;
         for (item = head; item; item = item->next) {
             int target;
@@ -1308,13 +1323,10 @@ static int grid_children(flow *f, size_t node) {
         }
         if (row_index < style->grid_row_count && !n->style.height) {
             int track_height = sb_scaled(f->layout, -(int)style->grid_rows[row_index]);
-            int edge, margins;
-            if (n->style.padding < 0 || n->style.border < 0 ||
-                n->style.margin[0] < -1 || n->style.margin[2] < -1)
+            int edge, horizontal, padding[4], margins;
+            if (n->style.margin[0] < -1 || n->style.margin[2] < -1)
                 return error(f->layout, "invalid grid item dimensions");
-            if (add(f->layout, sb_scaled(f->layout, n->style.padding),
-                    sb_scaled(f->layout, n->style.border), &edge) ||
-                add(f->layout, edge, edge, &edge) ||
+            if (box_edges(f->layout, &n->style, padding, &horizontal, &edge) ||
                 add(f->layout, n->style.margin[0] < 0 ? 0 : sb_scaled(f->layout, n->style.margin[0]),
                     n->style.margin[2] < 0 ? 0 : sb_scaled(f->layout, n->style.margin[2]), &margins)) return -1;
             forced_height = (int64_t)track_height > (int64_t)edge + margins ?
@@ -1348,9 +1360,9 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
                  int percentage_basis, int forced_content_width, int forced_content_height,
                  block_geometry *geometry) {
     const sb_style *style = &doc->nodes[node].style;
-    int padding = sb_scaled(l, style->padding), border = sb_scaled(l, style->border);
+    int padding[4], horizontal, vertical, padding_width, padding_height, border = sb_scaled(l, style->border);
     int inner_x, inner_y, inner_width, outer_width, end, box_y, box_x;
-    int ml, mr, mt, mb, specified, max_width, edge, extra;
+    int ml, mr, mt, mb, specified, max_width, extra;
     int image_width = 0, image_height = 0, content_height, clip_x, clip_y, clip_width;
     bool replaced = doc->nodes[node].tag && !strcmp(doc->nodes[node].tag, "img") &&
                     doc->nodes[node].pixels && doc->nodes[node].image_width > 0 &&
@@ -1358,15 +1370,15 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     size_t fill = SIZE_MAX, clip, sides[4], marker_index = SIZE_MAX, i;
     sb_metrics strut;
     flow f = {0};
-    if (padding < 0 || border < 0) return error(l, "invalid box dimensions");
+    if (box_edges(l, style, padding, &horizontal, &vertical)) return -1;
+    if (add(l, padding[1], padding[3], &padding_width) ||
+        add(l, padding[0], padding[2], &padding_height)) return -1;
     for (i = 0; i < 4; ++i)
         if (style->margin[i] < -1) return error(l, "invalid block margin");
     ml = style->margin[3] < 0 ? 0 : sb_scaled(l, style->margin[3]);
     mr = style->margin[1] < 0 ? 0 : sb_scaled(l, style->margin[1]);
     mt = style->margin[0] < 0 ? 0 : sb_scaled(l, style->margin[0]);
     mb = style->margin[2] < 0 ? 0 : sb_scaled(l, style->margin[2]);
-    if (add(l, padding, border, &edge)) return -1;
-    if ((int64_t)edge * 2 > INT_MAX) return error(l, "layout coordinate overflow");
     if (replaced) {
         if (image_dimensions(l, &doc->nodes[node], percentage_basis, &image_width, &image_height)) return -1;
         inner_width = image_width;
@@ -1374,23 +1386,24 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         inner_width = forced_content_width;
     } else if (style->width) {
         if (resolved_size(l, style->width, percentage_basis, &specified)) return -1;
-        inner_width = style->border_box ? (specified > edge * 2 ? specified - edge * 2 : 0) : specified;
+        inner_width = style->border_box ? (specified > horizontal ? specified - horizontal : 0) : specified;
     } else {
-        int64_t remaining = (int64_t)width - ml - mr - (int64_t)edge * 2;
+        int64_t remaining = (int64_t)width - ml - mr - (int64_t)horizontal;
         inner_width = remaining > 0 ? (int)remaining : 0;
     }
     if (!replaced && style->max_width) {
         if (resolved_size(l, style->max_width, percentage_basis, &max_width)) return -1;
-        if (style->border_box) max_width = max_width > edge * 2 ? max_width - edge * 2 : 0;
+        if (style->border_box) max_width = max_width > horizontal ? max_width - horizontal : 0;
         if (inner_width > max_width) inner_width = max_width;
     }
-    if (add(l, inner_width, edge * 2, &outer_width)) return -1;
+    if (add(l, inner_width, horizontal, &outer_width)) return -1;
     extra = (int64_t)width - ml - mr - outer_width > 0 ? width - ml - mr - outer_width : 0;
     if (style->margin[3] == -1 && style->margin[1] == -1) ml += extra / 2;
     else if (style->margin[3] == -1) ml += extra;
     if (add(l, x, ml, &box_x) || add(l, y, mt, &box_y) ||
         add(l, box_x, outer_width, &specified) ||
-        add(l, box_x, edge, &inner_x) || add(l, box_y, edge, &inner_y)) return -1;
+        add(l, box_x, border, &inner_x) || add(l, inner_x, padding[3], &inner_x) ||
+        add(l, box_y, border, &inner_y) || add(l, inner_y, padding[0], &inner_y)) return -1;
     if (style->has_background && l->canvas_source != node + 1) {
         fill = l->count;
         if (emit_rect(l, SB_FILL, box_x, box_y, outer_width, 0, style->background, node)) return -1;
@@ -1423,7 +1436,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     clip_x = inner_x; clip_y = inner_y; clip_width = inner_width;
     if (style->clip_overflow) {
         if (add(l, box_x, border, &clip_x) || add(l, box_y, border, &clip_y) ||
-            add(l, inner_width, padding * 2, &clip_width)) return -1;
+            add(l, inner_width, padding_width, &clip_width)) return -1;
     }
     clip = l->count;
     if (emit_rect(l, SB_PUSH_CLIP, clip_x, clip_y, clip_width, 0, 0, node)) return -1;
@@ -1431,7 +1444,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     f.layout = l; f.doc = doc; f.x = inner_x; f.width = inner_width; f.y = inner_y;
     f.block = node; f.clip = clip;
     if (add(l, box_x, border, &f.padding_x) || add(l, box_y, border, &f.padding_y) ||
-        add(l, inner_width, padding * 2, &f.padding_width)) return -1;
+        add(l, inner_width, padding_width, &f.padding_width)) return -1;
     if (line_extents(l, style, &strut, &f.strut_ascent, &f.strut_descent)) return -1;
     f.ascent = f.strut_ascent;
     f.descent = f.strut_descent;
@@ -1471,11 +1484,11 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     content_height = f.y - inner_y;
     if (!replaced && forced_content_height >= 0 && !style->height)
         content_height = forced_content_height;
-    if (!replaced && resolve_content_height(l, style, edge * 2, content_height, &content_height)) return -1;
+    if (!replaced && resolve_content_height(l, style, vertical, content_height, &content_height)) return -1;
     {
         positioned *p;
-        int padding_height;
-        if (add(l, content_height, padding * 2, &padding_height)) return -1;
+        int containing_height;
+        if (add(l, content_height, padding_height, &containing_height)) return -1;
         for (p = f.absolute; p; p = p->next) {
             const sb_style *ps = p->style;
             int top = 0, right = 0, bottom_offset = 0, left = 0;
@@ -1500,14 +1513,14 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             if (ps->inset_mask & 8u) dest_x = (int64_t)f.padding_x + left + ml;
             else if (ps->inset_mask & 2u) dest_x = (int64_t)f.padding_x + f.padding_width - right - mr - p->box.width;
             if (ps->inset_mask & 1u) dest_y = (int64_t)f.padding_y + top + mt;
-            else if (ps->inset_mask & 4u) dest_y = (int64_t)f.padding_y + padding_height - bottom_offset - mb - p->box.height;
+            else if (ps->inset_mask & 4u) dest_y = (int64_t)f.padding_y + containing_height - bottom_offset - mb - p->box.height;
             else dest_y += mt;
             if (translate_commands(l, p->first, p->after, dest_x - p->box.x, dest_y - p->box.y)) return -1;
         }
     }
-    if (add(l, inner_y, content_height, &end) || add(l, end, edge, &end)) return -1;
+    if (add(l, inner_y, content_height, &end) || add(l, end, padding[2], &end) || add(l, end, border, &end)) return -1;
     if (style->clip_overflow) {
-        if (add(l, content_height, padding * 2, &l->commands[clip].h)) return -1;
+        if (add(l, content_height, padding_height, &l->commands[clip].h)) return -1;
     } else l->commands[clip].h = content_height;
     if (fill != SIZE_MAX) l->commands[fill].h = end - box_y;
     if (border) {
