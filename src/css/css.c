@@ -90,6 +90,7 @@ enum {
     GRID_ROWS,
     GRID_AUTO_ROWS,
     GRID_AUTO_COLUMN,
+    GRID_AUTO_FLOW,
     FLEX_GROW,
     FLEX_SHRINK,
     FLEX_BASIS,
@@ -1173,6 +1174,7 @@ static int property(const char *s) {
                  {"grid-template-rows", GRID_ROWS},
                  {"grid-auto-rows", GRID_AUTO_ROWS},
                  {"grid-auto-columns", GRID_AUTO_COLUMN},
+                 {"grid-auto-flow", GRID_AUTO_FLOW},
                  {"flex", FLEX_SHORTHAND},
                  {"flex-grow", FLEX_GROW},
                  {"flex-shrink", FLEX_SHRINK},
@@ -1671,16 +1673,6 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
         return 1;
     }
     p = start;
-    bool negative = *p == '-';
-    if (*p == '+' || *p == '-') ++p;
-    int percentage;
-    if (percentage_hundredths_end(p, &end, &percentage) &&
-        (!*end || ws(*end) || *end == ')')) {
-        if (negative && percentage) return 0;
-        *cursor = end;
-        *out = SB_GRID_PERCENT + percentage;
-        return 1;
-    }
     int n;
     if (flex_factor_end(start, &end, &n) && css_word(&end, "fr") &&
         (!*end || ws(*end) || *end == ')')) {
@@ -1688,13 +1680,9 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
         *out = n;
         return 1;
     }
-    if (negative) return 0;
-    int64_t num, den;
-    if (!sb_css_absolute(&p, 32767, &num, &den)) return 0;
-    n = -(int)((num + den / 2) / den);
-    if (!n || (*p && !ws(*p) && *p != ')')) return 0;
+    p = start;
+    if (!grid_fixed_track(&p, out) || (*p && !ws(*p) && *p != ')')) return 0;
     *cursor = p;
-    *out = n;
     return 1;
 }
 static int grid_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *out_count) {
@@ -1789,39 +1777,102 @@ static int grid_auto_value(sb_arena *a, decl **first, int prop, const char *text
     else if (!eq_ascii(text, "auto") && !eq_ascii(text, "initial") && !eq_ascii(text, "unset")) {
         const char *p = text;
         while (*p) {
-            if (count == (prop == GRID_AUTO_COLUMN ? 1 : SB_GRID_COLUMNS) ||
+            if (count == SB_GRID_COLUMNS ||
                 !grid_auto_track(&p, &tracks[count])) return 0;
             ++count;
             while (ws(*p)) ++p;
         }
         if (!count) return 0;
     }
-    if (prop == GRID_AUTO_COLUMN)
-        return set_declaration(a, first, prop, count < 0 ? INT_MAX : count ? tracks[0] : 0, imp, NULL);
     return set_declaration(a, first, prop, count, imp, tracks);
 }
+/* Dense has no effect when all grid items are auto-placed. */
+static int grid_flow_value(char *text, int *out) {
+    if (eq_ascii(text, "inherit")) { *out = -1; return 1; }
+    if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) { *out = 0; return 1; }
+    int direction = -1, dense = 0, count = 0;
+    while (*text) {
+        char *word = text;
+        while (*text && !ws(*text)) ++text;
+        if (*text) *text++ = 0;
+        while (ws(*text)) ++text;
+        if (eq_ascii(word, "row") || eq_ascii(word, "column")) {
+            if (direction >= 0) return 0;
+            direction = eq_ascii(word, "column");
+        } else if (eq_ascii(word, "dense")) {
+            if (dense) return 0;
+            dense = 1;
+        } else return 0;
+        ++count;
+    }
+    if (!count) return 0;
+    *out = direction < 0 ? 0 : direction;
+    return 1;
+}
+/* Parse one auto-flow arm without committing declarations. */
+static int grid_flow_arm(char *text, int32_t *tracks, int *count) {
+    int flow = 0, dense = 0, have_auto = 0;
+    *count = 0;
+    while (*text) {
+        char *word = text;
+        while (*text && !ws(*text)) ++text;
+        if (*text) *text++ = 0;
+        while (ws(*text)) ++text;
+        if (eq_ascii(word, "auto-flow")) {
+            if (flow || *count || have_auto) return 0;
+            flow = 1;
+        } else if (eq_ascii(word, "dense")) {
+            if (dense || *count || have_auto) return 0;
+            dense = 1;
+        } else {
+            if (!flow || have_auto || *count == SB_GRID_COLUMNS) return 0;
+            if (eq_ascii(word, "auto")) {
+                if (*count) return 0;
+                have_auto = 1;
+            } else {
+                const char *p = word;
+                if (!grid_auto_track(&p, &tracks[*count]) || *p) return 0;
+                ++*count;
+            }
+        }
+    }
+    return flow;
+}
 static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool reset_auto) {
-    int32_t rows[2 * SB_GRID_COLUMNS], columns[2 * SB_GRID_COLUMNS];
-    int row_count, column_count;
+    int32_t rows[2 * SB_GRID_COLUMNS] = {0}, columns[2 * SB_GRID_COLUMNS] = {0};
+    int32_t auto_rows[2 * SB_GRID_COLUMNS] = {0}, auto_columns[2 * SB_GRID_COLUMNS] = {0};
+    int row_count, column_count, auto_row_count = 0, auto_column_count = 0, flow = 0;
     if (eq_ascii(text, "none") || eq_ascii(text, "initial") || eq_ascii(text, "unset") ||
         eq_ascii(text, "inherit")) {
         row_count = column_count = eq_ascii(text, "inherit") ? -1 : 0;
-        memset(rows, 0, sizeof(rows));
-        memset(columns, 0, sizeof(columns));
+        if (row_count < 0) { auto_row_count = -1; auto_column_count = -1; flow = -1; }
     } else {
         char *slash = delimiter(text, "/");
         if (!*slash) return 0;
         *slash++ = 0;
         char *left = trim(text), *right = trim(slash);
-        if (!grid_parse(left, rows, &row_count) || !grid_parse(right, columns, &column_count)) return 0;
+        bool left_ok = grid_parse(left, rows, &row_count);
+        bool right_ok = grid_parse(right, columns, &column_count);
+        if (!left_ok || !right_ok) {
+            if (!reset_auto || left_ok == right_ok) return 0;
+            if (!left_ok) {
+                if (!grid_flow_arm(left, auto_rows, &auto_row_count)) return 0;
+                row_count = 0;
+                memset(rows, 0, sizeof(rows));
+            } else {
+                if (!grid_flow_arm(right, auto_columns, &auto_column_count)) return 0;
+                column_count = 0;
+                memset(columns, 0, sizeof(columns));
+                flow = 1;
+            }
+        }
     }
     if (set_declaration(a, first, GRID_ROWS, row_count, imp, rows) ||
         set_declaration(a, first, GRID_COLUMNS, column_count, imp, columns)) return -1;
-    if (reset_auto) {
-        int32_t empty[2 * SB_GRID_COLUMNS] = {0};
-        if (set_declaration(a, first, GRID_AUTO_ROWS, row_count < 0 ? -1 : 0, imp, empty) ||
-            set_declaration(a, first, GRID_AUTO_COLUMN, column_count < 0 ? INT_MAX : 0, imp, NULL)) return -1;
-    }
+    if (reset_auto &&
+        (set_declaration(a, first, GRID_AUTO_ROWS, auto_row_count, imp, auto_rows) ||
+         set_declaration(a, first, GRID_AUTO_COLUMN, auto_column_count, imp, auto_columns) ||
+         set_declaration(a, first, GRID_AUTO_FLOW, flow, imp, NULL))) return -1;
     return 0;
 }
 static decl *declarations(sb_arena *a, char *s, int *failed) {
@@ -1862,6 +1913,9 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if ((p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN) && grid_auto_value(a, &first, p, v, imp))
                 *failed = 1;
+            else if (p == GRID_AUTO_FLOW) {
+                if (grid_flow_value(v, &n) && set_declaration(a, &first, p, n, imp, NULL)) *failed = 1;
+            }
             else if (p == ORDER && eq_ascii(v, "inherit")) {
                 if (set_order_declaration(a, &first, 0, imp, true)) *failed = 1;
             } else if (p == ORDER && value(p, v, &n)) {
@@ -1886,7 +1940,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_INHERIT))
                     *failed = 1;
             } else if (p >= 0 && p < PROPERTIES && p != GRID_COLUMNS && p != GRID_ROWS &&
-                     p != GRID_AUTO_ROWS && p != GRID_AUTO_COLUMN &&
+                     p != GRID_AUTO_ROWS && p != GRID_AUTO_COLUMN && p != GRID_AUTO_FLOW &&
                      p != BACKGROUND_IMAGE && p != ORDER && p != Z_INDEX &&
                      value(p, v, &n) && set_declaration(a, &first, p, n, imp, NULL))
                 *failed = 1;
@@ -2947,7 +3001,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                    sizeof(s->grid_auto_rows));
             break;
         case GRID_AUTO_COLUMN:
-            s->grid_auto_column = d->value == INT_MAX ? (parent ? parent->grid_auto_column : 0) : d->value;
+            s->grid_auto_column_count = d->value < 0 ? (parent ? parent->grid_auto_column_count : 0) : (uint8_t)d->value;
+            memcpy(s->grid_auto_columns, d->value < 0 && parent ? parent->grid_auto_columns : d->tracks,
+                   sizeof(s->grid_auto_columns));
+            break;
+        case GRID_AUTO_FLOW:
+            s->grid_column_flow = d->value < 0 ? (parent && parent->grid_column_flow) : d->value != 0;
             break;
         case FLEX_GROW:
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;

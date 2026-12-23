@@ -27,7 +27,7 @@ typedef enum {
     SB_ITEM_STRETCH, SB_ITEM_START, SB_ITEM_END, SB_ITEM_CENTER, SB_ITEM_AUTO,
     SB_ITEM_FLEX_START, SB_ITEM_FLEX_END
 } sb_item_align;
-enum { SB_GRID_COLUMNS = 8, SB_GRID_ZERO = 1, SB_GRID_PERCENT = 0x40000000 };
+enum { SB_GRID_COLUMNS = 8, SB_GRID_ZERO = INT_MIN, SB_GRID_PERCENT = 0x40000000 };
 enum { SB_GRADIENT_STOPS = 12 };
 typedef struct {
     uint32_t colors[SB_GRADIENT_STOPS];
@@ -53,8 +53,9 @@ typedef struct {
     int32_t grid_columns[SB_GRID_COLUMNS]; /* fixed-point fr, negative CSS px, or tagged hundredths of percent */
     int32_t grid_rows[SB_GRID_COLUMNS]; /* fixed-point fr, negative CSS px, or tagged hundredths of percent */
     int32_t grid_column_min[SB_GRID_COLUMNS], grid_row_min[SB_GRID_COLUMNS]; /* 0 absent, SB_GRID_ZERO, negative px, or tagged percent */
-    int32_t grid_auto_rows[SB_GRID_COLUMNS], grid_auto_column;
-    uint8_t grid_auto_row_count;
+    int32_t grid_auto_rows[SB_GRID_COLUMNS], grid_auto_columns[SB_GRID_COLUMNS];
+    uint8_t grid_auto_row_count, grid_auto_column_count;
+    bool grid_column_flow;
     bool gap_percent, row_gap_percent;
     int row_gap;
     int order;
