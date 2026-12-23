@@ -45,6 +45,75 @@ static unsigned dispatch_check(void *context, const sb_view *view, const sb_even
     return 0;
 }
 
+static void text_elements(void) {
+    const char html[] =
+        "<div id=d>Block</div><p>Before <span id=s>Inline</span> after</p>"
+        "<h1 id=h>Heading</h1><div id=n><span>Nested</span></div>"
+        "<button><span id=buttonText>Button</span></button>"
+        "<select><option><span id=optionText>Option</span></option></select>";
+    const char script[] =
+        "let d=document.getElementById('d'); let s=document.getElementById('s');"
+        "let h=document.getElementById('h'); let n=document.getElementById('n');"
+        "let bt=document.getElementById('buttonText'); let ot=document.getElementById('optionText');"
+        "function block(){d.className='shown'; d.textContent='Updated block';}"
+        "function blockPending(){return d.className==='shown' && d.textContent==='Updated block';}"
+        "function inlineText(){s.className='emphasis'; s.textContent='Updated inline';}"
+        "function inlinePending(){return s.className==='emphasis' && s.textContent==='Updated inline';}"
+        "function clearBlock(){d.textContent='';}"
+        "function refillBlock(){d.textContent='Refilled block';}"
+        "function clearInline(){s.textContent='';}"
+        "function refillInline(){s.textContent='Refilled inline';}"
+        "function badTag(){h.textContent='bad';}"
+        "function nested(){n.className='bad';}"
+        "function badButton(){bt.textContent='bad';}"
+        "function badOption(){ot.textContent='bad';}"
+        "function twoTargets(){d.textContent='bad'; s.textContent='bad';}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "block", SB_SCRIPT_OK);
+    truth(realm, "blockPending");
+    assert(strstr(sb_view_text(view), "Block") && !strstr(sb_view_text(view), "Updated block"));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Updated block"));
+    call(realm, "inlineText", SB_SCRIPT_OK);
+    truth(realm, "inlinePending");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Updated inline"));
+    call(realm, "clearBlock", SB_SCRIPT_OK);
+    call(realm, "refillBlock", SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Updated block"));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Refilled block"));
+    call(realm, "clearBlock", SB_SCRIPT_OK);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "refillBlock", SB_SCRIPT_OK);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Refilled block"));
+    call(realm, "clearInline", SB_SCRIPT_OK);
+    call(realm, "refillInline", SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Updated inline"));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Refilled inline"));
+    call(realm, "clearInline", SB_SCRIPT_OK);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "refillInline", SB_SCRIPT_OK);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Refilled inline"));
+    call(realm, "badTag", SB_SCRIPT_TYPE);
+    call(realm, "nested", SB_SCRIPT_TYPE);
+    call(realm, "badButton", SB_SCRIPT_TYPE);
+    call(realm, "badOption", SB_SCRIPT_TYPE);
+    call(realm, "twoTargets", SB_SCRIPT_TYPE);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Refilled block") && strstr(sb_view_text(view), "Refilled inline"));
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(void) {
     const char html[] = "<body><div id='parent'><p id='a' class='old'>Alpha</p>"
                         "<p id='b'>Beta</p><p id='nested'><b>Nested</b></p></div>"
@@ -167,6 +236,7 @@ int main(void) {
     assert(sb_script_realm_destroy(reader) == SB_SCRIPT_OK);
     assert(sb_script_realm_destroy(writer) == SB_SCRIPT_OK);
     sb_view_destroy(view);
+    text_elements();
     puts("script mutation tests passed");
     return 0;
 }

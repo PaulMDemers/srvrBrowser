@@ -280,7 +280,7 @@ static void publish_layout(sb_view *v, sb_layout next, bool check_visibility) {
     if (next.width) ++v->reflows;
 }
 
-/* Replace only a paragraph's class and its original sole text child. Stage
+/* Replace an eligible element's class and its original sole text child. Stage
  * every owned replacement in a fresh arena so old and candidate layouts can
  * coexist until style, layout and interaction preparation have succeeded. */
 int sb_document_update(sb_view *v, size_t element, const char *classes, const char *text) {
@@ -288,17 +288,11 @@ int sb_document_update(sb_view *v, size_t element, const char *classes, const ch
     v->error = NULL;
     for (sb_document_ref *ref = v->references; ref; ref = ref->next)
         if (ref->busy) return sb_fail(v, "document is busy");
-    if (!v->doc.count || element >= v->doc.count || !v->doc.nodes[element].tag ||
-        strcmp(v->doc.nodes[element].tag, "p"))
+    if (!sb_text_update_target(&v->doc, element))
         return sb_fail(v, "unsupported document update");
     if (!classes && !text) return 0;
     const sb_node *target = &v->doc.nodes[element];
     size_t child = target->mutation_text_node ? target->mutation_text_node : target->first;
-    if (text && (!child || child >= v->doc.count || v->doc.nodes[child].tag ||
-                 v->doc.nodes[child].parent != element || v->doc.nodes[child].next ||
-                 (target->first && (target->first != child || target->last != child)) ||
-                 (!target->first && target->last)))
-        return sb_fail(v, "unsupported paragraph contents");
     if ((!classes || !strcmp(classes, target->classes)) &&
         (!text || !strcmp(text, v->doc.nodes[child].text))) return 0;
     if (v->doc.count > SIZE_MAX / sizeof(*v->doc.nodes))

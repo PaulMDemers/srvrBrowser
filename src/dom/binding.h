@@ -5,7 +5,7 @@
 #include "script/program.h"
 
 /* Pending values belong to the realm until the host publishes them.
- * A single paragraph keeps both the write set and lookup cost bounded. */
+ * A single element keeps both the write set and lookup cost bounded. */
 typedef struct {
     char *bytes;
     size_t capacity;

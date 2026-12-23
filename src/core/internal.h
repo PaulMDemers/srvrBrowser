@@ -98,6 +98,28 @@ typedef struct {
     int has_media;
 } sb_document;
 
+/* Mutation reuses one stable text node and cannot refresh the labels cached
+ * when a button or select is parsed. Keep those subtrees out of this subset. */
+static inline bool sb_text_update_target(const sb_document *doc, size_t index) {
+    if (!doc || !index || index >= doc->count) return false;
+    const sb_node *node = &doc->nodes[index];
+    if (!node->tag || (strcmp(node->tag, "p") && strcmp(node->tag, "div") &&
+                       strcmp(node->tag, "span"))) return false;
+    size_t child = node->mutation_text_node ? node->mutation_text_node : node->first;
+    if (!child || child >= doc->count || doc->nodes[child].tag ||
+        doc->nodes[child].parent != index || doc->nodes[child].next ||
+        (node->first && (node->first != child || node->last != child)) ||
+        (!node->first && node->last)) return false;
+    size_t ancestor = node->parent, steps = 0;
+    while (ancestor && ancestor < doc->count && steps++ < doc->count) {
+        const char *tag = doc->nodes[ancestor].tag;
+        if (tag && (!strcmp(tag, "button") || !strcmp(tag, "select") ||
+                    !strcmp(tag, "option"))) return false;
+        ancestor = doc->nodes[ancestor].parent;
+    }
+    return ancestor == 0;
+}
+
 typedef enum { SB_FILL, SB_TEXT, SB_PUSH_CLIP, SB_POP_CLIP, SB_MARKER, SB_IMAGE, SB_CHECKBOX, SB_FIELD, SB_CHOICE, SB_BUTTON } sb_op;
 static inline bool sb_control_op(sb_op op) {
     return op == SB_CHECKBOX || op == SB_FIELD || op == SB_CHOICE || op == SB_BUTTON;

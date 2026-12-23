@@ -131,7 +131,7 @@ static bool text_content(program *p, size_t root, text_cursor *c, size_t offset)
     for (size_t i = doc->nodes[root].first; i; i = next_node(doc, root, i)) {
         if (!js_step(&p->s, offset)) return false;
         const sb_node *node = &doc->nodes[i];
-        /* A previously cleared paragraph has no linked child. Count the
+        /* A previously cleared element has no linked child. Count the
          * replacement at its parent, skipping any old text at the next step. */
         if (dom->text.bytes && i == dom->target) {
             if (!append_text(p, c, dom->text.bytes, offset)) return false;
@@ -260,14 +260,11 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (id < 2 || id - 2 >= document(p)->count || value.kind != SB_SCRIPT_STRING)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected an element and a string");
     size_t index = id - 2;
-    const sb_node *node = &document(p)->nodes[index];
-    size_t child = node->first ? node->first : node->mutation_text_node;
-    if (!node->tag || strcmp(node->tag, "p") || !child || node->first != node->last ||
-        document(p)->nodes[child].tag)
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a text-only paragraph");
+    if (!sb_text_update_target(document(p), index))
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a supported text-only element");
     dom_binding *dom = binding_for(p);
     if (dom->target && dom->target != index)
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "one paragraph per update");
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "one element per update");
     dom->target = index;
     if (js_matches(p, offset, length, "className"))
         return stage(p, &dom->classes, value.string, offset);

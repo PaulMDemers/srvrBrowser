@@ -101,6 +101,58 @@ static size_t read_file(const char *path, char *buffer, size_t capacity) {
     return length;
 }
 
+/* Exercise script updates, hidden-attribute cascade, text and alpha paint
+ * together on an independent view and realm. */
+static void reveal_update_paint(void) {
+    static const char css[] =
+        "<style>body{background:#204060}.shown{display:block;height:32px;"
+        "background:rgba(255,0,0,.5)}</style>";
+    static const char html[] =
+        "<style>body{background:#204060}.shown{display:block;height:32px;"
+        "background:rgba(255,0,0,.5)}</style>"
+        "<div hidden id=report>Hidden</div>";
+    static const char expected[] =
+        "<style>body{background:#204060}.shown{display:block;height:32px;"
+        "background:#902030}</style>"
+        "<div class=shown>Count 3</div>";
+    static const char script[] =
+        "let state={value:0};"
+        "function reveal(){state.value++; state.value+=2;"
+        "let report=document.getElementById('report');"
+        "report.textContent='Count '+state.value; report.className='shown';}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *view = page(html, frame.w);
+    sb_view *plain = page(css, frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(!strstr(sb_view_text(view), "Hidden"));
+    paint(view, frame, pixels);
+    paint(plain, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    sb_view_destroy(plain);
+
+    sb_script_status reveal_status = sb_script_realm_call(realm, "reveal", 6, &result);
+    if (reveal_status != SB_SCRIPT_OK) fprintf(stderr, "reveal: %s at %zu: %s\n",
+                                               sb_script_status_name(reveal_status), result.offset, result.message);
+    assert(reveal_status == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "Count 3"));
+    sb_view *visible = page(expected, frame.w);
+    paint(view, frame, pixels);
+    paint(visible, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    size_t blended = 0;
+    for (size_t i = 0; i < WIDTH * HEIGHT; ++i)
+        if (pixels[i] == 0x902030) ++blended;
+    assert(blended > 0);
+    sb_view_destroy(visible);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -254,6 +306,7 @@ int main(int argc, char **argv) {
     }
 #endif
     sb_view_destroy(view);
+    reveal_update_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

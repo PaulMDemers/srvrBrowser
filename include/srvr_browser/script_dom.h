@@ -59,9 +59,10 @@ sb_script_status sb_script_dom_pump(sb_script_realm *realm, uint64_t now_ms,
  * rejected without changing the clock or consuming pending work. */
 sb_script_status sb_script_dom_clock(sb_script_realm *realm, uint64_t now_ms, int *wait_ms);
 
-/* Stage className and textContent strings on one paragraph with a single
- * text child. Reads in the writing realm see the staged values. A failed
- * named call or interrupted delivery discards the entire pending batch.
+/* Stage className and textContent strings on one p, div or span with a single
+ * text child, outside button and select/option subtrees. Reads in the writing
+ * realm see the staged values. A failed named call or interrupted delivery
+ * discards the entire pending batch.
  * JS bindings keep their values.
  * Call after event dispatch to publish the batch and refresh the layout.
  * A busy view or realm returns SB_SCRIPT_INVALID without consuming the batch.
