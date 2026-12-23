@@ -27,7 +27,7 @@ typedef enum {
     SB_ITEM_STRETCH, SB_ITEM_START, SB_ITEM_END, SB_ITEM_CENTER, SB_ITEM_AUTO,
     SB_ITEM_FLEX_START, SB_ITEM_FLEX_END
 } sb_item_align;
-enum { SB_GRID_COLUMNS = 8 };
+enum { SB_GRID_COLUMNS = 8, SB_GRID_PERCENT = 32768 };
 enum { SB_GRADIENT_STOPS = 12 };
 typedef struct {
     uint32_t colors[SB_GRADIENT_STOPS];
@@ -50,8 +50,8 @@ typedef struct {
     sb_item_align align_items, align_self;
     sb_item_align justify_items, justify_self;
     uint8_t grid_count, grid_row_count;
-    int16_t grid_columns[SB_GRID_COLUMNS]; /* positive fr, negative fixed CSS px */
-    int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */
+    int32_t grid_columns[SB_GRID_COLUMNS]; /* fr, negative CSS px, or tagged hundredths of percent */
+    int32_t grid_rows[SB_GRID_COLUMNS]; /* negative CSS px or tagged hundredths of percent */
     bool gap_percent, row_gap_percent;
     int row_gap;
     int order;

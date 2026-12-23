@@ -2073,6 +2073,35 @@ int main(void) {
                nodes[1].style.grid_columns[3] == 2 && nodes[1].style.grid_columns[4] == 3 &&
                nodes[1].style.grid_row_count == 0 && nodes[1].style.row_gap == 3 &&
                nodes[1].style.gap == 6);
+        nodes[1].inline_css =
+            "grid-template-columns:10px repeat(2, 1fr 12.5%) -0.00% 1000%;"
+            "grid-template-rows:repeat(2, +0% 25.25% 20px);"
+            "grid-template-columns:1fr 1000.01%; grid-template-columns:1fr -0.01%;"
+            "grid-template-columns:1fr 1.234%; grid-template-columns:1fr 2%oops;"
+            "grid-template-columns:repeat(2, 1fr -1%); grid-template-rows:2fr;"
+            "grid-template-rows:5px 1001%";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 7 && nodes[1].style.grid_columns[0] == -10 &&
+               nodes[1].style.grid_columns[1] == 1 &&
+               nodes[1].style.grid_columns[2] == SB_GRID_PERCENT + 1250 &&
+               nodes[1].style.grid_columns[3] == 1 &&
+               nodes[1].style.grid_columns[4] == SB_GRID_PERCENT + 1250 &&
+               nodes[1].style.grid_columns[5] == SB_GRID_PERCENT &&
+               nodes[1].style.grid_columns[6] == SB_GRID_PERCENT + 100000);
+        assert(nodes[1].style.grid_row_count == 6);
+        for (int i = 0; i < 6; i += 3) {
+            assert(nodes[1].style.grid_rows[i] == SB_GRID_PERCENT &&
+                   nodes[1].style.grid_rows[i + 1] == SB_GRID_PERCENT + 2525 &&
+                   nodes[1].style.grid_rows[i + 2] == -20);
+        }
+        nodes[1].inline_css =
+            "grid-template-columns:33.33% !important; grid-template-columns:2fr;"
+            "grid-template-rows:1.20% !important; grid-template-rows:none;";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 1 &&
+               nodes[1].style.grid_columns[0] == SB_GRID_PERCENT + 3333 &&
+               nodes[1].style.grid_row_count == 1 &&
+               nodes[1].style.grid_rows[0] == SB_GRID_PERCENT + 120);
         nodes[1].inline_css = "display:grid; grid-template-columns:none !important; gap:0";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid && nodes[1].style.grid_count == 0 &&

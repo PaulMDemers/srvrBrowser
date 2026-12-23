@@ -16,7 +16,7 @@ typedef struct decl {
     bool order_inherit;
     z_kind z_kind;
     sb_gradient *gradient;
-    int16_t tracks[SB_GRID_COLUMNS];
+    int32_t *tracks;
     struct decl *next;
 } decl;
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
@@ -315,7 +315,7 @@ static int percent_value(const char *s, int sign, int *out) {
 /* Insets retain signed hundredths of a percent until layout. This tag is
  * distinct from auto/inherit, absolute lengths, and relative font units. */
 enum { INSET_PERCENT_TAG = 0x41000000, INSET_PERCENT_OFFSET = 100000 };
-static int percentage_hundredths(const char *s, int *out) {
+static int percentage_hundredths_end(const char *s, const char **end, int *out) {
     int whole = 0, fraction = 0, places = 0, digits = 0;
     while (*s >= '0' && *s <= '9') {
         int d = *s++ - '0';
@@ -333,11 +333,16 @@ static int percentage_hundredths(const char *s, int *out) {
             digits = 1;
         }
     }
-    if (!digits || s[0] != '%' || s[1]) return 0;
+    if (!digits || *s != '%') return 0;
     if (places == 1) fraction *= 10;
     if (whole == 1000 && fraction) return 0;
     *out = whole * 100 + fraction;
+    *end = s + 1;
     return 1;
+}
+static int percentage_hundredths(const char *s, int *out) {
+    const char *end;
+    return percentage_hundredths_end(s, &end, out) && !*end;
 }
 static int nonnegative_percentage(const char *s, int *out) {
     bool negative = *s == '-';
@@ -1292,7 +1297,7 @@ static int gradient_value(const char *s, sb_gradient *out) {
     return 1;
 }
 static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp,
-                                const int16_t *tracks, color_kind kind) {
+                                const int32_t *tracks, color_kind kind) {
     decl **slot = first;
     while (*slot && (*slot)->prop != p)
         slot = &(*slot)->next;
@@ -1307,12 +1312,17 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->value = n;
     (*slot)->important = imp;
     (*slot)->color_kind = kind;
-    if (tracks)
-        memcpy((*slot)->tracks, tracks, sizeof((*slot)->tracks));
+    if (tracks) {
+        if (!(*slot)->tracks) {
+            (*slot)->tracks = sb_alloc(a, SB_GRID_COLUMNS * sizeof(*tracks));
+            if (!(*slot)->tracks) return -1;
+        }
+        memcpy((*slot)->tracks, tracks, SB_GRID_COLUMNS * sizeof(*tracks));
+    }
     return 0;
 }
 static int set_declaration(sb_arena *a, decl **first, int p, int n, int imp,
-                           const int16_t *tracks) {
+                           const int32_t *tracks) {
     return set_declaration_kind(a, first, p, n, imp, tracks, COLOR_EXPLICIT);
 }
 static int set_color_declaration(sb_arena *a, decl **first, int p, int n, int imp,
@@ -1601,9 +1611,19 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     return 0;
 }
 /* Positive fr weights and negative fixed pixel lengths share a track. */
-static int grid_track(const char **cursor, int row, int16_t *out) {
-    const char *p = *cursor;
-    if (*p == '+') ++p;
+static int grid_track(const char **cursor, int row, int32_t *out) {
+    const char *p = *cursor, *end;
+    bool negative = *p == '-';
+    if (*p == '+' || *p == '-') ++p;
+    int percentage;
+    if (percentage_hundredths_end(p, &end, &percentage) &&
+        (!*end || ws(*end) || *end == ')')) {
+        if (negative && percentage) return 0;
+        *cursor = end;
+        *out = SB_GRID_PERCENT + percentage;
+        return 1;
+    }
+    if (negative) return 0;
     int64_t num, den;
     int n = 0;
     if (sb_css_absolute(&p, 32767, &num, &den)) {
@@ -1619,18 +1639,18 @@ static int grid_track(const char **cursor, int row, int16_t *out) {
     }
     if (!n || (*p && !ws(*p) && *p != ')')) return 0;
     *cursor = p;
-    *out = (int16_t)n;
+    *out = (int32_t)n;
     return 1;
 }
 static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
-    int16_t tracks[SB_GRID_COLUMNS] = {0};
+    int32_t tracks[SB_GRID_COLUMNS] = {0};
     int count = 0, row = prop == GRID_ROWS;
     const char *p = text;
     if (!eq_ascii(p, "none")) {
         while (*p) {
             const char *after_word = p;
             if (css_word(&after_word, "repeat") && *after_word == '(') {
-                int16_t group[SB_GRID_COLUMNS];
+                int32_t group[SB_GRID_COLUMNS];
                 int repeats = 0, group_count = 0;
                 p = after_word + 1;
                 while (ws(*p))
@@ -2787,11 +2807,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         case GRID_COLUMNS:
             s->grid_count = (uint8_t)d->value;
-            memcpy(s->grid_columns, d->tracks, sizeof(d->tracks));
+            memcpy(s->grid_columns, d->tracks, sizeof(s->grid_columns));
             break;
         case GRID_ROWS:
             s->grid_row_count = (uint8_t)d->value;
-            memcpy(s->grid_rows, d->tracks, sizeof(d->tracks));
+            memcpy(s->grid_rows, d->tracks, sizeof(s->grid_rows));
             break;
         case FLEX_GROW:
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;

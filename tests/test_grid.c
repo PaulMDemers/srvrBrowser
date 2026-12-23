@@ -138,6 +138,21 @@ static void place_checks(void) {
     sb_view_destroy(v);
 }
 
+/* The third row starts at 2 * (27px + 5.4px), even though the rows
+ * extend below the container. Truncating each gap would put it at 64. */
+static void overflowing_percentage_rows(void) {
+    const char *html = "<div style='display:grid;height:54px;grid-template-rows:repeat(3,50%);"
+        "row-gap:10%;align-content:start'><div></div><div></div>"
+        "<div id=last style='background:#aa0000'></div></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 150));
+    for (int zoom = 1; zoom <= 2; ++zoom) {
+        assert(!sb_view_set_zoom(v, 100 * zoom));
+        const sb_command *last = fill(v, by_id(v, "last"), 0xaa0000);
+        assert(last->y == 65 * zoom && last->h == 27 * zoom);
+    }
+    sb_view_destroy(v);
+}
 static void justify_checks(void) {
     const char *values[] = {"start", "end", "center", "space-between", "space-around", "space-evenly"};
     const int positions[][3] = {{0,15,30}, {60,75,90}, {30,45,60},
@@ -257,6 +272,7 @@ int main(void) {
     auto_width_checks();
     place_checks();
     justify_checks();
+    overflowing_percentage_rows();
     align_content_checks();
     asymmetric_padding_check();
     const char *html = "<style>#grid{display:grid;grid-template-columns:1fr 2fr;gap:5px 10px;"
