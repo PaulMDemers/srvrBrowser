@@ -81,8 +81,8 @@ void *js_reserve(program *p, size_t count, size_t stride, size_t offset) {
     return memory;
 }
 
-/* One instruction per token is an upper bound for this grammar. Scan first
- * so small inputs only pay for the storage they can actually consume. */
+/* Compound assignments emit two extra instructions. Scan first so small
+ * inputs only pay for the storage they can actually consume. */
 static bool allocate_program(program *p) {
     js_state *s = &p->s;
     /* Stop sizing at a malformed token. Let the parser report syntax
@@ -96,9 +96,13 @@ static bool allocate_program(program *p) {
         js_token t;
         if (!js_poll_cancel(s, scan.cursor)) return false;
         if (!js_next(&scan, &t) || t.kind == JS_EOF) break;
-        if (p->capacity == s->limits.tokens)
+        if (p->tokens == s->limits.tokens)
             return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "token limit exceeded");
-        ++p->capacity;
+        ++p->tokens;
+        size_t instructions = js_compound_operator(t.kind) ? 3 : 1;
+        if (p->capacity > SIZE_MAX - instructions)
+            return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "instruction limit exceeded");
+        p->capacity += instructions;
         /* A simple function header contains only its name and parameters. */
         if (t.kind == JS_FUNCTION) { ++functions; header = true; }
         if (t.kind == JS_RPAREN) header = false;
@@ -378,6 +382,7 @@ static bool compile_unit(sb_script_realm *next, const sb_script_realm *realm,
     }
     p->s.source = next->source;
     p->capacity = old->capacity;
+    p->tokens = old->tokens;
     p->function_count = old->function_count;
     p->slots = old->slots;
     if (!allocate_program(p)) return false;

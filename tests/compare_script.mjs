@@ -22,12 +22,31 @@ for (let i = 0; i < values.length; i++) {
         programs.push(`(${values[i]}) ${operators[j]} (${right});`);
     }
 }
+// Fixed compound-member cases exercise old-value capture, signed zero, and
+// dead branches without changing the seeded generator below.
+for (const op of ['+=', '-=', '*=', '/=', '%=']) {
+    programs.push(`let o={x:8}; o.x ${op} (o.x=2); o.x;`);
+    programs.push(`let o={x:-0}; o.x ${op} 2; o.x;`);
+    programs.push(`let o={x:8}; false && (o.x ${op} missing); o.x;`);
+}
 programs.push(
     '', ';', ';;;', 'let uninitialized;', 'const initial = 3;', '/* comment only */',
     'const minutes = 12; let total = minutes * 2; total = total + 3; total;',
     'let x; x;', '3; let x = 2;', 'let x = 1; let y; y = x = 9; x + y;',
     'let x = null; x = !x; x;', 'let x = 4; let y = -x; (x + y) * -1;',
     'let x = 1; let y = x + 1; x = y * 3; x - y;',
+    'let x=20; x+=4; x-=3; x*=2; x/=3; x%=5; x;',
+    'let x=2; let y=3; x += y *= 4; x*10+y;',
+    'let x=2; x += (x=7); x;',
+    "let x='count '; x += 3; x;",
+    'let a={x:2}; let b={x:10}; let n=0; function get(){n=n+1; return a;} get().x += (a=b).x; n*100+b.x;',
+    'let a={x:2}; let b={x:10}; let old=a; a.x += (a=b).x; old.x*100+b.x;',
+    'let o={x:2}; o.x += (o.x=7); o.x;',
+    'let n=0; try { missing += (n=1); } catch(e) {} n;',
+    'let n=0; let o=null; try { o.x += (n=1); } catch(e) {} n;',
+    'let n=0; const x=1; try { x += (n=2); } catch(e) {} n;',
+    'let n=0; try { x += (n=1); let x=2; } catch(e) {} n;',
+    'missing += 1;', 'const x=1; x += 2;', '1 += 1;',
     '1 - 2 - 3;', '1 + +2;', '-0;', '1 / -0;', '-1 / -0;', '0 / 0;',
     'let a = b; let b = 1;', 'missing;', 'let a; a = missing;',
     'const a = 2; a = 3;', 'const a = 1; a = missing;',

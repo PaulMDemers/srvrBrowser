@@ -283,13 +283,16 @@ bool js_next(js_state *s, js_token *out) {
                 ++p;
                 out->kind = c == '&' ? JS_AND : JS_OR;
                 break;
-            case '+': case '-': case '*':
-                if (p < length && source[p] == (char)c)
+            case '+': case '-': case '*': case '/': case '%':
+                if (p < length && source[p] == (char)c && (c == '+' || c == '-' || c == '*'))
                     return js_fail(s, SB_SCRIPT_SYNTAX, start, "unsupported operator");
-                out->kind = c == '+' ? JS_PLUS : c == '-' ? JS_MINUS : JS_STAR;
+                if (p < length && source[p] == '=') {
+                    ++p;
+                    out->kind = c == '+' ? JS_ADD_ASSIGN : c == '-' ? JS_SUB_ASSIGN :
+                                c == '*' ? JS_MUL_ASSIGN : c == '/' ? JS_DIV_ASSIGN : JS_REM_ASSIGN;
+                } else out->kind = c == '+' ? JS_PLUS : c == '-' ? JS_MINUS :
+                                   c == '*' ? JS_STAR : c == '/' ? JS_SLASH : JS_PERCENT;
                 break;
-            case '/': out->kind = JS_SLASH; break;
-            case '%': out->kind = JS_PERCENT; break;
             case '=': case '!':
                 if (p < length && source[p] == '=') {
                     if (p + 1 >= length || source[p + 1] != '=')

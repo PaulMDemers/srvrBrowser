@@ -218,6 +218,10 @@ static bool execute(program *p) {
                 js_release(p, base);
                 break;
             }
+            case READ_PROPERTY_KEEP:
+                if (!js_read_property(p, code, stack[f->top - 1], &stack[f->top])) return false;
+                ++f->top;
+                break;
             case DEFINE_PROPERTY: case STORE_PROPERTY: {
                 js_value base = stack[f->top - 2], value = stack[f->top - 1];
                 if (!js_write_property(p, code, base, value)) return false;

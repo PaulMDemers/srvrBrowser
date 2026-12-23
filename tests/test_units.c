@@ -63,6 +63,21 @@ static void cumulative_limits(void) {
     assert(sb_script_realm_eval(realm, "1;", 2, &result) == SB_SCRIPT_LIMIT);
     sb_script_result_dispose(&result);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    /* Compound operators consume one token even though they emit extra code,
+     * whether introduced in the initial unit or a later one. */
+    opts = sb_script_defaults(); opts.tokens = 11;
+    realm = create("let a=1; a+=2;", &opts);
+    eval_number(realm, "a;", 3, 1);
+    assert(sb_script_realm_eval(realm, "1;", 2, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    opts = sb_script_defaults(); opts.tokens = 11;
+    realm = create("let a=1;", &opts);
+    eval_number(realm, "a+=2;", 3, 1);
+    eval_number(realm, "a;", 3, 2);
+    assert(sb_script_realm_eval(realm, "1;", 2, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
     opts = sb_script_defaults(); opts.bindings = 2;
     realm = create(first, &opts);
     assert(sb_script_realm_eval(realm, second, strlen(second), &result) == SB_SCRIPT_OK);

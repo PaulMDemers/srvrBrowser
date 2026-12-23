@@ -19,7 +19,7 @@ function countDown() {
 }
 
 function tick() {
-    remaining = remaining - 1;
+    remaining -= 1;
     countDown();
 }
 

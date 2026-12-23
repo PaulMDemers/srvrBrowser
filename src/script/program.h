@@ -9,7 +9,7 @@ typedef enum {
     PUSH, READ_NAME, STORE_NAME, INITIALIZE, UNARY, BINARY, COMPLETE,
     ENTER_BLOCK, LEAVE_SCOPES, CLEAR_VALUE, JUMP, JUMP_FALSE, SHORT_CIRCUIT,
     CALL, RETURN_VALUE, RETURN_VOID, THROW_VALUE,
-    NEW_OBJECT, DEFINE_PROPERTY, READ_PROPERTY, STORE_PROPERTY, NEW_FUNCTION
+    NEW_OBJECT, DEFINE_PROPERTY, READ_PROPERTY, READ_PROPERTY_KEEP, STORE_PROPERTY, NEW_FUNCTION
 } operation;
 
 /* Scope zero is the script. Each block is identified by the one-based
@@ -91,7 +91,7 @@ struct program {
     js_host host;
     js_token current;
     instruction *code;
-    size_t capacity, count, height, stack_size;
+    size_t capacity, count, tokens, height, stack_size;
     size_t *buckets;
     binding *bindings;
     size_t slots, used, scope;

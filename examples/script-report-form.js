@@ -9,7 +9,8 @@ function updateReport() {
         report.textContent = 'Choose a target';
     } else {
         report.className = 'ready';
-        report.textContent = target.value + ' / ' + sky.value;
+        report.textContent = target.value;
+        report.textContent += ' / ' + sky.value;
     }
 }
 

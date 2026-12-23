@@ -514,6 +514,36 @@ static void strings(void) {
     free(scope_program);
 }
 
+static void compound_assignments(void) {
+    number("let x=20; x+=4; x-=3; x*=2; x/=3; x%=5; x;", 4);
+    number("let x=2; let y=3; x += y *= 4; x*10+y;", 152);
+    number("let x=2; x += (x=7); x;", 9);
+    boolean("let x='count '; x += 3; x === 'count 3';", 1);
+    number("let a={x:2}; let b={x:10}; let n=0; function get(){n=n+1; return a;} get().x += (a=b).x; n*100+b.x;", 110);
+    number("let a={x:2}; let b={x:10}; let old=a; a.x += (a=b).x; old.x*100+b.x;", 1210);
+    number("let o={x:2}; o.x += (o.x=7); o.x;", 9);
+    number("let n=0; try { missing += (n=1); } catch(e) {} n;", 0);
+    number("let n=0; let o=null; try { o.x += (n=1); } catch(e) {} n;", 0);
+    number("let n=0; const x=1; try { x += (n=2); } catch(e) {} n;", 2);
+    number("let n=0; try { x += (n=1); let x=2; } catch(e) {} n;", 0);
+    (void)run("eval += 1;", SB_SCRIPT_SYNTAX);
+    (void)run("1 += 1;", SB_SCRIPT_SYNTAX);
+    (void)run("let x=1; x **= 2;", SB_SCRIPT_SYNTAX);
+    sb_script_options options = sb_script_defaults();
+    options.depth = 2;
+    limited("let x=0; x += x += x += 1;", options);
+    /* The only reference to the receiver lives on the operand stack while
+     * the RHS allocates enough discarded objects to force collection. */
+    const char *gc = "function get(){return {x:2};} "
+                     "function churn(){let i=0; let o; while(i<2000){o={x:i}; i=i+1;} return 5;} "
+                     "get().x += churn();";
+    options = sb_script_defaults(); options.memory_bytes = 24576;
+    sb_script_result result;
+    assert(sb_script_run(gc, strlen(gc), &options, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 7 && result.memory_bytes <= options.memory_bytes);
+    sb_script_result_dispose(&result);
+}
+
 static void objects(void) {
     kind("({});", SB_SCRIPT_OBJECT);
     number("let x={a:1,b:2,}; x.a+x.b;", 3);
@@ -865,6 +895,7 @@ int main(void) {
     loop_control();
     functions();
     strings();
+    compound_assignments();
     objects();
     explicit_throw();
     runtime_errors();

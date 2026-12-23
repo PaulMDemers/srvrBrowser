@@ -16,6 +16,7 @@ static bool emit(program *p, instruction code) {
         case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
         case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: inputs = 2; outputs = 1; break;
         case UNARY: case READ_PROPERTY: case STORE_NAME: inputs = outputs = 1; break;
+        case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
         case INITIALIZE: case COMPLETE: case JUMP_FALSE: case SHORT_CIRCUIT: inputs = 1; break;
         case CALL: inputs = code.argc + 1; outputs = 1; break;
         case RETURN_VALUE: case THROW_VALUE: inputs = 1; break;
@@ -122,10 +123,17 @@ static bool expression(program *p, int minimum, size_t depth) {
         case JS_NAME:
             if (!next(p)) return false;
             code.name = (reference){.length = t.length, .scope = p->scope};
-            if (minimum == PREC_ASSIGN && p->current.kind == JS_ASSIGN) {
+            if (minimum == PREC_ASSIGN &&
+                (p->current.kind == JS_ASSIGN || js_compound_operator(p->current.kind))) {
                 if (restricted_name(p, t))
                     return js_fail(&p->s, SB_SCRIPT_SYNTAX, t.offset, "invalid assignment target");
+                js_token op = p->current;
+                js_token_kind binary = js_compound_operator(op.kind);
+                if (binary && !emit(p, (instruction){.op = READ_NAME, .offset = t.offset,
+                                                     .name = code.name})) return false;
                 if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+                if (binary && !emit(p, (instruction){.op = BINARY, .token = binary,
+                                                     .offset = op.offset})) return false;
                 code.op = STORE_NAME;
                 return emit(p, code);
             }
@@ -175,8 +183,15 @@ static bool expression(program *p, int minimum, size_t depth) {
             if (!property_name(p)) return syntax(p, "expected supported property name");
             js_token key = p->current;
             if (!next(p)) return false;
-            if (minimum == PREC_ASSIGN && p->current.kind == JS_ASSIGN) {
+            if (minimum == PREC_ASSIGN &&
+                (p->current.kind == JS_ASSIGN || js_compound_operator(p->current.kind))) {
+                js_token op = p->current;
+                js_token_kind binary = js_compound_operator(op.kind);
+                if (binary && !emit(p, (instruction){.op = READ_PROPERTY_KEEP, .offset = key.offset,
+                                                     .name = {.length = key.length}})) return false;
                 if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
+                    (binary && !emit(p, (instruction){.op = BINARY, .token = binary,
+                                                     .offset = op.offset})) ||
                     !emit(p, (instruction){.op = STORE_PROPERTY, .offset = key.offset,
                                            .name = {.length = key.length}})) return false;
                 return true;

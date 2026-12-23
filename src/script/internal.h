@@ -11,8 +11,20 @@ typedef enum {
     JS_LBRACE, JS_RBRACE, JS_IF, JS_ELSE, JS_WHILE,
     JS_QUESTION, JS_COLON, JS_AND, JS_OR, JS_COALESCE, JS_BREAK, JS_CONTINUE,
     JS_FUNCTION, JS_RETURN, JS_COMMA, JS_STRING, JS_DOT, JS_TRY, JS_CATCH, JS_THROW,
-    JS_TYPEOF, JS_VOID
+    JS_TYPEOF, JS_VOID, JS_ADD_ASSIGN, JS_SUB_ASSIGN, JS_MUL_ASSIGN,
+    JS_DIV_ASSIGN, JS_REM_ASSIGN
 } js_token_kind;
+
+static inline js_token_kind js_compound_operator(js_token_kind kind) {
+    switch (kind) {
+        case JS_ADD_ASSIGN: return JS_PLUS;
+        case JS_SUB_ASSIGN: return JS_MINUS;
+        case JS_MUL_ASSIGN: return JS_STAR;
+        case JS_DIV_ASSIGN: return JS_SLASH;
+        case JS_REM_ASSIGN: return JS_PERCENT;
+        default: return JS_EOF;
+    }
+}
 
 typedef struct {
     js_token_kind kind;
