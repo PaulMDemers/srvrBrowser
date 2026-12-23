@@ -20,6 +20,8 @@ ctest --test-dir build --output-on-failure
 
 Try `./build/srvr-browser examples/harbour.html` for clickable fragments. Press Tab or Shift+Tab to focus a link and Enter to follow it. Try `./build/srvr-browser examples/night-train.html` for a longer article. Resize the window to reflow the text. Scroll with the wheel, arrow keys, Page Up or Page Down. Outside form controls, Space and Shift+Space also scroll, and Home and End jump to the limits. The viewer chooses 1× or 2× backing at startup. To override it, pass `--density 1` or `--density 2` before the path.
 
+Run `./build/test_wpt_baseline third_party/wpt` to compare the [pinned rendering tests](docs/implementation-plan.md#pinned-reftest-baseline) offline. The runner reports pixel differences for each supported pair and explains skips.
+
 ## Zoom and reading controls
 
 Try `./build/srvr-browser examples/observatory.html`. Press Command+Plus or Command+Minus to change page zoom between 50% and 300%. Command+0 restores 100%. Zoom reflows the article while leaving the toolbar and Find controls at their usual size. The site toolbar or single-file window title shows the current zoom when it differs from 100%. Control also works for these shortcuts.
@@ -148,7 +150,7 @@ ctest --test-dir build -R '^script_(timers|window|window_errors|preview_cli|cont
 ```
 
 1. In [Exposure timer](examples/script-exposure.html), press **Preview record** before starting. The page asks you to start the timer.
-2. Check **Start a five-second timer**. The [script](examples/script-exposure.js) updates the countdown each second. Uncheck to cancel or reset. With the keyboard, use Tab or Shift+Tab to move focus and Space to toggle.
+2. Check **Start a five-second timer**. The [script](examples/script-exposure.js) updates the countdown each second with `remaining -= 1`. Narrow the window through 540px to see the [padding](docs/implementation-plan.md#relative-lengths-and-opaque-colors) change. Uncheck to cancel or reset. With the keyboard, use Tab or Shift+Tab to move focus and Space to toggle.
 3. After **Complete**, click **Preview record** or focus it and press Return. The bottom strip shows the offline POST body `time=5s`. Escape dismisses the strip. No record is saved or sent.
 
 To try a page that reads live form values, open the [observing log](examples/script-report-form.html).
@@ -190,7 +192,7 @@ ctest --test-dir build-script-release --output-on-failure
 
 The runner reports the script’s completion value, which can be `undefined`. A failure reports its category and zero-based byte offset on standard error. For an optional comparison against Node, run `node tests/compare_script.mjs ./build-script-release/sb-script`. Append `--generated` to run 3,000 reproducible programs instead of the fixed cases.
 
-The [current subset](docs/architecture.md#standalone-script-evaluation) handles arithmetic, comparisons, short-circuit operators, conditional expressions, block-scoped `let` and `const`, assignment, `if`/`else` and `while` with `break` and `continue`. Scripts can declare named functions, pass anonymous functions as arguments at script scope and recurse. Use `typeof` to check for a missing global and `void` to discard the value of an expression that has side effects. Use explicit semicolons after variable declarations, expression statements, returns, throws and loop jumps. The default limits allow 128 active calls and 100,000 steps. Quoted UTF-8 strings support escapes, concatenation, comparison and `.length` in UTF-16 units. Use `sb_script_result_dispose` to release a string returned to C.
+The [current subset](docs/architecture.md#standalone-script-evaluation) handles arithmetic, comparisons, short-circuit operators, conditional expressions, block-scoped `let` and `const`, assignment and [arithmetic compound assignment](docs/implementation-plan.md#arithmetic-compound-assignment), `if`/`else` and `while` with `break` and `continue`. Scripts can declare named functions, pass anonymous functions as arguments at script scope and recurse. Use `typeof` to check for a missing global and `void` to discard the value of an expression that has side effects. Use explicit semicolons after variable declarations, expression statements, returns, throws and loop jumps. The default limits allow 128 active calls and 100,000 steps. Quoted UTF-8 strings support escapes, concatenation, comparison and `.length` in UTF-16 units. Use `sb_script_result_dispose` to release a string returned to C.
 
 Plain objects support named data properties and dot access. A `try` block can catch explicit throws and supported runtime reference and type errors with `catch (name)`. Resource limits, cancellation and unsupported operations still terminate the call. Nested functions, arrays, prototypes, `finally` and browser APIs are unsupported. Scripts in HTML remain inert in both viewers.
 
