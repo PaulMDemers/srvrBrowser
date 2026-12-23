@@ -35,12 +35,15 @@ struct pair {
     {"css/css-flexbox/justify-content-" number ".htm", \
      "css/css-flexbox/reference/justify-content-001-ref.html", \
      PASS, NULL, solid_blocks, 0x0000ff, 0xffa500, 300, 100}
-#define FLEX_GREEN(number) \
-    {"css/css-flexbox/align-items-" number ".htm", "css/css-flexbox/reference/align-content-001-ref.html", \
+#define FLEX_GREEN(property, number) \
+    {"css/css-flexbox/align-" property "-" number ".htm", "css/css-flexbox/reference/align-content-001-ref.html", \
      PASS, NULL, solid_blocks, 0x008000, 0x008000, 300, 100}
 #define FLEX_ITEMS(name) \
     {"css/css-flexbox/flexbox_align-" name ".html", "css/css-flexbox/flexbox_align-" name "-ref.html", \
      PASS, NULL, flex_items, 0, 0, 480, 96}
+#define FLEX_LINES(name) \
+    {"css/css-flexbox/flexbox_align-content-" name ".html", \
+     "css/css-flexbox/flexbox_align-content-" name "-ref.html", PASS, NULL, flex_items, 0, 0, 320, 96}
 static const pair cases[] = {
     /* CSS Color 4 uses two 12em by 6em blocks against a 12em square.
      * Check the actual colored area as well as equality: ignoring em
@@ -82,10 +85,25 @@ static const pair cases[] = {
      PASS, NULL, gradient_ramp, 0, 0, 400, 300},
     {"css/css-images/linear-gradient-2.html", "css/css-images/linear-gradient-ref.html",
      PASS, NULL, gradient_ramp, 0, 0, 400, 300},
-    FLEX_GREEN("001"),
-    FLEX_GREEN("002"),
-    FLEX_GREEN("003"),
-    FLEX_GREEN("005"),
+    FLEX_GREEN("content", "001"),
+    FLEX_GREEN("content", "002"),
+    FLEX_GREEN("content", "003"),
+    FLEX_GREEN("content", "004"),
+    FLEX_GREEN("content", "005"),
+    FLEX_GREEN("content", "006"),
+    {"css/css-flexbox/align-content-007.htm", "css/reference/ref-filled-green-200px-square.html",
+     PASS, NULL, solid_blocks, 0x008000, 0x008000, 200, 200},
+    FLEX_LINES("center"),
+    FLEX_LINES("flexstart"),
+    FLEX_LINES("flexend"),
+    FLEX_LINES("spacebetween"),
+    FLEX_LINES("spacearound"),
+    FLEX_LINES("stretch"),
+    FLEX_LINES("stretch-2"),
+    FLEX_GREEN("items", "001"),
+    FLEX_GREEN("items", "002"),
+    FLEX_GREEN("items", "003"),
+    FLEX_GREEN("items", "005"),
     FLEX_ITEMS("items-center"),
     FLEX_ITEMS("items-center-2"),
     FLEX_ITEMS("items-flexstart"),
@@ -103,6 +121,9 @@ static const pair cases[] = {
     FLEX_JUSTIFY("003"),
     FLEX_JUSTIFY("004"),
     FLEX_JUSTIFY("005"),
+    {"css/css-grid/alignment/grid-align-content-end-001.html",
+     "css/css-grid/alignment/grid-align-content-end-001-ref.html",
+     PASS, NULL, solid_blocks, 0x008000, 0x008000, 50, 50},
     {"css/css-grid/alignment/grid-justify-content-end-001.html",
      "css/css-grid/alignment/grid-justify-content-end-001-ref.html",
      PASS, NULL, grid_alignment, 0x008000, 0xffffff, 50, 50},
@@ -128,6 +149,7 @@ static const pair cases[] = {
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
      SKIP, "XHTML reference requires XML and CDATA", NULL, 0, 0, 0, 0}
 };
+#undef FLEX_LINES
 #undef FLEX_ITEMS
 #undef FLEX_GREEN
 #undef FLEX_JUSTIFY
@@ -171,27 +193,29 @@ static void solid_blocks(const pair *p, const uint32_t *reference, int height) {
     assert(colored == p->width * p->height);
 }
 
-/* These references absolutely position three 8em boxes at 1em, 11em
- * and 21em. Check the full blue gutter and each colored right edge,
- * which is clear of the short labels regardless of the font atlas. */
+/* The references position three 8em boxes in two or three columns.
+ * Check both blue gutters, the right edge of every box and label ink.
+ * In two columns the third item shares the first item's horizontal slot. */
 static void flex_items(const pair *p, const uint32_t *reference, int height) {
     const uint32_t colors[] = {0xffff00, 0xffc0cb, 0xadd8e6};
-    const int top = 17, left = 1;
+    const int top = 17, left = 1, columns = p->width / 160;
+    int rows[3] = {0}, ink[3] = {0};
     assert(height >= top + p->height);
-    for (int i = 0; i < 3; ++i) {
-        int rows = 0, ink = 0;
+    for (int col = 0; col < columns; ++col) {
         for (int y = top; y < top + p->height; ++y) {
-            const uint32_t *row = reference + y * WIDTH + left + i * p->width / 3;
+            const uint32_t *row = reference + y * WIDTH + left + col * 160;
             for (int x = 0; x < 16; ++x)
                 assert(row[x] == 0x0000ff && row[144 + x] == 0x0000ff);
-            if (row[143] == colors[i]) {
-                ++rows;
-                for (int x = 16; x < 144; ++x)
-                    if (row[x] != colors[i]) ++ink;
-            } else assert(row[143] == 0x0000ff);
+            if (row[143] == 0x0000ff) continue;
+            int i = col;
+            if (columns == 2 && !col && row[143] == colors[2]) i = 2;
+            assert(row[143] == colors[i]);
+            ++rows[i];
+            for (int x = 16; x < 144; ++x)
+                if (row[x] != colors[i]) ++ink[i];
         }
-        assert(rows >= 16 && ink > 0);
     }
+    for (int i = 0; i < 3; ++i) assert(rows[i] >= 16 && ink[i] > 0);
 }
 
 /* Independently check the black-to-red and red-to-gold ramps at pixel
