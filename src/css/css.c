@@ -10,6 +10,7 @@ typedef enum { COLOR_EXPLICIT, COLOR_CURRENT, COLOR_INHERIT } color_kind;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
+    bool order_inherit;
     sb_gradient *gradient;
     int16_t tracks[SB_GRID_COLUMNS];
     struct decl *next;
@@ -58,6 +59,7 @@ enum {
     GRID_COLUMNS,
     GRID_ROWS,
     FLEX,
+    ORDER,
     FLEX_DIRECTION,
     FLEX_WRAP,
     JUSTIFY_CONTENT,
@@ -584,6 +586,21 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
 }
 
 static int value(int prop, const char *s, int *out) {
+    if (prop == ORDER) {
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) { *out = 0; return 1; }
+        bool negative = false;
+        if (*s == '+' || *s == '-') negative = *s++ == '-';
+        if (!isdigit((unsigned char)*s)) return 0;
+        int64_t magnitude = 0, limit = (int64_t)INT_MAX + (negative ? 1 : 0);
+        while (isdigit((unsigned char)*s)) {
+            int digit = *s++ - '0';
+            if (magnitude > (limit - digit) / 10) return 0;
+            magnitude = magnitude * 10 + digit;
+        }
+        if (*s) return 0;
+        *out = (int)(negative ? -magnitude : magnitude);
+        return 1;
+    }
     if (prop == FLOAT || prop == CLEAR) {
         if (eq_ascii(s, "none") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) *out = SB_FLOAT_NONE;
         else if (eq_ascii(s, "left") || eq_ascii(s, "inline-start")) *out = SB_FLOAT_LEFT;
@@ -845,7 +862,7 @@ static int value(int prop, const char *s, int *out) {
     }
     if ((prop >= INSET_TOP && prop <= INSET_LEFT) || prop == Z_INDEX) {
         if (eq_ascii(s, "auto")) {
-            *out = prop == Z_INDEX ? 0 : INT_MIN;
+            *out = INT_MIN;
             return 1;
         }
         int sign = 1, n = 0;
@@ -936,6 +953,7 @@ static int property(const char *s) {
                  {"grid-template-columns", GRID_COLUMNS},
                  {"grid-template-rows", GRID_ROWS},
                  {"flex", FLEX},
+                 {"order", ORDER},
                  {"flex-direction", FLEX_DIRECTION},
                  {"flex-wrap", FLEX_WRAP},
                  {"flex-flow", FLEX_FLOW},
@@ -1092,6 +1110,15 @@ static int set_declaration(sb_arena *a, decl **first, int p, int n, int imp,
 static int set_color_declaration(sb_arena *a, decl **first, int p, int n, int imp,
                                  color_kind kind) {
     return set_declaration_kind(a, first, p, n, imp, NULL, kind);
+}
+static int set_order_declaration(sb_arena *a, decl **first, int value, int imp, bool inherit) {
+    decl *d = *first;
+    while (d && d->prop != ORDER) d = d->next;
+    if (d && d->important > imp) return 0;
+    if (set_declaration(a, first, ORDER, value, imp, NULL)) return -1;
+    for (d = *first; d->prop != ORDER; d = d->next) {}
+    d->order_inherit = inherit;
+    return 0;
 }
 /* Image payloads live in the scratch arena and are copied to the winning style. */
 static int set_image_declaration(sb_arena *a, decl **first, int inherit, int imp,
@@ -1439,6 +1466,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if ((p == GRID_COLUMNS || p == GRID_ROWS) && grid_value(a, &first, p, v, imp))
                 *failed = 1;
+            else if (p == ORDER && eq_ascii(v, "inherit")) {
+                if (set_order_declaration(a, &first, 0, imp, true)) *failed = 1;
+            } else if (p == ORDER && value(p, v, &n)) {
+                if (set_order_declaration(a, &first, n, imp, false)) *failed = 1;
+            }
             else if (p == TEXT_ALIGN && value(p, v, &n)) {
                 int last = n == ALIGN_INHERIT ? -1 : SB_ALIGN_AUTO;
                 if (set_declaration(a, &first, TEXT_ALIGN, n, imp, NULL) ||
@@ -1453,7 +1485,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_INHERIT))
                     *failed = 1;
             } else if (p >= 0 && p < PROPERTIES && p != GRID_COLUMNS && p != GRID_ROWS &&
-                     p != BACKGROUND_IMAGE &&
+                     p != BACKGROUND_IMAGE && p != ORDER &&
                      value(p, v, &n) && set_declaration(a, &first, p, n, imp, NULL))
                 *failed = 1;
             if (*failed)
@@ -1975,6 +2007,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->flex = d->value & ~FLEX_AUTO_BASIS;
             s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
             break;
+        case ORDER:
+            s->order = d->order_inherit ? (parent ? parent->order : 0) : d->value;
+            break;
         case FLEX_DIRECTION: {
             int direction = d->value < 0 ? (parent ? (parent->flex_column ? 2 : 0) +
                                                         (parent->flex_reverse ? 1 : 0) : 0)
@@ -2107,7 +2142,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         }
         case Z_INDEX:
-            s->z_index = d->value;
+            s->z_index_set = d->value != INT_MIN;
+            s->z_index = s->z_index_set ? d->value : 0;
             break;
         case MARGIN_TOP:
         case MARGIN_RIGHT:

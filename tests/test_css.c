@@ -693,6 +693,33 @@ static void minimum_sizes(sb_view *view) {
     assert(!sb_style_document(&doc) && !n[1].style.fit_content_width && n[1].style.width == INT_MIN);
     sb_release(&doc.arena);
 }
+static void order_values(sb_view *view) {
+    sb_node n[5];
+    sb_document doc = {.nodes = n, .count = 5};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "style", 0); node(&n[4], NULL, 3); n[3].first = 4;
+    n[1].inline_css = "order:-2147483648";
+    assert(!sb_style_document(&doc) && n[1].style.order == INT_MIN && !n[2].style.order);
+    n[2].inline_css = "order:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.order == INT_MIN);
+    n[1].inline_css = "order:+2147483647;order:2147483648;order:-2147483649;"
+                      "order:99999999999999999999999999999";
+    assert(!sb_style_document(&doc) && n[1].style.order == INT_MAX && n[2].style.order == INT_MAX);
+    n[2].inline_css = "order:inherit;order:initial";
+    assert(!sb_style_document(&doc) && n[2].style.order == 0);
+    n[2].inline_css = "order:inherit;order:unset";
+    assert(!sb_style_document(&doc) && n[2].style.order == 0);
+    n[2].inline_css = "order:+7;order:--1;order:-+1;order:1.0;order:2px;order:1e2";
+    assert(!sb_style_document(&doc) && n[2].style.order == 7);
+    n[2].inline_css = "order:inherit !important;order:2";
+    assert(!sb_style_document(&doc) && n[2].style.order == INT_MAX);
+    n[4].text = "span{order:-8 !important} @media (min-width:400px){span{order:3 !important}}";
+    n[2].inline_css = "order:4";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[2].style.order == -8);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.order == 3);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -709,6 +736,7 @@ int main(void) {
     item_alignment(&view);
     float_styles(&view);
     minimum_sizes(&view);
+    order_values(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;
@@ -1095,22 +1123,32 @@ int main(void) {
                         "#selected {top:10%; right:-32768px; bottom:2.5px; left:+;"
                         "z-index:32768; z-index:1.5; position:fixed}";
         assert(sb_style_document(&positioned) == 0);
-        assert(nodes[1].style.position == SB_RELATIVE && nodes[1].style.inset[0] == 7);
+        assert(nodes[1].style.position == SB_RELATIVE && nodes[1].style.inset[0] == 7 &&
+               nodes[1].style.z_index_set && nodes[1].style.z_index == 5);
         assert(nodes[2].style.position == SB_ABSOLUTE && nodes[2].style.display == SB_BLOCK);
         assert(nodes[2].style.inset_mask == 15 && nodes[2].style.inset[0] == -12 &&
                nodes[2].style.inset[1] == 9 && nodes[2].style.inset[2] == 0 &&
-               nodes[2].style.inset[3] == -32767 && nodes[2].style.z_index == -32767);
+               nodes[2].style.inset[3] == -32767 && nodes[2].style.z_index == -32767 &&
+               nodes[2].style.z_index_set);
         assert(nodes[3].style.position == SB_STATIC && !nodes[3].style.inset_mask &&
                nodes[3].style.z_index == 0);
         assert(nodes[4].style.position == SB_ABSOLUTE && nodes[4].style.display == SB_NONE);
         assert(nodes[5].style.position == SB_RELATIVE && nodes[5].style.display == SB_INLINE &&
                nodes[5].style.inset_mask == 1 && nodes[5].style.inset[0] == 0 &&
-               nodes[5].style.z_index == 0);
+               nodes[5].style.z_index == 0 && !nodes[5].style.z_index_set);
         nodes[2].inline_css = "position:static; top:auto !important; right:auto; bottom:auto;"
                               "left:auto; z-index:auto";
         assert(sb_style_document(&positioned) == 0);
         assert(nodes[2].style.position == SB_STATIC && nodes[2].style.display == SB_INLINE &&
-               !nodes[2].style.inset_mask && nodes[2].style.z_index == 0);
+               !nodes[2].style.inset_mask && nodes[2].style.z_index == 0 && !nodes[2].style.z_index_set);
+        nodes[1].inline_css = "z-index:0; z-index:1.5; z-index:32768";
+        assert(!sb_style_document(&positioned) && nodes[1].style.z_index_set && nodes[1].style.z_index == 0);
+        nodes[1].inline_css = "z-index:0; z-index:auto";
+        assert(!sb_style_document(&positioned) && !nodes[1].style.z_index_set && !nodes[1].style.z_index);
+        nodes[1].inline_css = "z-index:0 !important; z-index:auto";
+        assert(!sb_style_document(&positioned) && nodes[1].style.z_index_set && !nodes[1].style.z_index);
+        nodes[1].inline_css = "z-index:auto !important; z-index:-1";
+        assert(!sb_style_document(&positioned) && !nodes[1].style.z_index_set && !nodes[1].style.z_index);
         nodes[0].inline_css = "font-size:20px";
         nodes[1].inline_css = "position:relative;top:1.5em;right:-.5rem;bottom:0em;left:21em;"
                               "font-size:12px;top:-+2em;right:++1rem;left:3%;color:pink;background:lightblue";

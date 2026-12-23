@@ -49,6 +49,10 @@ typedef struct {
 } float_context;
 typedef struct { int left, right, next; } float_space;
 
+typedef struct {
+    size_t node, source;
+    int order;
+} ordered_item;
 typedef struct positioned positioned;
 struct positioned {
     size_t first, after;
@@ -80,6 +84,8 @@ typedef struct {
     size_t clip;
     positioned *absolute;
     float_context *floats;
+    ordered_item *items;
+    size_t item_count;
 } flow;
 
 static int error(sb_layout *l, const char *message) {
@@ -1098,6 +1104,13 @@ static int finish_relative(flow *f, const sb_style *style, size_t first) {
     if (translate_commands(f->layout, first, f->layout->count, dx, dy)) return -1;
     return record_layer(f, style, first);
 }
+/* Numeric z-index also creates a layer on static flex and grid items.
+ * Each sibling's command range already follows the order-modified sequence. */
+static int finish_item(flow *f, const sb_style *s, size_t first) {
+    if (s->position == SB_RELATIVE) return finish_relative(f, s, first);
+    return s->z_index_set ? record_layer(f, s, first) : 0;
+}
+
 /* Independent formatting contexts must fit beside earlier floats or
  * start lower. Their margins can overlap a float, their border boxes cannot.
  * Percentage widths still refer to the original containing block. */
@@ -1495,6 +1508,51 @@ static int justify_offset(sb_justify value, int spare, size_t count, size_t inde
     default: return 0;
     }
 }
+/* Keep the DOM immutable during reflow. Most sibling lists already follow
+ * CSS order, so allocate a sorted traversal only after finding an inversion.
+ * Equal values keep their original sibling order, including signed extremes. */
+static int compare_items(const void *a, const void *b) {
+    const ordered_item *x = a, *y = b;
+    if (x->order != y->order) return x->order < y->order ? -1 : 1;
+    return (x->source > y->source) - (x->source < y->source);
+}
+static int prepare_items(flow *f, const sb_node *parent) {
+    size_t count = 0;
+    int last = INT_MIN;
+    bool sorted = true;
+    for (size_t i = parent->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        if (n->style.display == SB_NONE) continue;
+        ++count;
+        if (!n->tag) continue;
+        if (n->style.order < last) sorted = false;
+        last = n->style.order;
+    }
+    if (sorted) return 0;
+    if (count > SIZE_MAX / sizeof *f->items) return error(f->layout, "too many ordered items");
+    f->items = sb_alloc(&f->layout->arena, count * sizeof *f->items);
+    if (!f->items) return -1;
+    for (size_t i = parent->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        if (n->style.display == SB_NONE) continue;
+        size_t index = f->item_count++;
+        f->items[index] = (ordered_item){i, index, n->style.order};
+    }
+    qsort(f->items, count, sizeof *f->items, compare_items);
+    f->layout->reordered = true;
+    return 0;
+}
+/* A cursor is either a sibling node or a one-based position in the sorted list. */
+static size_t first_item(const flow *f, const sb_node *parent) {
+    return f->items ? 1 : parent->first;
+}
+static size_t next_item(const flow *f, size_t cursor) {
+    if (!f->items) return f->doc->nodes[cursor].next;
+    return cursor < f->item_count ? cursor + 1 : 0;
+}
+static size_t item_node(const flow *f, size_t cursor) {
+    return f->items ? f->items[cursor - 1].node : cursor;
+}
 static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, int *increase) {
     const sb_style *s = &f->doc->nodes[node].style;
     int edge, vertical, padding[4], margins;
@@ -1505,7 +1563,7 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, int *inc
             s->margin[3] < 0 ? 0 : sb_scaled(f->layout, s->margin[3]), &margins) ||
         add(f->layout, edge, margins, extra)) return -1;
     *base = 0;
-    if (s->fit_content_width && (!s->flex || s->flex_auto_basis)) {
+    if (!s->width && (!s->flex || s->flex_auto_basis)) {
         *base = content_limit(f->width, *extra);
         if (fit_auto_width(f, node, f->width, base)) return -1;
     } else if (s->width && (!s->flex || s->flex_auto_basis)) {
@@ -1563,8 +1621,18 @@ static int align_row_item(flow *f, flex_item *item, int end) {
     else if (item->align == SB_ITEM_CENTER) delta = spare / 2;
     return delta ? translate_commands(f->layout, item->first, item->after, 0, delta) : 0;
 }
-/* An auto basis needs intrinsic sizing unless the item has no visible content.
- * Whitespace-only and hidden children have zero intrinsic width in this subset. */
+/* Automatic text bases use the same metrics as fit-content. */
+static bool simple_intrinsic_text(const sb_document *doc, const sb_node *n) {
+    const sb_style *s = &n->style;
+    if (!n->first || s->pre || s->pre_line || s->text_indent || s->overflow_wrap ||
+        s->grid || s->flex_row) return false;
+    const sb_node *child = &doc->nodes[n->first];
+    if (child->tag || child->next) return false;
+    for (const unsigned char *p = (const unsigned char *)child->text; *p; ++p)
+        if (*p >= 128) return false;
+    return true;
+}
+/* Whitespace-only and hidden children have zero intrinsic width in this subset. */
 static bool zero_intrinsic_content(const sb_document *doc, size_t node) {
     size_t i;
     for (i = doc->nodes[node].first; i; i = doc->nodes[i].next) {
@@ -1669,7 +1737,8 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
     sb_justify justify = flex_distribution(style->justify_content, reverse);
     flex_item **tail = &line->items;
     size_t placed = 0;
-    for (size_t i = line->first; placed < line->count; i = f->doc->nodes[i].next) {
+    for (size_t cursor_item = line->first; placed < line->count; cursor_item = next_item(f, cursor_item)) {
+        size_t i = item_node(f, cursor_item);
         const sb_node *n = &f->doc->nodes[i];
         int extra, base, available, part = -1, align, increase;
         if (!n->tag || n->style.display == SB_NONE) continue;
@@ -1706,6 +1775,7 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
         item->auto_top = n->style.margin[0] == -1; item->auto_bottom = n->style.margin[2] == -1;
         item->stretch = item->align == SB_ITEM_STRETCH && !item->auto_top && !item->auto_bottom &&
                         !n->style.height && !n->style.max_height && before == f->layout->layers;
+        if (finish_item(f, &n->style, item->first)) return -1;
         if (style->wrap_reverse) {
             if (item->align == SB_ITEM_FLEX_END) item->align = SB_ITEM_START;
             else if (item->align == SB_ITEM_FLEX_START || item->align == SB_ITEM_STRETCH)
@@ -1774,7 +1844,8 @@ static int flex_children(flow *f, size_t node) {
     size_t count = 0;
     if (style->gap < 0 || style->row_gap < 0) return error(f->layout, "invalid flex gap");
     if (container->tag && (!strcmp(container->tag, "ul") || !strcmp(container->tag, "ol"))) return 0;
-    for (size_t i = container->first; i; i = f->doc->nodes[i].next) {
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        size_t i = item_node(f, pos);
         const sb_node *n = &f->doc->nodes[i];
         int extra, base, increase;
         if (n->style.display == SB_NONE) continue;
@@ -1782,18 +1853,17 @@ static int flex_children(flow *f, size_t node) {
             for (const char *p = n->text; *p; ++p) if (!whitespace((unsigned char)*p)) return 0;
             continue;
         }
-        if (n->style.display != SB_BLOCK || n->style.position != SB_STATIC ||
+        if (n->style.display != SB_BLOCK || n->style.position == SB_ABSOLUTE ||
             sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br") ||
             n->style.flex < 0) return 0;
         if (style->flex_column) {
             if (n->style.flex && n->style.max_height) return 0;
             continue;
         }
-        if ((!n->style.flex && !n->style.width && !n->style.fit_content_width &&
-             (!n->style.min_width || !zero_intrinsic_content(f->doc, i))) ||
-            (n->style.flex && n->style.max_width) ||
-            (n->style.flex && n->style.flex_auto_basis && !n->style.width && !n->style.fit_content_width &&
-             !zero_intrinsic_content(f->doc, i))) return 0;
+        if (n->style.flex && n->style.max_width) return 0;
+        if ((!n->style.flex || n->style.flex_auto_basis) && !n->style.width &&
+            !n->style.fit_content_width && !zero_intrinsic_content(f->doc, i) &&
+            !simple_intrinsic_text(f->doc, n)) return 0;
         if (flex_item_sizes(f, i, &extra, &base, &increase)) return -1;
         uint64_t outer = (uint64_t)extra + (uint64_t)base;
         if (line && line->fixed > UINT64_MAX - outer - (uint64_t)gap)
@@ -1804,7 +1874,7 @@ static int flex_children(flow *f, size_t node) {
             if (line) line->next = next;
             else lines = next;
             line = next;
-            line->first = i;
+            line->first = pos;
             ++count;
         }
         if (line->weight > UINT64_MAX - (uint64_t)n->style.flex ||
@@ -1924,10 +1994,7 @@ static int fit_auto_width(flow *f, size_t node, int track, int *width) {
         else *width = available < preferred ? (int)available : preferred;
         return 0;
     }
-    if (child->tag || child->next || s->pre || s->pre_line || s->text_indent ||
-        s->overflow_wrap || s->grid || s->flex_row) return 0;
-    for (const unsigned char *p = (const unsigned char *)child->text; *p; ++p)
-        if (*p >= 128) return 0;
+    if (!simple_intrinsic_text(f->doc, item)) return 0;
     sb_arena scratch = {.view = f->layout->arena.view};
     char *text = sb_copy(&scratch, child->text, strlen(child->text));
     int minimum = 0, maximum = 0, result = -1;
@@ -2040,7 +2107,8 @@ static int flex_columns(flow *f, const sb_node *container) {
     flex_line *lines = NULL, *line = NULL;
     flex_item **tail = NULL;
     size_t count = 0;
-    for (size_t i = container->first; i; i = f->doc->nodes[i].next) {
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        size_t i = item_node(f, pos);
         const sb_node *n = &f->doc->nodes[i];
         const sb_style *s = &n->style;
         if (!n->tag || s->display == SB_NONE) continue;
@@ -2056,6 +2124,7 @@ static int flex_columns(flow *f, const sb_node *container) {
         if (block(f->layout, f->doc, i, f->x, f->width, f->y, &item->bottom,
                   NULL, 0, f->width, forced, base, &item->box, NULL)) return -1;
         item->after = f->layout->count;
+        if (finish_item(f, s, item->first)) return -1;
         int advance = item->bottom - f->y, outer = item->box.width;
         for (int side = 1; side <= 3; side += 2)
             if (s->margin[side] > 0 &&
@@ -2143,7 +2212,8 @@ static int grid_children(flow *f, size_t node) {
                  add(f->layout, track_x[i], align - align_before, &track_x[i])) return -1;
         align_before = align;
     }
-    for (i = container->first; i; i = f->doc->nodes[i].next) {
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        i = item_node(f, pos);
         const sb_node *n = &f->doc->nodes[i];
         sb_layer *before;
         size_t first;
@@ -2188,7 +2258,7 @@ static int grid_children(flow *f, size_t node) {
             if (dx && translate_commands(f->layout, first, f->layout->count, dx, 0)) return -1;
         }
         descendant_layer = before != f->layout->layers;
-        if (n->style.position == SB_RELATIVE && finish_relative(f, &n->style, first)) return -1;
+        if (finish_item(f, &n->style, first)) return -1;
         row[col].bottom = bottom; row[col].first = first; row[col].after = f->layout->count;
         row[col].align = align; row[col].auto_top = auto_top; row[col].auto_bottom = auto_bottom;
         row[col].stretch = align == SB_ITEM_STRETCH && !auto_top && !auto_bottom &&
@@ -2329,6 +2399,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         if (emit_rect(l, SB_IMAGE, inner_x, inner_y, image_width, image_height, 0, node) ||
             add(l, inner_y, image_height, &f.y)) return -1;
     } else {
+        if ((style->grid || style->flex_row) && prepare_items(&f, &doc->nodes[node])) return -1;
         int row = style->grid ? grid_children(&f, node) :
                   style->flex_row ? flex_children(&f, node) : 0;
         if (row < 0) return -1;
@@ -2427,6 +2498,7 @@ typedef struct {
     const sb_document *doc;
     char *bytes;
     size_t length, capacity;
+    size_t *heads;
     bool space, block_break, inline_item;
 } text_builder;
 static int text_reserve(text_builder *b, size_t extra) {
@@ -2509,6 +2581,10 @@ static int logical_children(text_builder *b, size_t node) {
         const sb_node *n = &b->doc->nodes[i];
         bool block;
         if (n->style.display == SB_NONE) continue;
+        if (b->heads) {
+            for (size_t run = b->heads[i]; run; run = b->layout->commands[run - 1].text_offset)
+                b->layout->text_order[b->layout->text_count++] = run - 1;
+        }
         if (!n->tag) {
             if (logical_text(b, n->text, n->style.pre, n->style.pre_line)) return -1;
             continue;
@@ -2536,11 +2612,34 @@ static int index_text(sb_layout *layout, const sb_document *doc) {
     text_builder b = {0};
     size_t i, cursor = 0;
     b.layout = layout; b.doc = doc;
-    if (doc->nodes[0].style.display != SB_NONE && logical_children(&b, 0)) return -1;
-    if (text_reserve(&b, 0)) return -1;
+    sb_arena scratch = {.view = layout->arena.view};
+    if (layout->reordered) {
+        /* Bucket runs by source node. Before assigning byte offsets the
+         * offset field links runs within a node in their original order. */
+        size_t runs = 0;
+        for (i = 0; i < layout->count; ++i) runs += layout->commands[i].op == SB_TEXT;
+        if (runs) {
+            if (runs > SIZE_MAX / sizeof(size_t) || doc->count > SIZE_MAX / sizeof(size_t))
+                return error(layout, "text order too large");
+            layout->text_order = sb_alloc(&layout->arena, runs * sizeof(size_t));
+            if (!layout->text_order) return -1;
+            b.heads = sb_alloc(&scratch, doc->count * sizeof(size_t));
+            if (!b.heads) return -1;
+            for (i = layout->count; i; --i) {
+                sb_command *c = &layout->commands[i - 1];
+                c->text_offset = SIZE_MAX;
+                if (c->op != SB_TEXT) continue;
+                c->text_offset = b.heads[c->node];
+                b.heads[c->node] = i;
+            }
+        }
+    }
+    int failed = doc->nodes[0].style.display != SB_NONE && logical_children(&b, 0);
+    sb_release(&scratch);
+    if (failed || text_reserve(&b, 0)) return -1;
     layout->plain_text = b.bytes; layout->text_length = b.length;
-    for (i = 0; i < layout->count; ++i) {
-        sb_command *c = &layout->commands[i];
+    for (i = 0; i < sb_text_limit(layout); ++i) {
+        sb_command *c = sb_text_at(layout, i);
         size_t len;
         c->text_offset = SIZE_MAX;
         if (c->op != SB_TEXT || !c->text ||

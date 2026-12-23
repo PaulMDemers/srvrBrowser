@@ -518,7 +518,7 @@ int main(void) {
         y = by_id(v, "y");
         fa = fill(v, x, 0x123456);
         fb = fill(v, y, 0x654321);
-        assert(fb->y >= fa->y + fa->h);
+        assert(fa->x == 0 && fa->w == 5 && fb->x == 5 && fb->w == 20 && fb->y == fa->y);
         sb_view_destroy(v);
     }
     {

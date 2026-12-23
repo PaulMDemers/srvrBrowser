@@ -227,8 +227,8 @@ static unsigned char folded(unsigned char c, int match_case) {
 /* Text commands are indexed in tape order. Walk clipped ranges once alongside
  * the KMP scan; unpainted separators remain searchable between visible runs. */
 static void next_clipped(const sb_layout *layout, size_t *index, size_t *start, size_t *end) {
-    while (layout->commands && *index < layout->count) {
-        const sb_command *c = &layout->commands[(*index)++];
+    while (layout->commands && *index < sb_text_limit(layout)) {
+        const sb_command *c = sb_text_at(layout, (*index)++);
         size_t n;
         if (c->op != SB_TEXT || !c->fully_clipped || !c->text || c->text_offset == SIZE_MAX ||
             c->text_offset >= layout->text_length)
@@ -323,8 +323,8 @@ int sb_view_find(sb_view *v, const char *query, int flags) {
 static int range_y(const sb_view *v, size_t a, size_t b) {
     if (!v->layout.commands)
         return -1;
-    for (size_t i = 0; i < v->layout.count; i++) {
-        const sb_command *c = &v->layout.commands[i];
+    for (size_t i = 0; i < sb_text_limit(&v->layout); i++) {
+        const sb_command *c = sb_text_at(&v->layout, i);
         size_t len;
         if (c->op != SB_TEXT || c->fully_clipped || !c->text || c->text_offset == SIZE_MAX)
             continue;
@@ -353,8 +353,8 @@ int sb_view_text_y(const sb_view *v, size_t offset) {
  * offset from that node's first laid-out run instead. */
 static size_t first_source_offset(const sb_view *v, size_t node) {
     size_t i;
-    for (i = 0; i < v->layout.count; ++i) {
-        const sb_command *c = &v->layout.commands[i];
+    for (i = 0; i < sb_text_limit(&v->layout); ++i) {
+        const sb_command *c = sb_text_at(&v->layout, i);
         if (c->op == SB_TEXT && c->node == node && c->text && c->text_offset != SIZE_MAX)
             return c->text_offset;
     }
@@ -363,8 +363,8 @@ static size_t first_source_offset(const sb_view *v, size_t node) {
 static void capture_source(const sb_view *v, size_t anchor, sb_scroll_position *p) {
     size_t i, node = 0, first;
     if (anchor == SIZE_MAX) return;
-    for (i = 0; i < v->layout.count; ++i) {
-        const sb_command *c = &v->layout.commands[i];
+    for (i = 0; i < sb_text_limit(&v->layout); ++i) {
+        const sb_command *c = sb_text_at(&v->layout, i);
         size_t len;
         if (c->op != SB_TEXT || c->fully_clipped || !c->text ||
             c->text_offset == SIZE_MAX || !c->node || c->node >= v->doc.count) continue;
@@ -384,8 +384,8 @@ static int source_line(const sb_view *v, size_t node, size_t relative) {
     first = first_source_offset(v, node);
     if (first == SIZE_MAX || relative > SIZE_MAX - first) return -1;
     target = first + relative;
-    for (i = 0; i < v->layout.count; ++i) {
-        const sb_command *c = &v->layout.commands[i];
+    for (i = 0; i < sb_text_limit(&v->layout); ++i) {
+        const sb_command *c = sb_text_at(&v->layout, i);
         size_t len;
         if (c->op != SB_TEXT || c->node != node || c->fully_clipped || !c->text ||
             c->text_offset == SIZE_MAX) continue;

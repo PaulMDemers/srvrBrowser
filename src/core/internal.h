@@ -48,6 +48,7 @@ typedef struct {
     int16_t grid_columns[SB_GRID_COLUMNS]; /* positive fr, negative fixed CSS px */
     int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */
     int row_gap;
+    int order;
     int gap, flex; /* horizontal gap in CSS px, positive flex grow weight */
     int font_size;
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
@@ -79,6 +80,7 @@ typedef struct {
     int inset[4]; /* top, right, bottom, left in signed CSS px */
     unsigned inset_mask; /* bit set for a specified length, clear for auto */
     int z_index;
+    bool z_index_set;
 } sb_style;
 
 static inline bool sb_paints_background(const sb_style *style) {
@@ -214,6 +216,8 @@ typedef struct {
     size_t count, capacity;
     sb_layer *layers;
     size_t *paint_order;
+    bool reordered;
+    size_t *text_order, text_count;
     int width, height, zoom;
     size_t canvas_source; /* One-based node whose background paints the canvas. Zero means white. */
     int *target_y, *interactive_y;
@@ -222,8 +226,15 @@ typedef struct {
     unsigned char *graphemes; /* Optional byte-indexed set of valid text boundaries. */
 } sb_layout;
 
-/* Keep logical text and keyboard traversal in document order. Only painting
- * and point queries use the optional visual order. */
+/* Item geometry and commands follow CSS order. Logical text still follows
+ * the DOM, with a compact run index only for reordered pages. */
+static inline size_t sb_text_limit(const sb_layout *layout) {
+    return layout->text_order ? layout->text_count : layout->count;
+}
+static inline sb_command *sb_text_at(const sb_layout *layout, size_t index) {
+    return &layout->commands[layout->text_order ? layout->text_order[index] : index];
+}
+/* Layer ordering is independent of the text index. */
 static inline sb_command *sb_paint_at(const sb_layout *layout, size_t index) {
     return &layout->commands[layout->paint_order ? layout->paint_order[index] : index];
 }
