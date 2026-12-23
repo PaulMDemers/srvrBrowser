@@ -771,6 +771,153 @@ static void relative_position_checks(void) {
     assert(before == 1 && after == 1 && l.layers);
     sb_release(&l.arena); sb_view_destroy(v);
 }
+static int word_y(sb_view *v, const char *word) {
+    for (size_t i = 0; i < v->layout.count; ++i)
+        if (v->layout.commands[i].op == SB_TEXT && !strcmp(v->layout.commands[i].text, word))
+            return v->layout.commands[i].y;
+    assert(!"missing text command");
+    return -1;
+}
+static void white_space_modes(void) {
+    sb_view *v = sb_view_create(metrics, NULL, NULL);
+    const char *html = "<p style='white-space:nowrap;overflow-wrap:anywhere'>"
+                       "aa  <span>bb<wbr>cc</span> dd<br>ee</p>";
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 20));
+    assert(!strcmp(sb_view_text(v), "aa bbcc dd\nee"));
+    assert(word_y(v, "aa") == 0 && word_y(v, "bb") == 0 &&
+           word_y(v, "cc") == 0 && word_y(v, "dd") == 0 && word_y(v, "ee") == 16);
+    assert(!sb_view_select(v, 0, 10));
+    size_t len;
+    const char *selected = sb_view_selection(v, &len);
+    assert(selected && len == 10 && !memcmp(selected, "aa bbcc dd", 10));
+    sb_view_destroy(v);
+
+    html = "<p style='white-space:pre-line'>aa  <span>bb </span>\n \tcc<br>dd"
+           "<span hidden>not shown</span></p>";
+    v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 20));
+    assert(!strcmp(sb_view_text(v), "aa bb\ncc\ndd"));
+    assert(word_y(v, "aa") == 0 && word_y(v, "bb") == 16 &&
+           word_y(v, "cc") == 32 && word_y(v, "dd") == 48);
+    assert(!sb_view_select(v, 0, 11));
+    selected = sb_view_selection(v, &len);
+    assert(selected && len == 11 && !memcmp(selected, "aa bb\ncc\ndd", 11));
+    sb_view_destroy(v);
+
+    html = "<p style='white-space:nowrap'>aa <span style='white-space:normal'>"
+           "bb cc</span></p>";
+    v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 20));
+    assert(!strcmp(sb_view_text(v), "aa bb cc"));
+    assert(word_y(v, "aa") == 0 && word_y(v, "bb") == 0 && word_y(v, "cc") == 16);
+    sb_view_destroy(v);
+
+    html = "<p style='white-space:nowrap'>你好世界</p>";
+    v = sb_view_create(unicode_metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 10));
+    assert(word_y(v, "你好世界") == 0);
+    sb_view_destroy(v);
+    html = "<p style='white-space:nowrap'><span style='white-space:normal'>"
+           "<span style='white-space:nowrap'>aa </span> </span>bb</p>";
+    v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 20));
+    assert(!strcmp(sb_view_text(v), "aa bb"));
+    assert(word_y(v, "aa") == 0 && word_y(v, "bb") == 16);
+    sb_view_destroy(v);
+    html = "<p>x <nobr>aa bb</nobr></p>";
+    v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 25));
+    assert(!strcmp(sb_view_text(v), "x aa bb"));
+    assert(word_y(v, "x") == 0 && word_y(v, "aa") == 16 && word_y(v, "bb") == 16);
+    sb_view_destroy(v);
+    const char *joined[] = {"<p>x a<nobr>a bb</nobr></p>",
+                            "<p>x <span>a</span><nobr>a bb</nobr></p>",
+                            "<p>x a<nobr>a\tbb </nobr><span hidden>skip</span> cc</p>"};
+    for (size_t i = 0; i < sizeof(joined) / sizeof(joined[0]); ++i) {
+        v = sb_view_create(metrics, NULL, NULL);
+        assert(v && !sb_view_load_html(v, joined[i], strlen(joined[i])) && !sb_view_layout(v, 25));
+        assert(!strcmp(sb_view_text(v), i == 2 ? "x aa bb cc" : "x aa bb"));
+        assert(word_y(v, "x") == 0 && word_y(v, "a") == 16 && word_y(v, "bb") == 16);
+        if (i == 2) assert(word_y(v, "cc") == 32);
+        sb_view_destroy(v);
+    }
+    html = "<p>x a<nobr>a bb </nobr><input type=checkbox> cc</p>";
+    v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 25));
+    assert(word_y(v, "x") == 0 && word_y(v, "a") == 16 && word_y(v, "bb") == 16);
+    int control = 0;
+    for (size_t i = 0; i < v->layout.count; ++i)
+        if (v->layout.commands[i].op == SB_CHECKBOX) {
+            assert(v->layout.commands[i].x == 0 && v->layout.commands[i].y == 32);
+            ++control;
+        }
+    assert(control == 1 && word_y(v, "cc") == 54);
+    sb_view_destroy(v);
+    html = "<p style='white-space:nowrap'>aa<input type=checkbox>bb</p>";
+    v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 25));
+    assert(word_y(v, "aa") == 6 && word_y(v, "bb") == 6);
+    control = 0;
+    for (size_t i = 0; i < v->layout.count; ++i)
+        if (v->layout.commands[i].op == SB_CHECKBOX) {
+            assert(v->layout.commands[i].x == 10 && v->layout.commands[i].y == 0);
+            ++control;
+        }
+    assert(control == 1);
+    sb_view_destroy(v);
+    html = "<p><input type=checkbox><nobr> aa</nobr></p>";
+    v = sb_view_create(metrics, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 25));
+    assert(word_y(v, "aa") == 22);
+    control = 0;
+    for (size_t i = 0; i < v->layout.count; ++i)
+        if (v->layout.commands[i].op == SB_CHECKBOX) {
+            assert(v->layout.commands[i].x == 0 && v->layout.commands[i].y == 0);
+            ++control;
+        }
+    assert(control == 1);
+    sb_view_destroy(v);
+    for (int nowrap = 0; nowrap < 2; ++nowrap) {
+        html = nowrap ? "<p style='white-space:nowrap'>你<input type=checkbox>好</p>"
+                      : "<p>你<input type=checkbox>好</p>";
+        v = sb_view_create(unicode_metrics, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 20));
+        assert(word_y(v, "你") == (nowrap ? 6 : 0));
+        assert(word_y(v, "好") == (nowrap ? 6 : 38));
+        sb_view_destroy(v);
+    }
+}
+static void atomic_image_wrap(void) {
+    sb_view *v = sb_view_create(metrics, NULL, NULL);
+    sb_node n[5]; sb_document d = {0}; uint32_t pixel = 0;
+    assert(v);
+    init_node(&n[0], "html", "", 0, 1, 0, style(SB_BLOCK, 16));
+    init_node(&n[1], "p", "", 0, 2, 0, style(SB_BLOCK, 16));
+    init_node(&n[2], NULL, "aa", 1, 0, 3, style(SB_INLINE, 16));
+    init_node(&n[3], "img", "", 1, 0, 4, style(SB_INLINE, 16));
+    n[3].pixels = &pixel; n[3].image_width = n[3].image_height = 18;
+    init_node(&n[4], NULL, "bb", 1, 0, 0, style(SB_INLINE, 16));
+    d.nodes = n; d.count = 5;
+    for (int nowrap = 0; nowrap < 2; ++nowrap) {
+        for (size_t i = 1; i < 5; ++i) n[i].style.nowrap = nowrap;
+        sb_layout l = {0}; l.arena.view = v; l.width = 25;
+        assert(!sb_build_layout(&l, &d));
+        int image = 0, before = 0, after = 0;
+        for (size_t i = 0; i < l.count; ++i) {
+            sb_command *c = &l.commands[i];
+            if (c->op == SB_IMAGE) {
+                assert(c->x == (nowrap ? 10 : 0) && c->y == (nowrap ? 0 : 16)); ++image;
+            } else if (c->op == SB_TEXT && c->node == 2) {
+                assert(c->y == (nowrap ? 6 : 0)); ++before;
+            } else if (c->op == SB_TEXT && c->node == 4) {
+                assert(c->y == (nowrap ? 6 : 38)); ++after;
+            }
+        }
+        assert(image == 1 && before == 1 && after == 1);
+        sb_release(&l.arena);
+    }
+    sb_view_destroy(v);
+}
 static void wbr_checks(void) {
     const char *html = "<p><a href='#target'>abcd<wbr>efgh</a></p>";
     sb_view *v = sb_view_create(metrics, NULL, NULL);
@@ -963,6 +1110,8 @@ static void percentage_image_position_checks(void) {
     assert(found == 1); sb_release(&l.arena); sb_view_destroy(v);
 }
 int main(void) {
+    atomic_image_wrap();
+    white_space_modes();
     wbr_checks();
     percentage_image_position_checks();
     percentage_padding_checks();

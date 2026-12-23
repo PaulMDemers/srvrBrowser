@@ -50,6 +50,39 @@ static void wbr_pixels(void) {
     }
 }
 
+static void white_space_pixels(void) {
+    static const struct { const char *page, *reference, *text; } cases[] = {
+        {"<p style='white-space:pre-line'><a href='#x'> AA  <span> BB </span>\r\n"
+         "  CC \t\n\nDD</a></p>",
+         "<p><a href='#x'>AA BB<br>CC<br><br>DD</a></p>", "AA BB\nCC\n\nDD"},
+        {"<p><span style='white-space:pre-line'>AB&NewLine;</span><span> CD</span></p>",
+         "<p>AB<br>CD</p>", "AB\nCD"},
+        {"<p style='white-space:nowrap;overflow-wrap:anywhere'>"
+         "<a href='#x'>AA   BB<wbr>CC\nDD<br>EE</a></p>",
+         "<p style='white-space:pre'><a href='#x'>AA BBCC DD<br>EE</a></p>", "AA BBCC DD\nEE"},
+        {"<p>x <nobr>aa  bb</nobr></p>", "<p>x <span style='white-space:pre'>aa bb</span></p>",
+         "x aa bb"}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        sb_view *a = sb_srvrui_create(NULL), *b = sb_srvrui_create(NULL);
+        assert(a && b && !sb_view_load_html(a, cases[i].page, strlen(cases[i].page)) &&
+               !sb_view_load_html(b, cases[i].reference, strlen(cases[i].reference)));
+        for (int width = 30; width <= 150; width += 30) {
+            assert(!sb_view_layout(a, width) && !sb_view_layout(b, width));
+            assert(!strcmp(sb_view_text(a), cases[i].text));
+            assert(!strcmp(sb_view_text(b), cases[i].text));
+            assert(sb_view_height(a) == sb_view_height(b));
+            assert(!sb_view_select(a, 0, 0) && !sb_view_select(b, 0, 0));
+            compare(a, b, width, 1, 0);
+            size_t end = strlen(cases[i].text) - 1;
+            assert(!sb_view_select(a, 1, end) && !sb_view_select(b, 1, end));
+            compare(a, b, width, 2, 0);
+        }
+        sb_view_destroy(a);
+        sb_view_destroy(b);
+    }
+}
+
 static void sweep(const char *path) {
     FILE *file = fopen(path, "rb");
     char html[8192], original[8192];
@@ -73,6 +106,7 @@ int main(int argc, char **argv) {
     assert(argc == 1 || (argc == 3 && !strcmp(argv[2], "--sweep")));
     if (argc == 3) sweep(argv[1]);
     wbr_pixels();
+    white_space_pixels();
     const char *word = "<p style='line-height:2;overflow-wrap:anywhere'>"
                        "<a href='#x'>WWWWWWWWWW</a></p>";
     const char *lines = "<p style='line-height:2'><a href='#x'>WWWW<br>WWWW<br>WW</a></p>";

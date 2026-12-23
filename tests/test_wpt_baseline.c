@@ -8,16 +8,20 @@
  * for the pin, unsupported features and how to run without baseline checking. */
 enum { WIDTH = 800, HEIGHT = 600, PIXELS = WIDTH * HEIGHT };
 typedef enum { PASS, FAIL, SKIP } result;
-typedef struct {
+typedef struct pair pair;
+static void solid_blocks(const pair *p, const uint32_t *reference);
+static void wrapped_rows(const pair *p, const uint32_t *reference);
+struct pair {
     const char *test, *reference;
     result baseline;
     const char *skip;
+    void (*validate)(const pair *, const uint32_t *);
     uint32_t left, right; /* Guard against a blank or incorrectly painted reference. */
     int width, height;
-} pair;
+};
 #define GREEN_SQUARE(test) \
     {"css/css-color/" test ".html", "css/css-color/greensquare-ref.html", \
-     PASS, NULL, 0x008000, 0x008000, 192, 192}
+     PASS, NULL, solid_blocks, 0x008000, 0x008000, 192, 192}
 static const pair cases[] = {
     /* CSS Color 4 uses two 12em by 6em blocks against a 12em square.
      * Check the actual colored area as well as equality: ignoring em
@@ -29,9 +33,9 @@ static const pair cases[] = {
     GREEN_SQUARE("hex-001"),
     GREEN_SQUARE("hex-002"),
     {"css/css-color/hex-003.html", "css/css-color/hex-003-ref.html",
-     PASS, NULL, 0x007700, 0x007700, 192, 192},
+     PASS, NULL, solid_blocks, 0x007700, 0x007700, 192, 192},
     {"css/css-color/hex-004.html", "css/css-color/hex-003-ref.html",
-     PASS, NULL, 0x007700, 0x007700, 192, 192},
+     PASS, NULL, solid_blocks, 0x007700, 0x007700, 192, 192},
     GREEN_SQUARE("rgb-001"),
     GREEN_SQUARE("rgb-002"),
     GREEN_SQUARE("rgb-003"),
@@ -50,19 +54,22 @@ static const pair cases[] = {
     GREEN_SQUARE("rgba-008"),
     {"css/selectors/selector-structural-pseudo-root.html",
      "css/selectors/selector-structural-pseudo-root-ref.html",
-     PASS, NULL, 0x008000, 0x008000, WIDTH, HEIGHT},
+     PASS, NULL, solid_blocks, 0x008000, 0x008000, WIDTH, HEIGHT},
     {"css/css-flexbox/display-flex-001.htm", "css/css-flexbox/reference/align-content-001-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 300, 100},
+     PASS, NULL, solid_blocks, 0x008000, 0x008000, 300, 100},
     {"css/css-flexbox/flex-001.htm", "css/css-flexbox/reference/justify-content-001-ref.html",
-     PASS, NULL, 0x0000ff, 0xffa500, 300, 100},
+     PASS, NULL, solid_blocks, 0x0000ff, 0xffa500, 300, 100},
     {"css/css-grid/grid-definition/grid-repeat-integer-001.html",
-     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, 0x008000, 0x008000, 100, 100},
+     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, solid_blocks, 0x008000, 0x008000, 100, 100},
     {"css/css-grid/grid-definition/grid-repeat-integer-002.html",
-     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, 0x008000, 0x008000, 100, 100},
+     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, solid_blocks, 0x008000, 0x008000, 100, 100},
     {"css/css-grid/grid-definition/grid-repeat-integer-003.html",
-     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, 0x008000, 0x008000, 100, 100},
+     "css/reference/ref-filled-green-100px-square-only.html", PASS, NULL, solid_blocks, 0x008000, 0x008000, 100, 100},
+    {"css/css-text/white-space/white-space-wrap-after-nowrap-001.html",
+     "css/css-text/white-space/reference/white-space-wrap-after-nowrap-001-ref.html",
+     PASS, NULL, wrapped_rows, 0x0000ff, 0x000000, 104, 36},
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
-     SKIP, "XHTML reference requires XML and CDATA", 0, 0, 0, 0}
+     SKIP, "XHTML reference requires XML and CDATA", NULL, 0, 0, 0, 0}
 };
 #undef GREEN_SQUARE
 
@@ -84,6 +91,40 @@ static void render(const char *root, const char *path, uint32_t *pixels) {
     sb_view_destroy(v);
 }
 
+static void solid_blocks(const pair *p, const uint32_t *reference) {
+    int start = -1, colored = 0;
+    for (int i = 0; i < PIXELS; ++i) {
+        assert(reference[i] != 0xff0000);
+        if (reference[i] == p->left || reference[i] == p->right) {
+            if (start < 0) start = i;
+            int x = i % WIDTH - start % WIDTH, y = i / WIDTH - start / WIDTH;
+            assert(x >= 0 && x < p->width && y >= 0 && y < p->height);
+            assert(reference[i] == (x < p->width / 2 ? p->left : p->right));
+            ++colored;
+        }
+    }
+    assert(colored == p->width * p->height);
+}
+
+/* Six 10ch digit boxes and two 1em ideograph boxes. Verify the two-pixel
+ * border and ink on both lines in every row, independently of equality. */
+static void wrapped_rows(const pair *p, const uint32_t *reference) {
+    for (int row = 0; row < 8; ++row) {
+        int width = row < 6 ? p->width : 20;
+        int ink[2] = {0};
+        for (int y = 0; y < p->height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                uint32_t pixel = reference[(row * p->height + y) * WIDTH + x];
+                if (x < 2 || x >= width - 2 || y < 2 || y >= p->height - 2)
+                    assert(pixel == p->left);
+                else if (pixel == p->right)
+                    ++ink[y >= p->height / 2];
+            }
+        }
+        assert(ink[0] && ink[1]);
+    }
+}
+
 static result compare(const char *root, const pair *p) {
     if (p->skip) {
         render(root, p->test, NULL);
@@ -96,19 +137,10 @@ static result compare(const char *root, const pair *p) {
     assert(actual && reference);
     render(root, p->test, actual);
     render(root, p->reference, reference);
-    int start = -1, colored = 0, differences = 0;
-    for (int i = 0; i < PIXELS; ++i) {
+    p->validate(p, reference);
+    int differences = 0;
+    for (int i = 0; i < PIXELS; ++i)
         if (actual[i] != reference[i]) ++differences;
-        assert(reference[i] != 0xff0000);
-        if (reference[i] == p->left || reference[i] == p->right) {
-            if (start < 0) start = i;
-            int x = i % WIDTH - start % WIDTH, y = i / WIDTH - start / WIDTH;
-            assert(x >= 0 && x < p->width && y >= 0 && y < p->height);
-            assert(reference[i] == (x < p->width / 2 ? p->left : p->right));
-            ++colored;
-        }
-    }
-    assert(colored == p->width * p->height);
     free(reference);
     free(actual);
     printf("%s %s (%d different pixels)\n", differences ? "FAIL" : "PASS", p->test, differences);

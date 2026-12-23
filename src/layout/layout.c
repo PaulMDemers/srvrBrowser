@@ -49,9 +49,12 @@ typedef struct {
     int strut_ascent, strut_descent;
     fragment *line, *line_last, *word, *word_last;
     int line_width, word_width, ascent, descent;
-    bool pending_space;
+    bool pending_space, space_nowrap, space_after_word;
     size_t space_node;
     int space_above, space_below;
+    bool prefix_space, prefix_nowrap;
+    size_t prefix_node;
+    int prefix_above, prefix_below;
     inline_strut *inline_top;
     int previous_class;
     bool join_pending, word_has_cjk;
@@ -130,6 +133,18 @@ static int measure_effective(sb_layout *l, int size, const char *text, sb_metric
 }
 static int measure(sb_layout *l, int size, const char *text, sb_metrics *m) {
     return measure_effective(l, sb_scaled(l, size), text, m);
+}
+/* Measure at the effective font size so zoom and rounding agree with text.
+ * Untagged dimensions and percentage widths retain their normal resolution. */
+static int resolved_width(sb_layout *l, const sb_style *style, int value, int available, int *out) {
+    if (value < SB_WIDTH_CH || value >= SB_WIDTH_CH + 0x10000000)
+        return resolved_size(l, value, available, out);
+    sb_metrics zero;
+    if (measure(l, style->font_size, "0", &zero)) return -1;
+    int64_t width = ((int64_t)(value - SB_WIDTH_CH) * zero.width + 50) / 100;
+    if (width > INT_MAX) return error(l, "layout coordinate overflow");
+    *out = (int)width;
+    return 0;
 }
 /* Cache each inline ancestor's cumulative strut only when line-height is
  * relevant. The stack lives across children(), while pending words snapshot it. */
@@ -351,7 +366,8 @@ static int append_line(flow *f, fragment *p) {
 static bool emergency_word(const flow *f, bool *ascii) {
     *ascii = true;
     for (const fragment *p = f->word; p; p = p->next) {
-        if (p->image || !p->text || !f->doc->nodes[p->node].style.overflow_wrap ||
+        if (p->image || !p->text || f->doc->nodes[p->node].style.nowrap ||
+            !f->doc->nodes[p->node].style.overflow_wrap ||
             f->doc->nodes[p->node].style.pre) return false;
         for (const unsigned char *c = (const unsigned char *)p->text; *c; ++c) {
             if (*c < 0x21 || *c == 0x7f) return false;
@@ -559,20 +575,52 @@ static int unicode_flush(flow *f) {
     sb_release(&scratch);
     return result;
 }
+/* Resolve the inherited wrap mode at an atomic-inline boundary only when
+ * overflow makes that boundary relevant. Parent chains have bounded depth. */
+static int atomic_boundary_wrap(flow *f, size_t left, size_t right, bool *wrap) {
+    size_t steps = 0;
+    while (left != right) {
+        size_t *current = left > right ? &left : &right;
+        if (*current >= f->doc->count || ++steps > 256 ||
+            f->doc->nodes[*current].parent >= *current)
+            return error(f->layout, "invalid inline ancestry");
+        *current = f->doc->nodes[*current].parent;
+    }
+    if (left >= f->doc->count) return error(f->layout, "invalid inline ancestry");
+    const sb_style *style = &f->doc->nodes[left].style;
+    *wrap = !style->nowrap && !style->pre;
+    return 0;
+}
 static int flush_word(flow *f) {
     fragment *space = NULL, *p, *next;
     int64_t needed;
-    bool ascii;
+    bool ascii, trailing = f->pending_space && f->space_after_word;
     if (!f->word) return 0;
-    if (f->pending_space && f->line &&
-        new_fragment(f, f->space_node, " ", 1, false, &space)) return -1;
+    if (trailing) f->pending_space = false;
+    if ((f->prefix_space || f->pending_space) && f->line &&
+        new_fragment(f, f->prefix_space ? f->prefix_node : f->space_node,
+                     " ", 1, false, &space)) return -1;
     if (space) {
-        space->inline_above = f->space_above; space->inline_below = f->space_below;
+        space->inline_above = f->prefix_space ? f->prefix_above : f->space_above;
+        space->inline_below = f->prefix_space ? f->prefix_below : f->space_below;
     }
     needed = (int64_t)f->line_width + (space ? space->metrics.width : 0) + f->word_width;
     if (f->line && needed > f->width) {
-        if (flush_line(f, false)) return -1;
-        space = NULL;
+        bool space_locked = space && (f->prefix_space ? f->prefix_nowrap : f->space_nowrap);
+        bool wrap = !space_locked;
+        if ((f->line_last->image || f->word->image) && (!space || space_locked)) {
+            size_t left = f->line_last->node, right = f->word->node;
+            if (space) {
+                size_t space_node = f->prefix_space ? f->prefix_node : f->space_node;
+                if (f->line_last->image) right = space_node;
+                else left = space_node;
+            }
+            if (atomic_boundary_wrap(f, left, right, &wrap)) return -1;
+        }
+        if (wrap) {
+            if (flush_line(f, false)) return -1;
+            space = NULL;
+        }
     }
     if (space && append_line(f, space)) return -1;
     if (f->word_width > f->width && emergency_word(f, &ascii)) {
@@ -584,7 +632,9 @@ static int flush_word(flow *f) {
         }
     }
     f->word = f->word_last = NULL; f->word_width = 0;
-    f->pending_space = false;
+    f->prefix_space = false;
+    f->pending_space = trailing;
+    f->space_after_word = false;
     return 0;
 }
 static bool whitespace(unsigned char c) {
@@ -668,6 +718,16 @@ static int append_word_piece(flow *f, size_t node, const char *start, size_t len
     f->word_last = p;
     return 0;
 }
+/* A nowrap run can start after a breakable space and then cross inline
+ * boundaries. Keep that leading space while collecting interior spaces. */
+static void hold_prefix_space(flow *f) {
+    f->prefix_space = true;
+    f->prefix_nowrap = f->space_nowrap;
+    f->prefix_node = f->space_node;
+    f->prefix_above = f->space_above;
+    f->prefix_below = f->space_below;
+    f->pending_space = false;
+}
 static int pre_first_line_width(flow *f, size_t node, const char *s, int *width) {
     int total = 0;
     while (*s && *s != '\n') {
@@ -723,27 +783,50 @@ static int pre_content(flow *f, size_t node, const char *s) {
     return 0;
 }
 static int text_content(flow *f, size_t node, const char *s) {
-    if (f->doc->nodes[node].style.pre) {
+    const sb_style *style = &f->doc->nodes[node].style;
+    if (style->pre) {
         reset_break_state(f);
         return pre_content(f, node, s);
     }
     while (*s) {
-        if (whitespace((unsigned char)*s)) {
-            if (flush_word(f)) return -1;
+        if (style->pre_line && *s == '\n') {
+            int above, below;
+            if (flush_word(f) || break_extents(f, node, &above, &below)) return -1;
+            merge_inline(f, above, below);
+            if (flush_line(f, true)) return -1;
+            f->pending_space = false;
+            reset_break_state(f);
+            ++s;
+        } else if (whitespace((unsigned char)*s)) {
+            if (style->nowrap && f->word && f->pending_space && !f->space_after_word)
+                hold_prefix_space(f);
+            if (f->word && ((!style->nowrap && !f->space_after_word) ||
+                            (f->pending_space && !f->space_after_word)))
+                if (flush_word(f)) return -1;
             reset_break_state(f);
             if (!f->pending_space) {
                 f->space_node = node;
+                f->space_nowrap = style->nowrap;
+                f->space_after_word = f->word != NULL;
                 if (snapshot_inline(f, f->doc->nodes[node].style.line_kind != SB_LINE_NORMAL,
                                     &f->space_above, &f->space_below)) return -1;
-            }
+            } else if (!style->nowrap) f->space_nowrap = false;
             f->pending_space = true;
-            do { ++s; } while (whitespace((unsigned char)*s));
+            if (f->space_after_word && !f->space_nowrap && flush_word(f)) return -1;
+            do { ++s; } while (whitespace((unsigned char)*s) && !(style->pre_line && *s == '\n'));
         } else {
             const char *start = s;
+            if (style->nowrap && !f->word && f->pending_space) hold_prefix_space(f);
+            if (f->word && f->pending_space && f->space_after_word) {
+                if (f->space_nowrap) {
+                    if (append_word_piece(f, f->space_node, " ", 1)) return -1;
+                    f->pending_space = f->space_after_word = false;
+                } else if (flush_word(f)) return -1;
+            }
             while (*s && !whitespace((unsigned char)*s)) {
                 const char *here = s;
                 int kind = line_class(next_codepoint(&s));
-                bool opportunity = kind != BREAK_MARK && kind != BREAK_JOIN &&
+                bool opportunity = !style->nowrap && kind != BREAK_MARK && kind != BREAK_JOIN &&
                     !f->join_pending && f->previous_class != BREAK_OPEN &&
                     kind != BREAK_CLOSE &&
                     (f->previous_class == BREAK_CJK || kind == BREAK_CJK ||
@@ -804,7 +887,7 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *
     if (box_edges(l, s, available, padding, &horizontal, &vertical)) return -1;
     if (auto_w) *w = sb_scaled(l, n->image_width);
     else {
-        if (resolved_size(l, width, available, w)) return -1;
+        if (resolved_width(l, s, width, available, w)) return -1;
         if (s->border_box) *w = *w > horizontal ? *w - horizontal : 0;
     }
     if (auto_h) *h = sb_scaled(l, n->image_height);
@@ -816,7 +899,7 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *
     if (!auto_w && auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
     if (auto_w && !auto_h && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
     if (s->max_width) {
-        if (resolved_size(l, s->max_width, available, &cap)) return -1;
+        if (resolved_width(l, s, s->max_width, available, &cap)) return -1;
         if (s->border_box) cap = cap > horizontal ? cap - horizontal : 0;
         width_cap = cap;
         if (*w > cap) {
@@ -990,7 +1073,7 @@ static int children(flow *f, size_t node) {
                 sb_metrics m;
                 int padding = sb_scaled(f->layout, 6), cap;
                 if (n->style.width) {
-                    if (resolved_size(f->layout, n->style.width, f->width, &width)) return -1;
+                    if (resolved_width(f->layout, &n->style, n->style.width, f->width, &width)) return -1;
                 } else if (n->button) {
                     char label[516];
                     int horizontal = sb_scaled(f->layout, 12);
@@ -1010,7 +1093,7 @@ static int children(flow *f, size_t node) {
                     if (width > f->width) width = f->width;
                 }
                 if (n->style.max_width) {
-                    if (resolved_size(f->layout, n->style.max_width, f->width, &cap)) return -1;
+                    if (resolved_width(f->layout, &n->style, n->style.max_width, f->width, &cap)) return -1;
                     if (width > cap) width = cap;
                 }
                 if (measure(f->layout, n->style.font_size, "", &m) ||
@@ -1084,7 +1167,7 @@ static int children(flow *f, size_t node) {
         } else if (!strcmp(n->tag, "wbr") && n->style.display == SB_INLINE) {
             /* End the current unbreakable run without adding a space. The
              * next run wraps only if it does not fit on the current line. */
-            if (!n->style.pre) {
+            if (!n->style.pre && !n->style.nowrap) {
                 if (flush_word(f)) return -1;
                 reset_break_state(f);
             }
@@ -1178,10 +1261,10 @@ static int flex_item_sizes(flow *f, const sb_node *n, int *extra, int *base) {
     *base = 0;
     if (s->flex > 0 && !s->flex_auto_basis) return 0;
     if (!s->width) return 0;
-    if (resolved_size(f->layout, s->width, f->width, base)) return -1;
+    if (resolved_width(f->layout, s, s->width, f->width, base)) return -1;
     if (s->border_box) *base = *base > edge ? *base - edge : 0;
     if (s->max_width) {
-        if (resolved_size(f->layout, s->max_width, f->width, &cap)) return -1;
+        if (resolved_width(f->layout, s, s->max_width, f->width, &cap)) return -1;
         if (s->border_box) cap = cap > edge ? cap - edge : 0;
         if (*base > cap) *base = cap;
     }
@@ -1445,14 +1528,14 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     } else if (forced_content_width >= 0) {
         inner_width = forced_content_width;
     } else if (style->width) {
-        if (resolved_size(l, style->width, percentage_basis, &specified)) return -1;
+        if (resolved_width(l, style, style->width, percentage_basis, &specified)) return -1;
         inner_width = style->border_box ? (specified > horizontal ? specified - horizontal : 0) : specified;
     } else {
         int64_t remaining = (int64_t)width - ml - mr - (int64_t)horizontal;
         inner_width = remaining > 0 ? (int)remaining : 0;
     }
     if (!replaced && style->max_width) {
-        if (resolved_size(l, style->max_width, percentage_basis, &max_width)) return -1;
+        if (resolved_width(l, style, style->max_width, percentage_basis, &max_width)) return -1;
         if (style->border_box) max_width = max_width > horizontal ? max_width - horizontal : 0;
         if (inner_width > max_width) inner_width = max_width;
     }
@@ -1633,7 +1716,7 @@ static int text_begin(text_builder *b) {
     b->block_break = false;
     return 0;
 }
-static int logical_text(text_builder *b, const char *s, bool pre) {
+static int logical_text(text_builder *b, const char *s, bool pre, bool pre_line) {
     if (pre) {
         if (!*s) return 0;
         if (text_begin(b)) return -1;
@@ -1655,9 +1738,13 @@ static int logical_text(text_builder *b, const char *s, bool pre) {
         return 0;
     }
     while (*s) {
-        if (whitespace((unsigned char)*s)) {
+        if (pre_line && *s == '\n') {
+            if (text_begin(b) || text_append(b, "\n", 1)) return -1;
+            b->space = false; b->inline_item = false;
+            ++s;
+        } else if (whitespace((unsigned char)*s)) {
             b->space = true;
-            do { ++s; } while (whitespace((unsigned char)*s));
+            do { ++s; } while (whitespace((unsigned char)*s) && !(pre_line && *s == '\n'));
         } else {
             const char *start = s;
             if (text_begin(b)) return -1;
@@ -1678,7 +1765,7 @@ static int logical_children(text_builder *b, size_t node) {
         bool block;
         if (n->style.display == SB_NONE) continue;
         if (!n->tag) {
-            if (logical_text(b, n->text, n->style.pre)) return -1;
+            if (logical_text(b, n->text, n->style.pre, n->style.pre_line)) return -1;
             continue;
         }
         if (!strcmp(n->tag, "br")) {
@@ -1694,7 +1781,7 @@ static int logical_children(text_builder *b, size_t node) {
                 if (b->space && b->inline_item && text_append(b, " ", 1)) return -1;
                 b->space = false;
                 b->inline_item = true;
-            } else if (n->alt && logical_text(b, n->alt, n->style.pre)) return -1;
+            } else if (n->alt && logical_text(b, n->alt, n->style.pre, n->style.pre_line)) return -1;
         } else if (logical_children(b, i)) return -1;
         if (block) { b->block_break = true; b->space = false; }
     }

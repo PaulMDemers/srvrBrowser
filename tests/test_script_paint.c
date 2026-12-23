@@ -260,6 +260,46 @@ static void structural_update_paint(void) {
     sb_view_destroy(view);
 }
 
+/* The script writes literal spaces and newlines. A second publication only
+ * changes the class, so the original DOM string must still be available. */
+static void loop_whitespace_paint(void) {
+    static const char html[] = "<style>p{width:5ch;background:#d9e8db;white-space:nowrap}"
+                               ".rows{white-space:pre-line}</style><p id=report>Start</p>";
+    static const char script[] =
+        "function reportText(){return document.getElementById('report').textContent;}"
+        "function write(){let s='';let i=0;do{i++;if(i===2)continue;"
+        "s+=i+'   '+i+' \\n';}while(i<3);document.getElementById('report').textContent=s;}"
+        "function rows(){document.getElementById('report').className='rows';}";
+    static const char *calls[] = {"write", "rows"};
+    static const char *visible[] = {"1 1 3 3", "1 1\n3 3\n"};
+    static const char *references[] = {
+        "<p style='width:50px;background:#d9e8db;white-space:pre'>1 1 3 3</p>",
+        "<p style='width:50px;background:#d9e8db'>1 1<br>3 3<br></p>"
+    };
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *view = page(html, frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    for (size_t i = 0; i < 2; ++i) {
+        assert(sb_script_realm_call(realm, calls[i], strlen(calls[i]), &result) == SB_SCRIPT_OK);
+        sb_script_result_dispose(&result);
+        assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+        report_is(realm, "1   1 \n3   3 \n");
+        assert(!strcmp(sb_view_text(view), visible[i]));
+        sb_view *expected = page(references[i], frame.w);
+        assert(sb_view_height(view) == sb_view_height(expected));
+        paint(view, frame, pixels);
+        paint(expected, frame, reference);
+        assert(!memcmp(pixels, reference, sizeof pixels));
+        assert(pixels[(frame.y + 1) * WIDTH + frame.x + 1] == 0xd9e8db);
+        sb_view_destroy(expected);
+    }
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -416,6 +456,7 @@ int main(int argc, char **argv) {
     reveal_update_paint();
     for_current_color_paint();
     structural_update_paint();
+    loop_whitespace_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

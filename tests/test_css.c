@@ -188,6 +188,40 @@ static void structural_selectors(sb_view *view) {
     assert(!sb_style_document(&doc) && n[10].style.pre && n[10].style.display == SB_BLOCK);
     sb_release(&doc.arena);
 }
+static void whitespace_modes(sb_view *view) {
+    sb_node n[10];
+    sb_document doc = {.nodes = n, .count = 10};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "pre", 1);
+    node(&n[3], "textarea", 1); node(&n[4], "plaintext", 1); node(&n[5], "nobr", 1);
+    node(&n[6], "span", 2); node(&n[7], "span", 1); node(&n[8], "style", 0);
+    node(&n[9], NULL, 8); n[8].first = 9;
+    n[1].inline_css = "white-space:nowrap";
+    assert(!sb_style_document(&doc));
+    assert(n[1].style.nowrap && !n[1].style.pre && !n[1].style.pre_line);
+    for (int i = 2; i <= 4; ++i)
+        assert(n[i].style.pre && !n[i].style.nowrap && !n[i].style.pre_line);
+    assert(n[5].style.nowrap && !n[5].style.pre && !n[5].style.pre_line);
+    assert(n[6].style.pre && n[7].style.nowrap);
+    n[2].inline_css = "white-space:inherit";
+    n[3].inline_css = "white-space:unset";
+    n[4].inline_css = "white-space:initial";
+    n[5].inline_css = "white-space:pre-line";
+    n[7].inline_css = "white-space:pre-line; white-space:invalid";
+    assert(!sb_style_document(&doc));
+    assert(n[2].style.nowrap && !n[2].style.pre && n[3].style.nowrap && !n[3].style.pre);
+    assert(!n[4].style.pre && !n[4].style.nowrap && !n[4].style.pre_line);
+    assert(n[5].style.pre_line && !n[5].style.pre && !n[5].style.nowrap);
+    assert(n[6].style.nowrap && n[7].style.pre_line && !n[7].style.nowrap);
+    n[9].text = "div {white-space:pre-line !important} span {white-space:pre !important}";
+    n[1].inline_css = "white-space:nowrap";
+    n[2].inline_css = "white-space:inherit";
+    n[7].inline_css = "white-space:normal";
+    assert(!sb_style_document(&doc));
+    assert(n[1].style.pre_line && !n[1].style.nowrap && n[2].style.pre_line && !n[2].style.pre);
+    assert(n[7].style.pre && !n[7].style.pre_line && !n[7].style.nowrap);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -196,6 +230,7 @@ int main(void) {
     view.limits.rules = 100;
     view.limits.memory_bytes = 1024 * 1024;
     structural_selectors(&view);
+    whitespace_modes(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;
@@ -306,6 +341,22 @@ int main(void) {
     assert(sb_style_for_viewport(&doc, 300, 100) == 0);
     assert(n[5].style.width == 0 && n[5].style.padding[0] == 10 &&
            n[5].style.padding[3] == 40);
+    n[5].inline_css = "width:10ch; max-width:+1.25CH; font-size:16px; margin:3px;"
+                      "font-size:2ch; margin:2ch; height:3ch; padding:4ch";
+    assert(sb_style_for_viewport(&doc, 300, 100) == 0);
+    assert(n[5].style.width == (SB_WIDTH_CH | 1000) &&
+           n[5].style.max_width == (SB_WIDTH_CH | 125) && n[5].style.font_size == 16 &&
+           n[5].style.margin[0] == 3 && n[5].style.height == 0 && n[5].style.padding[0] == 0);
+    n[5].inline_css = "width:0ch; max-width:.001ch";
+    assert(sb_style_for_viewport(&doc, 300, 100) == 0 && n[5].style.width == INT_MIN &&
+           n[5].style.max_width == INT_MIN);
+    n[5].inline_css = "width:999999999999999999ch; max-width:1.239ch";
+    assert(sb_style_for_viewport(&doc, 300, 100) == 0 &&
+           n[5].style.width == (SB_WIDTH_CH | 100000000) &&
+           n[5].style.max_width == (SB_WIDTH_CH | 123));
+    n[5].inline_css = "width:2ch; width:-1ch; width:1.ch; max-width:3ch; max-width:ch";
+    assert(sb_style_for_viewport(&doc, 300, 100) == 0 &&
+           n[5].style.width == (SB_WIDTH_CH | 200) && n[5].style.max_width == (SB_WIDTH_CH | 300));
     n[0].inline_css = "";
     n[5].inline_css = "";
     n[3].text = "";

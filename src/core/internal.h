@@ -15,6 +15,8 @@ typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
 typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT } sb_text_align;
 enum { SB_GRID_COLUMNS = 8 };
+/* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
+enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
     bool flex_row, flex_auto_basis, grid;
@@ -33,8 +35,9 @@ typedef struct {
     sb_background_clip background_clip;
     uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
     uint8_t border_transparency;
-    bool pre, border_box, overflow_wrap;
-    /* 0 means auto/unconstrained, positive px, negative percent, INT_MIN zero. */
+    bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
+    bool border_box, overflow_wrap;
+    /* 0 means auto/unconstrained, positive px or tagged ch, negative percent, INT_MIN zero. */
     int width, max_width;
     int height, max_height;
     bool clip_overflow;

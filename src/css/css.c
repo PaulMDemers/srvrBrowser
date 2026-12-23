@@ -97,6 +97,7 @@ enum {
 };
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, FLEX_AUTO_BASIS = 1 << 16 };
 enum { ALIGN_INHERIT = 3 };
+enum { SPACE_NORMAL, SPACE_PRE, SPACE_NOWRAP, SPACE_PRE_LINE, SPACE_INHERIT };
 static int ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
 static char *trim(char *s) {
     char *e;
@@ -252,7 +253,7 @@ enum {
     FONT_VALUE_MASK = 0x0fffffff,
     FONT_MAX_FIXED = 100000000
 };
-static int font_value(const char *s, int *out) {
+static int font_value(const char *s, int allow_ch, int *out) {
     int whole = 0, fraction = 0, digits = 0, places = 0, decimal = 0, unit;
     if (*s == '+')
         ++s;
@@ -290,6 +291,8 @@ static int font_value(const char *s, int *out) {
         unit = FONT_EM;
     else if (eq_ascii(s, "rem"))
         unit = FONT_REM;
+    else if (allow_ch && eq_ascii(s, "ch"))
+        unit = SB_WIDTH_CH;
     else
         return 0;
     if (places == 1)
@@ -594,9 +597,15 @@ static int value(int prop, const char *s, int *out) {
     }
     if (prop == WHITESPACE) {
         if (eq_ascii(s, "pre"))
-            *out = 1;
-        else if (eq_ascii(s, "normal"))
-            *out = 0;
+            *out = SPACE_PRE;
+        else if (eq_ascii(s, "nowrap"))
+            *out = SPACE_NOWRAP;
+        else if (eq_ascii(s, "pre-line"))
+            *out = SPACE_PRE_LINE;
+        else if (eq_ascii(s, "normal") || eq_ascii(s, "initial"))
+            *out = SPACE_NORMAL;
+        else if (eq_ascii(s, "inherit") || eq_ascii(s, "unset"))
+            *out = SPACE_INHERIT;
         else
             return 0;
         return 1;
@@ -704,15 +713,15 @@ static int value(int prop, const char *s, int *out) {
          (prop >= PADDING_TOP && prop <= PADDING_LEFT) ||
          (prop >= MARGIN_TOP && prop <= MARGIN_LEFT))) {
         int relative;
-        if (font_value(s, &relative) &&
+        if (font_value(s, prop == WIDTH || prop == MAX_WIDTH, &relative) &&
             ((relative & FONT_UNIT_MASK) == FONT_EM ||
-             (relative & FONT_UNIT_MASK) == FONT_REM)) {
-            *out = relative;
+             (relative & FONT_UNIT_MASK) == FONT_REM || (relative & SB_WIDTH_CH))) {
+            *out = (relative == SB_WIDTH_CH) ? INT_MIN : relative;
             return 1;
         }
     }
     if (prop == FONT_SIZE)
-        return font_value(s, out);
+        return font_value(s, 0, out);
     if (prop == LINE_HEIGHT)
         return line_value(s, out);
     if (!length_value(s, prop == WIDTH || prop == MAX_WIDTH ||
@@ -1512,7 +1521,7 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
     }
 }
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
-                 int parent_font, int root_font, uint32_t parent_color, bool parent_wrap,
+                 int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
                  sb_text_align parent_align, sb_background_clip parent_background_clip,
                  int *line_raw, int *border_width, int *border_solid, sb_view *view,
                  sb_style_budget *budget) {
@@ -1578,9 +1587,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case LINE_HEIGHT:
             *line_raw = d->value;
             break;
-        case WHITESPACE:
-            s->pre = d->value != 0;
+        case WHITESPACE: {
+            int space = d->value == SPACE_INHERIT ? parent_space : d->value;
+            s->pre = space == SPACE_PRE;
+            s->nowrap = space == SPACE_NOWRAP;
+            s->pre_line = space == SPACE_PRE_LINE;
             break;
+        }
         case OVERFLOW_WRAP:
             s->overflow_wrap = d->value == 2 ? parent_wrap : d->value != 0;
             break;
@@ -1737,6 +1750,9 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         int parent_font = i ? doc->nodes[n->parent].style.font_size : 16;
         int root_font = i ? doc->nodes[0].style.font_size : 16;
         uint32_t parent_color = i ? doc->nodes[n->parent].style.color : 0;
+        const sb_style *parent = i ? &doc->nodes[n->parent].style : NULL;
+        int parent_space = !parent ? SPACE_NORMAL : parent->pre ? SPACE_PRE :
+                           parent->nowrap ? SPACE_NOWRAP : parent->pre_line ? SPACE_PRE_LINE : SPACE_NORMAL;
         bool parent_wrap = i && doc->nodes[n->parent].style.overflow_wrap;
         sb_text_align parent_align = i ? doc->nodes[n->parent].style.text_align : SB_ALIGN_LEFT;
         sb_background_clip parent_background_clip =
@@ -1748,6 +1764,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->color = doc->nodes[n->parent].style.color;
             s->font_size = doc->nodes[n->parent].style.font_size;
             s->pre = doc->nodes[n->parent].style.pre;
+            s->nowrap = doc->nodes[n->parent].style.nowrap;
+            s->pre_line = doc->nodes[n->parent].style.pre_line;
             s->overflow_wrap = parent_wrap;
             s->text_align = parent_align;
             s->line_kind = doc->nodes[n->parent].style.line_kind;
@@ -1768,8 +1786,13 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             if (!strcmp(n->tag, "h3") || !strcmp(n->tag, "h4") || !strcmp(n->tag, "h5") ||
                 !strcmp(n->tag, "h6"))
                 s->font_size = 16;
-            if (!strcmp(n->tag, "pre") || !strcmp(n->tag, "textarea") || !strcmp(n->tag, "plaintext"))
+            if (!strcmp(n->tag, "pre") || !strcmp(n->tag, "textarea") || !strcmp(n->tag, "plaintext")) {
                 s->pre = true;
+                s->nowrap = s->pre_line = false;
+            } else if (!strcmp(n->tag, "nobr")) {
+                s->pre = s->pre_line = false;
+                s->nowrap = true;
+            }
             if (!strcmp(n->tag, "img")) {
                 s->width = n->hint_width;
                 s->height = n->hint_height;
@@ -1784,7 +1807,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 if (matched < 0)
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
-                                     parent_font, root_font, parent_color, parent_wrap, parent_align,
+                                     parent_font, root_font, parent_color, parent_space, parent_wrap, parent_align,
                                      parent_background_clip,
                                      &line_raw, &border_width, &border_solid, view, budget))
                     goto done;
@@ -1800,7 +1823,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 if (failed)
                     goto done;
                 if (apply(s, ranks, d, INT_MAX, &order, parent_font, root_font, parent_color,
-                          parent_wrap, parent_align, parent_background_clip, &line_raw,
+                          parent_space, parent_wrap, parent_align, parent_background_clip, &line_raw,
                           &border_width, &border_solid,
                           view, budget))
                     goto done;
