@@ -17,7 +17,7 @@ static bool emit(program *p, instruction code) {
         case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: inputs = 2; outputs = 1; break;
         case UNARY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
-        case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: inputs = 1; break;
+        case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: inputs = 1; break;
         case CALL: inputs = code.argc + 1; outputs = 1; break;
         case RETURN_VALUE: case THROW_VALUE: inputs = 1; break;
         case ENTER_BLOCK: case LEAVE_SCOPES: case CLEAR_VALUE: case JUMP: case RETURN_VOID: break;
@@ -147,18 +147,25 @@ static bool expression(program *p, int minimum, size_t depth) {
             if (!next(p)) return false;
             code.name = (reference){.length = t.length, .scope = p->scope};
             if (minimum == PREC_ASSIGN &&
-                (p->current.kind == JS_ASSIGN || js_compound_operator(p->current.kind))) {
+                (p->current.kind == JS_ASSIGN || js_compound_operator(p->current.kind) ||
+                 js_logical_assignment(p->current.kind))) {
                 if (restricted_name(p, t))
                     return js_fail(&p->s, SB_SCRIPT_SYNTAX, t.offset, "invalid assignment target");
                 js_token op = p->current;
                 js_token_kind binary = js_compound_operator(op.kind);
-                if (binary && !emit(p, (instruction){.op = READ_NAME, .offset = t.offset,
-                                                     .name = code.name})) return false;
+                js_token_kind logical = js_logical_assignment(op.kind);
+                if ((binary || logical) && !emit(p, (instruction){.op = READ_NAME, .offset = t.offset,
+                                                                  .name = code.name})) return false;
+                size_t skip = p->count;
+                if (logical && !emit(p, (instruction){.op = SHORT_CIRCUIT, .token = logical,
+                                                       .offset = op.offset})) return false;
                 if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
                 if (binary && !emit(p, (instruction){.op = BINARY, .token = binary,
                                                      .offset = op.offset})) return false;
                 code.op = STORE_NAME;
-                return emit(p, code);
+                if (!emit(p, code)) return false;
+                if (logical) p->code[skip].target = p->count;
+                return true;
             }
             code.op = READ_NAME;
             break;
@@ -215,16 +222,22 @@ static bool expression(program *p, int minimum, size_t depth) {
             js_token key = p->current;
             if (!next(p)) return false;
             if (minimum == PREC_ASSIGN &&
-                (p->current.kind == JS_ASSIGN || js_compound_operator(p->current.kind))) {
+                (p->current.kind == JS_ASSIGN || js_compound_operator(p->current.kind) ||
+                 js_logical_assignment(p->current.kind))) {
                 js_token op = p->current;
                 js_token_kind binary = js_compound_operator(op.kind);
-                if (binary && !emit(p, (instruction){.op = READ_PROPERTY_KEEP, .offset = key.offset,
-                                                     .name = {.length = key.length}})) return false;
+                js_token_kind logical = js_logical_assignment(op.kind);
+                if ((binary || logical) && !emit(p, (instruction){.op = READ_PROPERTY_KEEP,
+                        .offset = key.offset, .name = {.length = key.length}})) return false;
+                size_t skip = p->count;
+                if (logical && !emit(p, (instruction){.op = SHORT_PROPERTY_ASSIGN, .token = logical,
+                                                       .offset = op.offset})) return false;
                 if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
                     (binary && !emit(p, (instruction){.op = BINARY, .token = binary,
                                                      .offset = op.offset})) ||
                     !emit(p, (instruction){.op = STORE_PROPERTY, .offset = key.offset,
                                            .name = {.length = key.length}})) return false;
+                if (logical) p->code[skip].target = p->count;
                 return true;
             }
             if (!emit(p, (instruction){.op = READ_PROPERTY, .offset = key.offset,

@@ -29,6 +29,25 @@ for (const op of ['+=', '-=', '*=', '/=', '%=']) {
     programs.push(`let o={x:-0}; o.x ${op} 2; o.x;`);
     programs.push(`let o={x:8}; false && (o.x ${op} missing); o.x;`);
 }
+// Logical assignment reads the reference once and only writes on the taken path.
+for (const op of ['&&=', '||=', '??=']) {
+    for (const value of ['0', '1', 'null', 'undefined', "''", "'x'", 'NaN']) {
+        programs.push(`let x=${value}; let n=0; let y=(x ${op} (n=7)); n*100+(y===x);`);
+        programs.push(`let o={x:${value}}; let n=0; function get(){n++; return o;} let y=(get().x ${op} 7); n*100+(y===o.x);`);
+    }
+}
+programs.push(
+    'let x=0; let y=0; x ||= y ||= 4; x*10+y;',
+    'const x=0; let n=0; x &&= (n=1); n;',
+    'const x=1; let n=0; x ||= (n=1); n;',
+    'const x=0; let n=0; x ??= (n=1); n;',
+    'const x=0; let n=0; try{x ||= (n=3);}catch(e){} n;',
+    'let a={x:0}; let b={x:9}; let old=a; a.x ||= (a=b).x; old.x*10+b.x;',
+    'let n=0; try{missing ||= (n=1);}catch(e){} n;',
+    'let n=0; try{let a=null; a.x ||= (n=1);}catch(e){} n;',
+    'const x=1; x &&= 2;', 'const x=null; x ??= 2;',
+    'let x=0; x ||= (1+);', '1 ||= 2;',
+);
 programs.push(
     'let sum=0; for(let i=0; i<5; i++){sum+=i;} sum;',
     'let i=0; let s=0; for(i=0; i<4; i++){if(i===2) continue; s+=i;} s*10+i;',

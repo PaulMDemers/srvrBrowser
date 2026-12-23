@@ -303,13 +303,19 @@ static bool execute(program *p) {
                 js_release(p, test);
                 break;
             }
-            case SHORT_CIRCUIT: {
+            case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: {
                 js_value left = stack[f->top - 1];
                 bool keep = code->token == JS_COALESCE
                     ? left.kind != SB_SCRIPT_NULL && left.kind != SB_SCRIPT_UNDEFINED
                     : js_truthy(left) == (code->token == JS_OR);
-                if (keep) f->pc = code->target;
-                else js_release(p, stack[--f->top]);
+                if (keep) {
+                    if (code->op == SHORT_PROPERTY_ASSIGN) {
+                        js_release(p, stack[f->top - 2]);
+                        stack[f->top - 2] = left;
+                        --f->top;
+                    }
+                    f->pc = code->target;
+                } else js_release(p, stack[--f->top]);
                 break;
             }
             case CALL:

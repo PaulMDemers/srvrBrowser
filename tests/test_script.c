@@ -227,12 +227,8 @@ static void short_circuit(void) {
     (void)run("true ? 1 : (1 + );", SB_SCRIPT_SYNTAX);
     (void)run("false ? (1 + ) : 2;", SB_SCRIPT_SYNTAX);
     const char *bad[] = {"null ?? 0 || 1;", "null ?? 0 && 1;", "0 || null ?? 1;",
-                         "0 && null ?? 1;", "let a=0; a &&= 1;", "let a=0; a ||= 1;",
-                         "let a=0; a ?\?= 1;"};
+                         "0 && null ?? 1;"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
-    error_at("let a=0; a &&= 1;", SB_SCRIPT_SYNTAX, 11);
-    error_at("let a=0; a ||= 1;", SB_SCRIPT_SYNTAX, 11);
-    error_at("let a=0; a ?\?= 1;", SB_SCRIPT_SYNTAX, 11);
     error_at("1 & 2;", SB_SCRIPT_SYNTAX, 2);
     error_at("1 | 2;", SB_SCRIPT_SYNTAX, 2);
     number("let i=0; while (i<4 && true) {i=i+1;} if (i===4 ? true : false) i; else 0;", 4);
@@ -249,6 +245,48 @@ static void short_circuit(void) {
         assert(sb_script_run(nested, at, NULL, &result) ==
                (count == 127 ? SB_SCRIPT_OK : SB_SCRIPT_LIMIT));
     }
+}
+
+static void logical_assignments(void) {
+    number("let x=0; let n=0; let y=(x &&= (n=1)); x*100+n*10+y;", 0);
+    number("let x=2; let n=0; let y=(x &&= (n=3)); x*100+n*10+y;", 333);
+    number("let x=2; let n=0; let y=(x ||= (n=3)); x*100+n*10+y;", 202);
+    number("let x=0; let n=0; let y=(x ||= (n=3)); x*100+n*10+y;", 333);
+    number("let x=null; let y=(x ?\?= 7); x*10+y;", 77);
+    number("let x=0; let y=(x ?\?= 7); x*10+y;", 0);
+    number("let x; let y=(x ?\?= 7); x*10+y;", 77);
+    number("let x=0; let y=0; x ||= y ||= 4; x*10+y;", 44);
+    number("const x=0; let n=0; x &&= (n=1); n;", 0);
+    number("const x=1; let n=0; x ||= (n=1); n;", 0);
+    number("const x=0; let n=0; x ?\?= (n=1); n;", 0);
+    number("const x=0; let n=0; try{x ||= (n=3);}catch(e){} n;", 3);
+    number("let a={x:0}; let n=0; function get(){n++; return a;} let y=(get().x ||= 8); n*100+a.x*10+y;", 188);
+    number("let a={x:2}; let n=0; function get(){n++; return a;} let y=(get().x ||= missing); n*100+a.x*10+y;", 122);
+    number("let a={x:0}; let b={x:9}; let old=a; a.x ||= (a=b).x; old.x*10+b.x;", 99);
+    number("let a={x:2}; let n=0; a.x &&= (n=3); a.x*10+n;", 33);
+    number("let a={x:null}; a.x ?\?= 4; a.x;", 4);
+    number("let n=0; try{missing ||= (n=1);}catch(e){} n;", 0);
+    number("let n=0; try{let a=null; a.x ||= (n=1);}catch(e){} n;", 0);
+    (void)run("let x; {x ||= 1; let x;}", SB_SCRIPT_REFERENCE);
+    (void)run("const x=1; x &&= 2;", SB_SCRIPT_TYPE);
+    (void)run("const x=null; x ?\?= 2;", SB_SCRIPT_TYPE);
+    (void)run("let x=0; x ||= (1+);", SB_SCRIPT_SYNTAX);
+    (void)run("1 ||= 2;", SB_SCRIPT_SYNTAX);
+    (void)run("eval ||= 2;", SB_SCRIPT_SYNTAX);
+    sb_script_options opts = sb_script_defaults();
+    sb_script_result result;
+    const char *pressure = "function make(){return {x:0};}"
+        "function rhs(){let i=0; while(i<400){{let t={x:i}; i++;}} return 9;}"
+        "make().x ||= rhs();";
+    opts.memory_bytes = 24576;
+    assert(sb_script_run(pressure, strlen(pressure), &opts, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 9);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults();
+    const char *source = "let a={x:0}; a.x ||= 2;";
+    opts.tokens = 3;
+    assert(sb_script_run(source, strlen(source), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
 }
 
 static void classic_for(void) {
@@ -926,6 +964,7 @@ int main(void) {
     budget_boundaries();
     control_flow();
     short_circuit();
+    logical_assignments();
     classic_for();
     loop_control();
     functions();

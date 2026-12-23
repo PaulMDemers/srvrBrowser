@@ -100,7 +100,7 @@ static bool allocate_program(program *p) {
         if (p->tokens == s->limits.tokens)
             return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "token limit exceeded");
         ++p->tokens;
-        size_t instructions = t.kind == JS_FOR ? 9 : js_compound_operator(t.kind) ? 3 : 1;
+        size_t instructions = t.kind == JS_FOR ? 9 : (js_compound_operator(t.kind) || js_logical_assignment(t.kind)) ? 3 : 1;
         bool extra_binding = false;
         if (t.kind == JS_FOR) for_header = 1;
         else if (for_header == 1) {

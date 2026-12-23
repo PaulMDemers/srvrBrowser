@@ -271,18 +271,19 @@ bool js_next(js_state *s, js_token *out) {
             case ':': out->kind = JS_COLON; break;
             case '?':
                 if (p < length && source[p] == '?') {
-                    if (p + 1 < length && source[p + 1] == '=')
-                        return js_fail(s, SB_SCRIPT_SYNTAX, start, "unsupported operator");
                     ++p;
-                    out->kind = JS_COALESCE;
+                    if (p < length && source[p] == '=') { ++p; out->kind = JS_COALESCE_ASSIGN; }
+                    else out->kind = JS_COALESCE;
                 } else out->kind = JS_QUESTION;
                 break;
             case '&': case '|':
-                if (p >= length || source[p] != (char)c ||
-                    (p + 1 < length && source[p + 1] == '='))
+                if (p >= length || source[p] != (char)c)
                     return js_fail(s, SB_SCRIPT_SYNTAX, start, "unsupported operator");
                 ++p;
-                out->kind = c == '&' ? JS_AND : JS_OR;
+                if (p < length && source[p] == '=') {
+                    ++p;
+                    out->kind = c == '&' ? JS_AND_ASSIGN : JS_OR_ASSIGN;
+                } else out->kind = c == '&' ? JS_AND : JS_OR;
                 break;
             case '+': case '-': case '*': case '/': case '%':
                 if (p < length && source[p] == (char)c && (c == '+' || c == '-')) {
