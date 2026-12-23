@@ -692,7 +692,10 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
                 const char **slot = NULL;
                 int first_value = 0;
                 node = &doc->nodes[index];
-                if (same(input + a, ae - a, "id")) {
+                if (same(input + a, ae - a, "hidden")) {
+                    /* Until-found is not implemented; hide it as a fallback. */
+                    node->hidden = true;
+                } else if (same(input + a, ae - a, "id")) {
                     if (!saw_id) {
                         slot = &node->id;
                         first_value = 1;
@@ -883,7 +886,11 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
                     }
                 }
             }
-            if (!self && !void_tag(input + start, end - start)) {
+            /* HTML ignores the self-closing flag on non-void start tags.
+             * Keep the subset's existing handling for unsupported contexts,
+             * including foreign content, whose tree rules are not modeled. */
+            if (!void_tag(input + start, end - start) &&
+                (!self || !unsupported_raw(input + start, end - start))) {
                 if (depth + 1 >= stack_cap)
                     return sb_fail(view, "HTML depth limit exceeded");
                 stack[++depth] = index;

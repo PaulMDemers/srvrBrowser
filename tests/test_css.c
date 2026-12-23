@@ -747,6 +747,38 @@ int main(void) {
                               "color:rgb(1 2 3 / 0.9999999999999999);"
                               "color:rgb(1.,2,3); color:rgb(1,2,3 / 1);";
         assert(sb_style_document(&palette) == 0 && nodes[1].style.color == 0x112233);
+        nodes[3].text = "";
+        const struct { const char *value; unsigned rgb, transparency; } backgrounds[] = {
+            {"#1234", 0x112233, 187}, {"#12345680", 0x123456, 127},
+            {"#abcd", 0xaabbcc, 34}, {"rgb(10 20 30 / .5)", 0x0a141e, 127},
+            {"rgba(10, 20, 30, 25%)", 0x0a141e, 191},
+            {"rgb(10 20 30 / -20%)", 0x0a141e, 255},
+            {"rgba(10,20,30,2)", 0x0a141e, 0},
+            {"rgb(10 20 30 / 0.001)", 0x0a141e, 255},
+            {"transparent", 0, 255}, {"red", 0xff0000, 0}
+        };
+        for (size_t i = 0; i < sizeof backgrounds / sizeof backgrounds[0]; ++i) {
+            char declaration[128];
+            snprintf(declaration, sizeof declaration, "background-color:%s", backgrounds[i].value);
+            nodes[1].inline_css = declaration;
+            assert(sb_style_document(&palette) == 0);
+            assert(nodes[1].style.background == backgrounds[i].rgb &&
+                   nodes[1].style.background_transparency == backgrounds[i].transparency &&
+                   nodes[1].style.has_background == (backgrounds[i].transparency != 255));
+        }
+        nodes[1].inline_css = "background:red; background:transparent;"
+                              "background:#12345z; background:rgb(1 2 3 / nope)";
+        assert(sb_style_document(&palette) == 0 && !nodes[1].style.has_background &&
+               nodes[1].style.background_transparency == 255);
+        nodes[1].inline_css = "background:#1238; background-color:blue";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.has_background &&
+               nodes[1].style.background == 0x0000ff && !nodes[1].style.background_transparency);
+        nodes[1].inline_css = "background:rgba(1,2,3,.5) !important; background:transparent";
+        assert(sb_style_document(&palette) == 0 && nodes[1].style.has_background &&
+               nodes[1].style.background == 0x010203 && nodes[1].style.background_transparency == 127);
+        nodes[1].inline_css = "background:red; background:transparent !important; background:blue";
+        assert(sb_style_document(&palette) == 0 && !nodes[1].style.has_background &&
+               nodes[1].style.background_transparency == 255);
         for (size_t i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i) {
             char declaration[80];
             assert(snprintf(declaration, sizeof(declaration), "color:%s", colors[i].name) > 0);

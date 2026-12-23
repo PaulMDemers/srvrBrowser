@@ -77,6 +77,40 @@ int main(void) {
         assert(!strcmp(doc.nodes[find(&doc, "h1")].inline_css, "display:inline"));
         sb_release(&doc.arena);
     }
+    {
+        const char *html = "<div id=outer/><span id=inner/>text<b>bold</b></span>tail</div>"
+                           "<img src=picture/><span id=after>after</span>";
+        doc = document(&view, html, strlen(html));
+        size_t outer = by_id(&doc, "outer/"), inner = by_id(&doc, "inner/");
+        size_t img = find(&doc, "img"), after = by_id(&doc, "after");
+        assert(doc.nodes[inner].parent == outer);
+        assert(!strcmp(child_text(&doc, inner), "text"));
+        assert(doc.nodes[find(&doc, "b")].parent == inner);
+        assert(!strcmp(doc.nodes[img].src, "picture/"));
+        assert(doc.nodes[after].parent == find(&doc, "body"));
+        sb_release(&doc.arena);
+    }
+    {
+        const char *html = "<div id='outer'/><span id='inner'/>text</span>tail</div>"
+                           "<area><base><br/><col><embed><hr><img><input><link><meta>"
+                           "<param><source><track><wbr><span id=end>end</span>";
+        doc = document(&view, html, strlen(html));
+        size_t outer = by_id(&doc, "outer"), inner = by_id(&doc, "inner");
+        assert(doc.nodes[inner].parent == outer);
+        assert(!strcmp(child_text(&doc, inner), "text"));
+        assert(doc.nodes[by_id(&doc, "end")].parent == find(&doc, "body"));
+        sb_release(&doc.arena);
+    }
+    {
+        const char *html = "<div id=a hidden></div><div id=b hidden=''></div>"
+                           "<div id=c hidden=false></div><div id=d hidden=hidden></div>"
+                           "<div id=e hidden=until-found hidden=false></div><div id=f></div>";
+        doc = document(&view, html, strlen(html));
+        assert(doc.nodes[by_id(&doc, "a")].hidden && doc.nodes[by_id(&doc, "b")].hidden);
+        assert(doc.nodes[by_id(&doc, "c")].hidden && doc.nodes[by_id(&doc, "d")].hidden);
+        assert(doc.nodes[by_id(&doc, "e")].hidden && !doc.nodes[by_id(&doc, "f")].hidden);
+        sb_release(&doc.arena);
+    }
     doc = document(&view, "< hello", 7);
     assert(!strcmp(child_text(&doc, find(&doc, "body")), "<"));
     sb_release(&doc.arena);

@@ -29,6 +29,7 @@ typedef struct {
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     bool has_background;
+    uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
     bool pre, border_box, overflow_wrap;
     /* 0 means auto/unconstrained, positive px, negative percent, INT_MIN zero. */
     int width, max_width;
@@ -74,7 +75,7 @@ typedef struct {
     size_t form;
     bool form_override, required, novalidate, readonly;
     size_t labeled_control;
-    bool checkbox, checked, disabled;
+    bool checkbox, checked, disabled, hidden;
     bool list_reversed, has_list_number;
     int list_number;
     sb_field *field;
@@ -113,6 +114,7 @@ typedef struct {
     uint32_t color;
     union { int font_size; int clip_inset; }; /* text font size or clip-to-border top */
     bool fully_clipped; /* text outside all visible pixels of the document */
+    uint8_t transparency; /* SB_FILL only. Borders and other solid fills use zero. */
     const char *text;
     size_t node, link;
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */

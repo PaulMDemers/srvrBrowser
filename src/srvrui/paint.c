@@ -406,6 +406,34 @@ static int paint_charge(sb_paint_budget *budget, uint64_t amount) {
 static bool paint_draw_op(sb_op op) {
     return op == SB_FILL || op == SB_TEXT || op == SB_IMAGE || sb_control_op(op);
 }
+
+/* Source-over on SrvrUI's opaque RGB surface. Round once per channel. */
+static uint32_t composite(uint32_t src, uint32_t dst, unsigned transparency) {
+    unsigned alpha = 255 - transparency;
+    uint32_t rgb = 0;
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        unsigned s = (src >> shift) & 255, d = (dst >> shift) & 255;
+        rgb |= ((s * alpha + d * transparency + 127) / 255) << shift;
+    }
+    return rgb;
+}
+
+static void fill_visible(struct desk_canvas *canvas, struct desk_rect visible,
+                         const sb_command *cmd) {
+    if (!cmd->transparency) {
+        desk_fill(canvas, visible, cmd->color);
+        return;
+    }
+    if (cmd->transparency == 255) return;
+    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
+    for (int y = 0; y < r.h; ++y) {
+        uint32_t *row = canvas->pixels + (size_t)(r.y + y) * canvas->stride + r.x;
+        for (int x = 0; x < r.w; ++x)
+            row[x] = composite(cmd->color, row[x], cmd->transparency);
+    }
+    canvas->pixel_writes += (uint64_t)r.w * r.h;
+}
+
 int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struct desk_rect frame,
                              int scroll_y, sb_paint_budget *budget) {
     if (!v || !canvas || frame.w <= 0 || frame.h <= 0 || frame.w != v->layout.width || scroll_y < 0)
@@ -421,8 +449,10 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
         goto done;
     }
     uint32_t background = 0xffffff;
-    if (v->layout.canvas_source && v->layout.canvas_source <= v->doc.count)
-        background = v->doc.nodes[v->layout.canvas_source - 1].style.background;
+    if (v->layout.canvas_source && v->layout.canvas_source <= v->doc.count) {
+        const sb_style *style = &v->doc.nodes[v->layout.canvas_source - 1].style;
+        background = composite(style->background, background, style->background_transparency);
+    }
     desk_fill(canvas, frame, background);
     for (size_t i = 0; i < v->layout.count; i++) {
         const sb_command *cmd = sb_paint_at(&v->layout, i);
@@ -454,7 +484,7 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
             canvas->clip = visible;
         } else if (cmd->op == SB_FILL) {
             if (visible.w)
-                desk_fill(canvas, visible, cmd->color);
+                fill_visible(canvas, visible, cmd);
         } else if (cmd->op == SB_IMAGE && visible.w > 0 && visible.h > 0 &&
                    cmd->node < v->doc.count) {
             draw_image(canvas, &v->doc.nodes[cmd->node], r, visible,

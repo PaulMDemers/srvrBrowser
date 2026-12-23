@@ -409,8 +409,12 @@ static int color_number(const char **cursor, int64_t *out, int *percent) {
     return 1;
 }
 
-/* The renderer stores RGB only: accept alpha only when it clamps to opaque. */
-static int rgb_value(const char *s, int *out) {
+/* Background declarations carry transparency in the high byte until applied. */
+static int background_value(int rgb, int transparency) {
+    int64_t packed = (int64_t)rgb + (int64_t)transparency * 0x1000000;
+    return (int)(packed >= INT64_C(0x80000000) ? packed - INT64_C(0x100000000) : packed);
+}
+static int rgb_value(const char *s, int background, int *out) {
     const char *p = s;
     if ((!css_word(&p, "rgb") && !css_word(&p, "rgba")) || *p++ != '(') return 0;
     int channels[3], comma = -1, first_percent = -1;
@@ -434,16 +438,22 @@ static int rgb_value(const char *s, int *out) {
             if (next_comma) ++p;
         }
     }
+    int transparency = 0;
     if (*p == (comma ? ',' : '/')) {
         ++p;
         while (ws(*p)) ++p;
         int64_t alpha; int percent;
-        if (!color_number(&p, &alpha, &percent) ||
-            alpha < (percent ? 100 : 1) * COLOR_SCALE) return 0;
+        if (!color_number(&p, &alpha, &percent)) return 0;
+        int64_t max = (percent ? 100 : 1) * COLOR_SCALE;
+        if (!background && alpha < max) return 0;
+        if (alpha < 0) alpha = 0;
+        if (alpha > max) alpha = max;
+        transparency = 255 - (int)((alpha * 255 + max / 2) / max);
         while (ws(*p)) ++p;
     }
     if (*p++ != ')' || *p) return 0;
-    *out = (channels[0] << 16) | (channels[1] << 8) | channels[2];
+    *out = background_value((channels[0] << 16) | (channels[1] << 8) | channels[2],
+                            transparency);
     return 1;
 }
 
@@ -464,13 +474,26 @@ static int value(int prop, const char *s, int *out) {
                 return 1;
             }
         }
-        if (rgb_value(s, out)) return 1;
+        if (prop == BACKGROUND && eq_ascii(s, "transparent")) {
+            *out = background_value(0, 255);
+            return 1;
+        }
+        if (rgb_value(s, prop == BACKGROUND, out)) return 1;
         int n = 0;
         size_t length = strlen(s);
         if ((length != 4 && length != 5 && length != 7 && length != 9) || *s != '#')
             return 0;
-        if ((length == 5 && hex(s[4]) != 15) ||
-            (length == 9 && (hex(s[7]) != 15 || hex(s[8]) != 15))) return 0;
+        int alpha = 255;
+        if (length == 5) {
+            int h = hex(s[4]);
+            if (h < 0) return 0;
+            alpha = h * 17;
+        } else if (length == 9) {
+            int hi = hex(s[7]), lo = hex(s[8]);
+            if (hi < 0 || lo < 0) return 0;
+            alpha = hi * 16 + lo;
+        }
+        if (prop != BACKGROUND && alpha != 255) return 0;
         size_t rgb_length = length <= 5 ? 4 : 7;
         for (size_t i = 1; i < rgb_length; ++i) {
             int h = hex(s[i]);
@@ -478,7 +501,7 @@ static int value(int prop, const char *s, int *out) {
                 return 0;
             n = rgb_length == 4 ? n * 256 + h * 17 : n * 16 + h;
         }
-        *out = n;
+        *out = background_value(n, 255 - alpha);
         return 1;
     }
     if (prop == DISPLAY) {
@@ -1371,8 +1394,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->color = (uint32_t)d->value;
             break;
         case BACKGROUND:
-            s->background = (uint32_t)d->value;
-            s->has_background = true;
+            s->background = (uint32_t)d->value & UINT32_C(0xffffff);
+            s->background_transparency = (uint8_t)((uint32_t)d->value >> 24);
+            s->has_background = s->background_transparency != 255;
             break;
         case DISPLAY:
             s->flex_row = d->value == DISPLAY_FLEX;
@@ -1557,6 +1581,9 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             }
             if (!strcmp(n->tag, "a") && n->href)
                 s->color = 0x1459aa;
+            /* The HTML hidden state supplies a default that author display can override. */
+            if (n->hidden)
+                s->display = SB_NONE;
             for (r = rules; r; r = r->next) {
                 int matched = matches(doc, i, r, view, budget);
                 if (matched < 0)

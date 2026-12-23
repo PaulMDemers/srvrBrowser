@@ -1,0 +1,116 @@
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <srvr_browser/srvrui.h>
+
+/* With alpha 128, red over #204060 is #902030; blue over that is
+ * #481098. These references use the specified nearest-integer blending. */
+static const char translucent[] =
+    "<style>body{background:#204060}"
+    ".outer{height:36px;padding:4px;background:#ff000080;overflow:hidden}"
+    ".inner{height:60px;background:rgba(0,0,255,.5)}"
+    ".clear{height:18px;background:red;background:transparent}</style>"
+    "<div class=outer><div class=inner></div></div><div class=clear></div>";
+static const char opaque[] =
+    "<style>body{background:#204060}"
+    ".outer{height:36px;padding:4px;background:#902030;overflow:hidden}"
+    ".inner{height:60px;background:#481098}"
+    ".clear{height:18px}</style>"
+    "<div class=outer><div class=inner></div></div><div class=clear></div>";
+
+static sb_view *load(const char *html) {
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 48));
+    return v;
+}
+
+static void compare(sb_view *actual, sb_view *reference, unsigned scale, int scroll, int clipped,
+                    int nested) {
+    enum { WIDTH = 56, HEIGHT = 50 };
+    const int stride = WIDTH * (int)scale + 7;
+    const int rows = HEIGHT * (int)scale;
+    const size_t count = (size_t)stride * rows;
+    uint32_t *a = malloc(count * sizeof *a), *b = malloc(count * sizeof *b);
+    assert(a && b);
+    for (size_t i = 0; i < count; ++i) a[i] = b[i] = 0xaaaaaaaa;
+    struct desk_canvas ca, cb;
+    struct desk_rect frame = {3, 2, 48, 40};
+    assert(!desk_canvas_init_scaled(&ca, a, WIDTH, HEIGHT, stride, scale));
+    assert(!desk_canvas_init_scaled(&cb, b, WIDTH, HEIGHT, stride, scale));
+    if (clipped) {
+        desk_clip(&ca, (struct desk_rect){5, 6, 25, 20});
+        desk_clip(&cb, (struct desk_rect){5, 6, 25, 20});
+    }
+    struct desk_rect before = ca.clip;
+    assert(!sb_srvrui_paint(actual, &ca, frame, scroll));
+    assert(!sb_srvrui_paint(reference, &cb, frame, scroll));
+    assert(!memcmp(&before, &ca.clip, sizeof before));
+    assert(!memcmp(a, b, count * sizeof *a));
+    assert(ca.pixel_writes == cb.pixel_writes);
+    if (!clipped && nested && scroll == 0) {
+        assert(a[(3 * scale) * stride + 4 * scale] == 0x902030);
+        assert(a[(7 * scale) * stride + 8 * scale] == 0x481098);
+    }
+    if (!clipped && nested && scroll == 9)
+        assert(a[(38 * scale) * stride + 8 * scale] == 0x204060);
+    if (!clipped && !nested && scroll == 0)
+        assert(a[(2 * scale) * stride + 3 * scale] == 0xff0000);
+    int changed = 0;
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < stride; ++x) {
+            int lx = x / (int)scale, ly = y / (int)scale;
+            int in_frame = lx >= 3 && lx < 51 && ly >= 2 && ly < 42;
+            int in_clip = !clipped || (lx >= 5 && lx < 30 && ly >= 6 && ly < 26);
+            if (x >= WIDTH * (int)scale || !in_frame || !in_clip)
+                assert(a[y * stride + x] == 0xaaaaaaaa);
+            else if (a[y * stride + x] != 0xaaaaaaaa)
+                ++changed;
+        }
+    }
+    assert(changed > 0);
+    free(a);
+    free(b);
+}
+
+/* A propagated root or body background is painted once over white, including
+ * outside the document. Half-transparent red over white is #ff7f7f. */
+static void canvas_case(const char *html) {
+    sb_view *v = load(html);
+    uint32_t pixels[48 * 64];
+    struct desk_canvas canvas;
+    assert(sb_view_height(v) >= 20);
+    assert(!desk_canvas_init(&canvas, pixels, 48, 64, 48));
+    assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
+    assert(pixels[0] == 0xff7f7f && pixels[10 * 48 + 24] == 0xff7f7f &&
+           pixels[63 * 48 + 47] == 0xff7f7f);
+    assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 999));
+    assert(pixels[0] == 0xff7f7f && pixels[63 * 48 + 47] == 0xff7f7f);
+    sb_view_destroy(v);
+}
+
+int main(void) {
+    sb_view *a = load(translucent), *b = load(opaque);
+    compare(a, b, 1, 0, 0, 1);
+    compare(a, b, 2, 9, 0, 1);
+    compare(a, b, 2, 9, 1, 1);
+    sb_view_destroy(a);
+    sb_view_destroy(b);
+    a = load("<style>body{background:#204060}div{height:32px;border:2px solid red;"
+             "background:#ff000080}span{background:#ff000080}</style>"
+             "<div><span>Ink</span></div>");
+    b = load("<style>body{background:#204060}div{height:32px;border:2px solid red;"
+             "background:#902030}span{background:#c81018}</style>"
+             "<div><span>Ink</span></div>");
+    compare(a, b, 1, 0, 0, 0);
+    compare(a, b, 2, 9, 1, 0);
+    sb_view_destroy(a);
+    sb_view_destroy(b);
+    canvas_case("<style>html{background:#ff000080}div{height:20px}</style>"
+                "<body><div></div></body>");
+    canvas_case("<style>html{background:transparent}body{background:rgba(255,0,0,.5)}</style>"
+                "<body><div style='height:20px'></div></body>");
+    puts("Alpha paint tests passed");
+    return 0;
+}

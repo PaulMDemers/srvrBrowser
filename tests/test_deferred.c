@@ -81,6 +81,9 @@ int main(void) {
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) check(invalid[i], NULL);
     check("<!-- <script src=a defer></script> --><script src=b defer></script>", "b");
     check("<!doctype html><script src=a defer></script>", "a");
+    check("<div/><span/>text</span></div><script src=a defer></script>", "a");
+    check("<svg/><script src=a defer></script>", NULL);
+    check("<script src=a defer /></script>", NULL);
     {
         sb_view view = {0};
         view.limits = sb_default_limits();
@@ -118,6 +121,7 @@ int main(void) {
     same_tree("<script title='> </script> <p>bad' src='a' defer></script><p>good</p>", "good");
     same_tree("<script title='unterminated > <p>bad</script><p>good</p>", NULL);
     same_tree("<script src=a defer></script><script src=b defer></script><p>good</p>", "good");
+    same_tree("<div/><span/><p>good</p></span></div><script src=a defer></script>", "good");
     char long_src[1200];
     size_t n = 0;
     memcpy(long_src + n, "<script src='", 13); n += 13;

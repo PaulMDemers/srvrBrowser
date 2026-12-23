@@ -15,34 +15,35 @@ typedef struct {
     uint32_t left, right; /* Guard against a blank or incorrectly painted reference. */
     int width, height;
 } pair;
+#define GREEN_SQUARE(test) \
+    {"css/css-color/" test ".html", "css/css-color/greensquare-ref.html", \
+     PASS, NULL, 0x008000, 0x008000, 192, 192}
 static const pair cases[] = {
     /* CSS Color 4 uses two 12em by 6em blocks against a 12em square.
      * Check the actual colored area as well as equality: ignoring em
      * dimensions on both pages must not produce a passing blank result. */
-    {"css/css-color/hex-001.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/hex-002.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
+    GREEN_SQUARE("hex-001"),
+    GREEN_SQUARE("hex-002"),
     {"css/css-color/hex-003.html", "css/css-color/hex-003-ref.html",
      PASS, NULL, 0x007700, 0x007700, 192, 192},
     {"css/css-color/hex-004.html", "css/css-color/hex-003-ref.html",
      PASS, NULL, 0x007700, 0x007700, 192, 192},
-    {"css/css-color/rgb-001.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/rgb-002.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/rgb-003.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/rgb-004.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/rgb-005.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/rgb-006.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/rgb-007.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
-    {"css/css-color/rgb-008.html", "css/css-color/greensquare-ref.html",
-     PASS, NULL, 0x008000, 0x008000, 192, 192},
+    GREEN_SQUARE("rgb-001"),
+    GREEN_SQUARE("rgb-002"),
+    GREEN_SQUARE("rgb-003"),
+    GREEN_SQUARE("rgb-004"),
+    GREEN_SQUARE("rgb-005"),
+    GREEN_SQUARE("rgb-006"),
+    GREEN_SQUARE("rgb-007"),
+    GREEN_SQUARE("rgb-008"),
+    GREEN_SQUARE("rgba-001"),
+    GREEN_SQUARE("rgba-002"),
+    GREEN_SQUARE("rgba-003"),
+    GREEN_SQUARE("rgba-004"),
+    GREEN_SQUARE("rgba-005"),
+    GREEN_SQUARE("rgba-006"),
+    GREEN_SQUARE("rgba-007"),
+    GREEN_SQUARE("rgba-008"),
     {"css/css-flexbox/display-flex-001.htm", "css/css-flexbox/reference/align-content-001-ref.html",
      PASS, NULL, 0x008000, 0x008000, 300, 100},
     {"css/css-flexbox/flex-001.htm", "css/css-flexbox/reference/justify-content-001-ref.html",
@@ -56,6 +57,7 @@ static const pair cases[] = {
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
      SKIP, "XHTML reference requires XML and CDATA", 0, 0, 0, 0}
 };
+#undef GREEN_SQUARE
 
 static void render(const char *root, const char *path, uint32_t *pixels) {
     char filename[4096], bytes[65536];

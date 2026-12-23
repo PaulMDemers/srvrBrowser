@@ -120,6 +120,19 @@ static void canvas_backgrounds(sb_view *v) {
     }
 }
 
+static void hidden_elements(sb_view *v) {
+    const char *html = "<style>.shown{display:block}</style>"
+                       "<div hidden>secret <a href='#hidden'>hiddenlink</a></div>"
+                       "<p hidden=false>missing</p>"
+                       "<div hidden class=shown>revealed <a href='#shown'>shownlink</a></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 320));
+    assert(!word(v, "secret") && !word(v, "hiddenlink") && !word(v, "missing"));
+    assert(word(v, "revealed") && word(v, "shownlink"));
+    size_t link = sb_view_focus_next(v, 0);
+    assert(link && link == word(v, "shownlink")->link);
+    assert(sb_view_focus_next(v, 0) == link);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     FILE *file = fopen(argv[1], "rb");
@@ -167,6 +180,7 @@ int main(int argc, char **argv) {
         for (int x = 40; x < 48; x++)
             assert(pixels[y * 48 + x] == 0x103050);
     canvas_backgrounds(v);
+    hidden_elements(v);
     sb_view_destroy(v);
     return 0;
 }

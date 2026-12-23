@@ -188,6 +188,12 @@ static int emit_rect(sb_layout *l, sb_op op, int x, int y, int w, int h,
     c->color = color; c->node = node;
     return 0;
 }
+static int emit_background(sb_layout *l, const sb_style *style, size_t node,
+                           int x, int y, int w, int h) {
+    if (emit_rect(l, SB_FILL, x, y, w, h, style->background, node)) return -1;
+    l->commands[l->count - 1].transparency = style->background_transparency;
+    return 0;
+}
 static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offset) {
     const sb_node *n = &f->doc->nodes[p->node];
     int x, top, height, edge;
@@ -209,8 +215,8 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
     }
     for (i = count; i > 0; --i) {
         size_t index = ancestors[i - 1];
-        if (emit_rect(f->layout, SB_FILL, x, top, p->metrics.width, height,
-                      f->doc->nodes[index].style.background, index)) return -1;
+        if (emit_background(f->layout, &f->doc->nodes[index].style, index,
+                            x, top, p->metrics.width, height)) return -1;
     }
     if (p->image) {
         int bx, by, ix, iy, right, bottom;
@@ -220,8 +226,8 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
             add(f->layout, bx, p->image->edge_x, &ix) ||
             signed_coordinate(f->layout, (int64_t)by + p->image->edge_y, &iy)) return -1;
         if (n->style.has_background && f->layout->canvas_source != p->node + 1 &&
-            emit_rect(f->layout, SB_FILL, bx, by, p->image->box_width, p->image->box_height,
-                      n->style.background, p->node)) return -1;
+            emit_background(f->layout, &n->style, p->node,
+                            bx, by, p->image->box_width, p->image->box_height)) return -1;
         if (b) {
             if (add(f->layout, bx, p->image->box_width - b, &right) ||
                 signed_coordinate(f->layout, (int64_t)by + p->image->box_height - b, &bottom)) return -1;
@@ -1405,7 +1411,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         add(l, box_y, border, &inner_y) || add(l, inner_y, padding[0], &inner_y)) return -1;
     if (style->has_background && l->canvas_source != node + 1) {
         fill = l->count;
-        if (emit_rect(l, SB_FILL, box_x, box_y, outer_width, 0, style->background, node)) return -1;
+        if (emit_background(l, style, node, box_x, box_y, outer_width, 0)) return -1;
     }
     for (i = 0; i < 4 && border; ++i) {
         sides[i] = l->count;
