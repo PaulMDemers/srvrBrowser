@@ -212,6 +212,14 @@ int main(void) {
     compare(a, b, 2, 9, 0, 1);
     compare(a, b, 2, 9, 1, 1);
     sb_view_destroy(a);
+    a = load("<style>body{background:#204060}"
+             ".outer{height:36px;padding:4px;background:hsl(1turn 100% 50% / 5e-1);overflow:hidden}"
+             ".inner{height:60px;background:hwb(-120deg 0% 0% / 50%)}"
+             ".clear{height:18px;background:coral;background:hsl(none 0 0 / none)}</style>"
+             "<div class=outer><div class=inner></div></div><div class=clear></div>");
+    compare(a, b, 1, 0, 0, 1);
+    compare(a, b, 2, 9, 1, 1);
+    sb_view_destroy(a);
     sb_view_destroy(b);
     a = load("<style>body{background:#204060}div{height:32px;border:2px solid red;"
              "background:#ff000080}span{background:#ff000080}</style>"

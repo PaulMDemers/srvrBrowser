@@ -1582,6 +1582,9 @@ int main(void) {
             {"rgb(0 128.0 0)", 0x008000}, {"rgb(0% 50% 0% / 1.0)", 0x008000},
             {"rgba(0, 128.0, 0, 100%)", 0x008000}, {"rgba(0 128 0 / 2)", 0x008000},
             {"#070F", 0x007700}, {"#008000FF", 0x008000},
+            {"rgb(none 1.28e2 none)", 0x008000},
+            {"rgba(1e2%,5E+1%,.5e2%,10e-1)", 0xff8080},
+            {"rgb(1e9999999999 1e-9999999999 0e999999)", 0xff0000},
             {"rgb(1.5 .5 0)", 0x020100},
             {"rgb(0.1960784% 0 0)", 0x000000},
             {"rgb(0.1960785% 0 0)", 0x010000},
@@ -1597,6 +1600,8 @@ int main(void) {
         nodes[1].inline_css = "color:#123; color:#070e; color:#008000fe;"
                               "color:rgb(1 2 3 / 99%); color:rgba(1,2,3,.9);"
                               "color:rgb(1 2 3 / 0.9999999999999999);"
+                              "color:rgb(none,1,2); color:rgba(1,2,3,none);"
+                              "color:rgb(1e- 2 3); color:rgb(1 2 3 / 1e);"
                               "color:rgb(1.,2,3); color:rgb(1,2,3 / 1);";
         assert(sb_style_document(&palette) == 0 && nodes[1].style.color == 0x112233);
         nodes[3].text = "";
@@ -1607,6 +1612,8 @@ int main(void) {
             {"rgb(10 20 30 / -20%)", 0x0a141e, 255},
             {"rgba(10,20,30,2)", 0x0a141e, 0},
             {"rgb(10 20 30 / 0.001)", 0x0a141e, 255},
+            {"rgb(none 12 24 / none)", 0x000c18, 255},
+            {"hsl(240 100% 50% / 5e-1)", 0x0000ff, 127},
             {"transparent", 0, 255}, {"red", 0xff0000, 0}
         };
         for (size_t i = 0; i < sizeof backgrounds / sizeof backgrounds[0]; ++i) {
@@ -1624,6 +1631,8 @@ int main(void) {
                nodes[1].style.background_transparency == 255);
         const struct { const char *color; unsigned rgb, transparency; } borders[] = {
             {"#abcd", 0xaabbcc, 34}, {"#12345680", 0x123456, 127},
+            {"hwb(120 0% 0% / 25%)", 0x00ff00, 191},
+            {"RebeccaPurple", 0x663399, 0},
             {"#ffffff00", 0xffffff, 255}, {"transparent", 0, 255},
             {"rgba(10, 20, 30, 25%)", 0x0a141e, 191},
             {"rgb(1 2 3 / -2)", 0x010203, 255}, {"rgb(1 2 3 / 2)", 0x010203, 0}

@@ -1,5 +1,6 @@
 #include "core/internal.h"
 #include "css/positions.h"
+#include "css/color.h"
 #include <ctype.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -560,32 +561,46 @@ static void computed_line(sb_style *style, int raw, int root_font) {
     }
 }
 
-/* Keep fourteen fractional digits, truncating further digits after consuming them.
- * Saturate the integer part at 10000, above every supported clamp threshold. */
+/* Retain fourteen decimal places after shifting the decimal point. Only
+ * eighteen significant digits are needed before the channel saturates.
+ * Avoid locale-dependent conversion and loops proportional to an exponent. */
 #define COLOR_SCALE INT64_C(100000000000000)
 static int color_number(const char **cursor, int64_t *out, int *percent) {
     const char *p = *cursor;
-    int negative = 0, digits = 0;
-    int64_t n = 0, fraction = 0, place = COLOR_SCALE / 10;
+    int negative = 0, digits = 0, point = 0;
+    int64_t n = 0, shift = 14;
     if (*p == '+' || *p == '-') negative = *p++ == '-';
-    while (*p >= '0' && *p <= '9') {
-        digits = 1;
-        if (n < 10000) { n = n * 10 + (*p - '0'); if (n > 10000) n = 10000; }
-        ++p;
-    }
-    if (*p == '.') {
-        ++p;
-        if (*p < '0' || *p > '9') return 0;
-        while (*p >= '0' && *p <= '9') {
-            digits = 1;
-            fraction += (*p++ - '0') * place;
-            place /= 10;
+    for (;;) {
+        if (*p == '.' && !point) {
+            ++p;
+            if (*p < '0' || *p > '9') return 0;
+            point = 1;
         }
+        if (*p < '0' || *p > '9') break;
+        digits = 1;
+        if (n < INT64_C(100000000000000000)) {
+            n = n * 10 + (*p - '0');
+            if (point) --shift;
+        } else if (!point) ++shift;
+        ++p;
     }
     if (!digits) return 0;
+    if (*p == 'e' || *p == 'E') {
+        ++p;
+        int sign = 1;
+        if (*p == '+' || *p == '-') sign = *p++ == '-' ? -1 : 1;
+        if (*p < '0' || *p > '9') return 0;
+        int64_t exponent = 0;
+        do {
+            if (exponent < INT_MAX) exponent = exponent * 10 + (*p - '0');
+            ++p;
+        } while (*p >= '0' && *p <= '9');
+        shift += sign * exponent;
+    }
+    while (n && shift < 0) { n /= 10; ++shift; }
+    while (n && shift > 0 && n < 1000 * COLOR_SCALE) { n *= 10; --shift; }
     *percent = *p == '%';
     if (*percent) ++p;
-    n = n * COLOR_SCALE + fraction;
     *out = negative ? -n : n;
     *cursor = p;
     return 1;
@@ -603,7 +618,10 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
     for (int i = 0; i < 3; ++i) {
         while (ws(*p)) ++p;
         int64_t n; int percent;
-        if (!color_number(&p, &n, &percent)) return 0;
+        int missing = css_word(&p, "none");
+        if (missing) { n = 0; percent = 0; }
+        else if (!color_number(&p, &n, &percent)) return 0;
+        if (missing && comma == 1) return 0;
         if (i == 0) first_percent = percent;
         if (comma == 1 && percent != first_percent) return 0;
         int64_t max = (percent ? 100 : 255) * COLOR_SCALE;
@@ -615,17 +633,25 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
         while (ws(*p)) { spaced = 1; ++p; }
         if (i < 2) {
             int next_comma = *p == ',';
+            if (missing && next_comma) return 0;
             if (comma < 0) comma = next_comma;
             if (comma != next_comma || (!next_comma && !spaced)) return 0;
             if (next_comma) ++p;
         }
     }
+    int rgb = (channels[0] << 16) | (channels[1] << 8) | channels[2];
+    return sb_css_finish_color(p, comma, allow_transparency, rgb, out);
+}
+
+int sb_css_finish_color(const char *p, int comma, int allow_transparency, int rgb, int *out) {
+    while (ws(*p)) ++p;
     int transparency = 0;
     if (*p == (comma ? ',' : '/')) {
         ++p;
         while (ws(*p)) ++p;
         int64_t alpha; int percent;
-        if (!color_number(&p, &alpha, &percent)) return 0;
+        if (!comma && css_word(&p, "none")) { alpha = 0; percent = 0; }
+        else if (!color_number(&p, &alpha, &percent)) return 0;
         int64_t max = (percent ? 100 : 1) * COLOR_SCALE;
         if (!allow_transparency && alpha < max) return 0;
         if (alpha < 0) alpha = 0;
@@ -634,8 +660,7 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
         while (ws(*p)) ++p;
     }
     if (*p++ != ')' || *p) return 0;
-    *out = paint_color_value((channels[0] << 16) | (channels[1] << 8) | channels[2],
-                            transparency);
+    *out = paint_color_value(rgb, transparency);
     return 1;
 }
 
@@ -752,28 +777,12 @@ static int value(int prop, const char *s, int *out) {
     if (prop == BORDER) return border_width_value(s, out);
     if (prop == BORDER_STYLE) return border_style_value(s, out);
     if (prop == COLOR || prop == BACKGROUND || prop == BORDER_COLOR) {
-        static const struct {
-            const char *name;
-            int rgb;
-        } named[] = {{"black", 0x000000},  {"silver", 0xc0c0c0},  {"gray", 0x808080},
-                     {"white", 0xffffff},  {"maroon", 0x800000},  {"red", 0xff0000},
-                     {"purple", 0x800080}, {"fuchsia", 0xff00ff}, {"green", 0x008000},
-                     {"lime", 0x00ff00},   {"olive", 0x808000},   {"yellow", 0xffff00},
-                     {"navy", 0x000080},   {"blue", 0x0000ff},    {"teal", 0x008080},
-                     {"aqua", 0x00ffff},   {"orange", 0xffa500},  {"gold", 0xffd700},
-                     {"pink", 0xffc0cb},   {"lightblue", 0xadd8e6},
-                     {"lightgray", 0xd3d3d3}, {"lightgreen", 0x90ee90}};
-        for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i) {
-            if (eq_ascii(s, named[i].name)) {
-                *out = named[i].rgb;
-                return 1;
-            }
-        }
+        if (sb_css_named_color(s, out)) return 1;
         if (prop != COLOR && eq_ascii(s, "transparent")) {
             *out = paint_color_value(0, 255);
             return 1;
         }
-        if (rgb_value(s, prop != COLOR, out)) return 1;
+        if (rgb_value(s, prop != COLOR, out) || sb_css_hue(s, prop != COLOR, out)) return 1;
         int n = 0;
         size_t length = strlen(s);
         if ((length != 4 && length != 5 && length != 7 && length != 9) || *s != '#')

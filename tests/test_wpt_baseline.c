@@ -23,6 +23,9 @@ static void order_stripes(const pair *p, const uint32_t *reference, int height);
 static void order_columns(const pair *p, const uint32_t *reference, int height);
 static void order_text(const pair *p, const uint32_t *reference, int height);
 static void selector_text(const pair *p, const uint32_t *reference, int height);
+static void hue_bands(const pair *p, const uint32_t *reference, int height);
+static void hue_angle_bands(const pair *p, const uint32_t *reference, int height);
+static void solid_rectangle(const pair *p, const uint32_t *reference, int height);
 struct pair {
     const char *test, *reference;
     result baseline;
@@ -167,6 +170,39 @@ static const pair cases[] = {
     GREEN_SQUARE("currentcolor-002"),
     GREEN_SQUARE("hex-001"),
     GREEN_SQUARE("hex-002"),
+    GREEN_SQUARE("hsl-001"),
+    GREEN_SQUARE("hsl-002"),
+    GREEN_SQUARE("hsl-003"),
+    GREEN_SQUARE("hsl-004"),
+    GREEN_SQUARE("hsl-005"),
+    GREEN_SQUARE("hsl-006"),
+    GREEN_SQUARE("hsl-007"),
+    GREEN_SQUARE("hsl-008"),
+    GREEN_SQUARE("hsla-001"),
+    GREEN_SQUARE("hsla-002"),
+    GREEN_SQUARE("hsla-003"),
+    GREEN_SQUARE("hsla-004"),
+    GREEN_SQUARE("hsla-005"),
+    GREEN_SQUARE("hsla-006"),
+    GREEN_SQUARE("hsla-007"),
+    GREEN_SQUARE("hsla-008"),
+    GREEN_SQUARE("hwb-001"),
+    {"css/css-color/hwb-003.html", "css/css-color/hwb-003-ref.html",
+     PASS, NULL, solid_blocks, 0x808080, 0x808080, 192, 192},
+    {"css/css-color/hwb-004.html", "css/css-color/hwb-004-ref.html",
+     PASS, NULL, solid_blocks, 0x33b333, 0x33b333, 192, 192},
+    {"css/css-color/hwb-005.html", "css/css-color/hwb-005-ref.html",
+     PASS, NULL, solid_rectangle, 0x898989, 0x898989, 192, 192},
+    {"css/css-color/named-001.html", "css/css-color/rebeccapurple-ref.html",
+     PASS, NULL, solid_blocks, 0x663399, 0x663399, 160, 160},
+    {"css/css-color/background-color-hsl-001.html", "css/css-color/background-color-hsl-001-ref.html",
+     PASS, NULL, hue_bands, 0, 0, 0, 0},
+    {"css/css-color/background-color-hsl-002.html", "css/css-color/background-color-hsl-002-ref.html",
+     PASS, NULL, hue_bands, 0, 0, 0, 0},
+    {"css/css-color/background-color-hsl-003.html", "css/css-color/background-color-hsl-003-ref.html",
+     PASS, NULL, hue_angle_bands, 0, 0, 0, 0},
+    {"css/css-color/background-color-hsl-004.html", "css/css-color/background-color-hsl-004-ref.html",
+     PASS, NULL, hue_bands, 0, 0, 0, 0},
     {"css/css-color/hex-003.html", "css/css-color/hex-003-ref.html",
      PASS, NULL, solid_blocks, 0x007700, 0x007700, 192, 192},
     {"css/css-color/hex-004.html", "css/css-color/hex-003-ref.html",
@@ -312,6 +348,25 @@ static void solid_blocks(const pair *p, const uint32_t *reference, int height) {
         }
     }
     assert(colored == p->width * p->height);
+}
+
+/* Locate the complete rectangle without treating antialiased text pixels
+ * of the same gray as part of its bounding box. */
+static void solid_rectangle(const pair *p, const uint32_t *reference, int height) {
+    int left = -1, top = -1;
+    for (int y = 0; y < height; ++y) {
+        int run = 0;
+        for (int x = 0; x < WIDTH; ++x) {
+            uint32_t pixel = reference[y * WIDTH + x];
+            assert(pixel != 0xff0000);
+            run = pixel == p->left ? run + 1 : 0;
+            if (left < 0 && run == p->width) { left = x + 1 - run; top = y; }
+        }
+    }
+    assert(left >= 0 && top >= 0 && left + p->width <= WIDTH && top + p->height <= height);
+    for (int y = top; y < top + p->height; ++y)
+        for (int x = left; x < left + p->width; ++x)
+            assert(reference[y * WIDTH + x] == p->left);
 }
 
 static void green_square_with_ink(const pair *p, const uint32_t *reference, int height) {
@@ -546,6 +601,33 @@ static void selector_text(const pair *p, const uint32_t *reference, int height) 
             black_below += reference[i] == 0x000000;
         assert(black_below > 5);
     }
+}
+
+/* These references also use HSL. Require several green shades, including
+ * translucent rows, so dropping HSL on both sides cannot yield a blank pass. */
+static void hue_bands(const pair *p, const uint32_t *reference, int height) {
+    int green = 0, shades = 0;
+    unsigned char seen[256] = {0};
+    (void)p;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        uint32_t c = reference[i];
+        unsigned r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+        if (g > r + 10 && g > b + 10) { ++green; seen[r] = 1; }
+    }
+    for (int i = 0; i < 256; ++i) shades += seen[i];
+    assert(green > 1000 && shades >= 3);
+}
+
+static void hue_angle_bands(const pair *p, const uint32_t *reference, int height) {
+    int green = 0, blue = 0;
+    (void)p;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        uint32_t c = reference[i];
+        unsigned r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+        green += g > r + 10 && g > b + 10;
+        blue += b > r + 10 && b > g + 10;
+    }
+    assert(green > 1000 && blue > 1000);
 }
 
 static result compare(const char *root, const pair *p) {
