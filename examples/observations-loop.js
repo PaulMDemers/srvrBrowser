@@ -4,10 +4,10 @@ let score = 0;
 while (hour < 5) {
     const clear = hour % 2 === 0;
     if (clear) {
-        score = score + 2;
+        score += 2;
     } else {
-        score = score + 1;
+        score += 1;
     }
-    hour = hour + 1;
+    hour++;
 }
 score;

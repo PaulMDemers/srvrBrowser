@@ -284,9 +284,12 @@ bool js_next(js_state *s, js_token *out) {
                 out->kind = c == '&' ? JS_AND : JS_OR;
                 break;
             case '+': case '-': case '*': case '/': case '%':
-                if (p < length && source[p] == (char)c && (c == '+' || c == '-' || c == '*'))
+                if (p < length && source[p] == (char)c && (c == '+' || c == '-')) {
+                    ++p;
+                    out->kind = c == '+' ? JS_INCREMENT : JS_DECREMENT;
+                } else if (p < length && source[p] == (char)c && c == '*') {
                     return js_fail(s, SB_SCRIPT_SYNTAX, start, "unsupported operator");
-                if (p < length && source[p] == '=') {
+                } else if (p < length && source[p] == '=') {
                     ++p;
                     out->kind = c == '+' ? JS_ADD_ASSIGN : c == '-' ? JS_SUB_ASSIGN :
                                 c == '*' ? JS_MUL_ASSIGN : c == '/' ? JS_DIV_ASSIGN : JS_REM_ASSIGN;

@@ -15,7 +15,7 @@ static bool emit(program *p, instruction code) {
     switch (code.op) {
         case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
         case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: inputs = 2; outputs = 1; break;
-        case UNARY: case READ_PROPERTY: case STORE_NAME: inputs = outputs = 1; break;
+        case UNARY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
         case INITIALIZE: case COMPLETE: case JUMP_FALSE: case SHORT_CIRCUIT: inputs = 1; break;
         case CALL: inputs = code.argc + 1; outputs = 1; break;
@@ -108,8 +108,31 @@ static bool arguments(program *p, size_t depth) {
     return emit(p, call) && next(p);
 }
 
+/* The final read identifies the reference; replacing it preserves its base
+ * evaluation and the compiler's stack accounting. */
+static bool update_target(program *p, size_t start, js_token op, bool prefix) {
+    if (p->count == start) return syntax(p, "invalid update target");
+    instruction *read = &p->code[p->count - 1];
+    /* A branch ending at this read's successor makes the whole expression
+     * a value, even when its final instruction happens to read a property. */
+    for (size_t i = start; i + 1 < p->count; ++i) {
+        instruction *part = &p->code[i];
+        if ((part->op == JUMP || part->op == JUMP_FALSE || part->op == SHORT_CIRCUIT) &&
+            part->target == p->count) return syntax(p, "invalid update target");
+    }
+    if (read->op == READ_NAME && p->count == start + 1) {
+        js_token name = {.offset = read->offset, .length = read->name.length};
+        if (restricted_name(p, name)) return syntax(p, "invalid update target");
+        read->op = UPDATE_NAME;
+    } else if (read->op == READ_PROPERTY) read->op = UPDATE_PROPERTY;
+    else return syntax(p, "invalid update target");
+    read->token = prefix ? (op.kind == JS_INCREMENT ? JS_PRE_INCREMENT : JS_PRE_DECREMENT) : op.kind;
+    return true;
+}
+
 static bool expression(program *p, int minimum, size_t depth) {
     js_token t = p->current;
+    size_t expression_start = p->count;
     if (depth > p->s.limits.depth)
         return js_fail(&p->s, SB_SCRIPT_LIMIT, t.offset, "expression depth exceeded");
     instruction code = {.op = PUSH, .offset = t.offset};
@@ -156,6 +179,12 @@ static bool expression(program *p, int minimum, size_t depth) {
         case JS_LBRACE:
             if (!object_literal(p, depth)) return false;
             break;
+        case JS_INCREMENT: case JS_DECREMENT: {
+            size_t start = p->count;
+            if (!next(p) || !expression(p, PREC_UNARY, depth + 1) ||
+                !update_target(p, start, t, true)) return false;
+            break;
+        }
         case JS_BANG: case JS_PLUS: case JS_MINUS: case JS_TYPEOF: case JS_VOID: {
             size_t start = p->count;
             if (!next(p) || !expression(p, PREC_UNARY, depth + 1)) return false;
@@ -169,9 +198,11 @@ static bool expression(program *p, int minimum, size_t depth) {
         }
         default: return js_fail(&p->s, SB_SCRIPT_SYNTAX, t.offset, "expected expression");
     }
-    if (code.op == PUSH && t.kind != JS_LPAREN && t.kind != JS_LBRACE && !next(p)) return false;
+    if (code.op == PUSH && t.kind != JS_LPAREN && t.kind != JS_LBRACE &&
+        t.kind != JS_INCREMENT && t.kind != JS_DECREMENT && !next(p)) return false;
     if (t.kind == JS_STRING && !js_string_literal(p, t, &code.literal)) return false;
-    if (t.kind != JS_LPAREN && t.kind != JS_LBRACE && !emit(p, code)) {
+    if (t.kind != JS_LPAREN && t.kind != JS_LBRACE &&
+        t.kind != JS_INCREMENT && t.kind != JS_DECREMENT && !emit(p, code)) {
         if (t.kind == JS_STRING) js_release(p, code.literal);
         return false;
     }
@@ -199,6 +230,11 @@ static bool expression(program *p, int minimum, size_t depth) {
             if (!emit(p, (instruction){.op = READ_PROPERTY, .offset = key.offset,
                                        .token = p->current.kind, .name = {.length = key.length}})) return false;
         }
+    }
+    if ((p->current.kind == JS_INCREMENT || p->current.kind == JS_DECREMENT) &&
+        !p->current.line_before) {
+        js_token op = p->current;
+        if (!update_target(p, expression_start, op, false) || !next(p)) return false;
     }
     js_token_kind logical = JS_EOF;
     while (precedence(p->current.kind) >= minimum) {

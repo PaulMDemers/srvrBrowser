@@ -196,6 +196,33 @@ static bool execute(program *p) {
             case STORE_NAME:
                 if (!access_name(p, code, &stack[f->top - 1])) return false;
                 break;
+            case UPDATE_NAME: case UPDATE_PROPERTY: {
+                js_value old, numeric;
+                bool property = code->op == UPDATE_PROPERTY;
+                instruction access = *code;
+                access.op = READ_NAME;
+                if (property) {
+                    if (!js_read_property(p, code, stack[f->top - 1], &old)) return false;
+                } else if (!access_name(p, &access, &old)) return false;
+                instruction conversion = {.token = JS_PLUS, .offset = code->offset};
+                if (!js_unary(p, &conversion, old, &numeric)) {
+                    js_release(p, old);
+                    return false;
+                }
+                js_release(p, old);
+                js_value updated = numeric;
+                updated.number += (code->token == JS_INCREMENT || code->token == JS_PRE_INCREMENT) ? 1.0 : -1.0;
+                if (property) {
+                    if (!js_write_property(p, code, stack[f->top - 1], updated)) return false;
+                    js_release(p, stack[f->top - 1]);
+                    stack[f->top - 1] = (code->token == JS_PRE_INCREMENT || code->token == JS_PRE_DECREMENT) ? updated : numeric;
+                } else {
+                    access.op = STORE_NAME;
+                    if (!access_name(p, &access, &updated)) return false;
+                    stack[f->top++] = (code->token == JS_PRE_INCREMENT || code->token == JS_PRE_DECREMENT) ? updated : numeric;
+                }
+                break;
+            }
             case INITIALIZE: {
                 cell *location = storage(p, &p->bindings[code->slot]);
                 location->value = stack[--f->top];

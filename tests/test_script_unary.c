@@ -65,6 +65,47 @@ static void budgeted_cycles(void) {
 
 int main(void) {
     sb_script_result result;
+    number("let x=1; let y=x++; x*10+y;", 21);
+    number("let x=1; let y=++x; x*10+y;", 22);
+    number("let x=2; let y=x--; x*10+y;", 12);
+    number("let x=2; let y=--x; x*10+y;", 11);
+    number("let x='4'; let y=x++; x*10+y;", 54);
+    number("let x=null; ++x + 2;", 3);
+    number("let a={x:2}; let n=0; function get(){n=n+1; return a;} let y=get().x++; n*100+a.x*10+y;", 132);
+    number("let a={x:2}; ++(a.x);", 3);
+    number("let a={x:2}; let b={x:7}; (true ? a : b).x++; a.x;", 3);
+    number("let n=0; try { missing++; } catch(e) { n=1; } n;", 1);
+    number("let n=0; const x=2; try { ++x; } catch(e) { n=1; } n;", 1);
+    number("let x=2; x/* comment */++; x;", 3);
+    number("let x=0; false && x++; x;", 0);
+    status("const x=1; x++;", SB_SCRIPT_TYPE);
+    status("missing++;", SB_SCRIPT_REFERENCE);
+    status("let x; { x++; let x; }", SB_SCRIPT_REFERENCE);
+    status("let x=null; x.y++;", SB_SCRIPT_TYPE);
+    status("let x=1; x\n++;", SB_SCRIPT_SYNTAX);
+    status("let x=1; (x+1)++;", SB_SCRIPT_SYNTAX);
+    status("let x=1; ++(x++);", SB_SCRIPT_SYNTAX);
+    status("let x=1; (x && x)++;", SB_SCRIPT_SYNTAX);
+    status("let x={y:1}; (true && x.y)++;", SB_SCRIPT_SYNTAX);
+    status("let o={x:1}; (false && o.x)++;", SB_SCRIPT_SYNTAX);
+    status("let o={x:1}; ++(true ? o.x : o.x);", SB_SCRIPT_SYNTAX);
+    status("let x=1; x/*\n*/++;", SB_SCRIPT_SYNTAX);
+    status("eval++;", SB_SCRIPT_SYNTAX);
+    {
+        sb_script_realm *realm = NULL;
+        const char *first = "let x=1;";
+        const char *second = "x++;";
+        const char *third = "++x;";
+        assert(sb_script_realm_create(first, strlen(first), NULL, &realm, &result) == SB_SCRIPT_OK);
+        sb_script_result_dispose(&result);
+        assert(sb_script_realm_eval(realm, second, strlen(second), &result) == SB_SCRIPT_OK &&
+               result.kind == SB_SCRIPT_NUMBER && result.number == 1);
+        sb_script_result_dispose(&result);
+        assert(sb_script_realm_eval(realm, third, strlen(third), &result) == SB_SCRIPT_OK &&
+               result.kind == SB_SCRIPT_NUMBER && result.number == 3);
+        sb_script_result_dispose(&result);
+        assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    }
     assert(sb_script_run("typeof 1;", 9, NULL, &result) == SB_SCRIPT_OK);
     text(&result, "number");
     sb_script_result_dispose(&result);

@@ -30,6 +30,21 @@ for (const op of ['+=', '-=', '*=', '/=', '%=']) {
     programs.push(`let o={x:8}; false && (o.x ${op} missing); o.x;`);
 }
 programs.push(
+    'let x=1; let y=x++; x*10+y;', 'let x=1; let y=++x; x*10+y;',
+    'let x=2; let y=x--; x*10+y;', 'let x=2; let y=--x; x*10+y;',
+    "let x='4'; let y=x++; x*10+y;", 'let x=null; ++x + 2;',
+    'let x=-0; 1 / x++;', 'let x=undefined; x++; x;',
+    'let a={x:2}; let n=0; function get(){n=n+1; return a;} let y=get().x++; n*100+a.x*10+y;',
+    'let a={x:2}; ++(a.x);', 'let x=0; false && x++; x;',
+    'const x=1; x++;', 'missing++;', 'let x; { x++; let x; }',
+    'let x=null; x.y++;', 'let x=1; x\n++;', 'let x=1; (x+1)++;',
+    'let x=1; ++(x++);', 'let x=1; (x && x)++;',
+    'let x={y:1}; (true && x.y)++;',
+    'let o={x:1}; (false && o.x)++;', 'let o={x:1}; ++(true ? o.x : o.x);',
+    'let a={x:2}; let b={x:7}; (true ? a : b).x++; a.x;',
+    'let n=0; try { missing++; } catch(e) { n=1; } n;',
+    'let n=0; const x=2; try { ++x; } catch(e) { n=1; } n;',
+    'let x=2; x/* comment */++; x;', 'let x=1; x/*\n*/++;',
     '', ';', ';;;', 'let uninitialized;', 'const initial = 3;', '/* comment only */',
     'const minutes = 12; let total = minutes * 2; total = total + 3; total;',
     'let x; x;', '3; let x = 2;', 'let x = 1; let y; y = x = 9; x + y;',
