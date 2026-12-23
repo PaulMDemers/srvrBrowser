@@ -369,6 +369,33 @@ static void computed_properties(void) {
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
 }
 
+static void literal_property_names(void) {
+    number("let o={'name':7}; o.name;", 7);
+    number("let o={\"name\":8}; o['name'];", 8);
+    number("let o={'a\\x62':3}; o.ab;", 3);
+    number("let o={'🌙':4,'a\\0b':5,'\\uD800':6}; o['🌙']*100+o['a\\0b']*10+o['\\uD800'];", 456);
+    number("let o={'':9}; o[''];", 9);
+    number("let o={2:5}; o['2'];", 5);
+    number("let o={0x10:7,0b10:8,0o7:9,1_0:6}; o[16]*1000+o[2]*100+o[7]*10+o[10];", 7896);
+    number("let o={0x10:1,16:2,'16':3}; o[16];", 3);
+    number("let x=4; let o={x,'x':5,['x']:6,0b10:2}; o.x*10+o[2];", 62);
+    number("let o={'x':1}; o.x=2; o['x']+=3; o.x;", 5);
+    number("let n=0; let o={'a':(n=1),2:(n=n*10+2)}; n;", 12);
+    (void)run("let o={'__proto__':1};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={'\\u005f_proto__':1};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={'x'};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={2};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={-1:2};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={0x20000000000000:1};", SB_SCRIPT_SYNTAX);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    const char *pressure = "let root={'🌙':17}; let i=0; while(i<300)"
+        "{{let o={'x':i,0x10:i}; i++;}} root['🌙'];";
+    opts.memory_bytes = 24576;
+    assert(sb_script_run(pressure, strlen(pressure), &opts, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 17);
+    sb_script_result_dispose(&result);
+}
+
 static void object_shorthand(void) {
     number("let a=3; let o={a}; o.a;", 3);
     number("let a=3,b=4; let o={a,b}; o.a*10+o.b;", 34);
@@ -1013,7 +1040,7 @@ static void objects(void) {
     number("let a={n:0}; function f(x){return x;} f(a).n=8; a.n;", 8);
     number("let x=0; let a={first:(x=x+1),second:(x=x+1)}; a.first*10+a.second;", 12);
     kind("function f(){let x={a:1}; return x;} f();", SB_SCRIPT_OBJECT);
-    const char *bad[] = {"let x={'a':1};",
+    const char *bad[] = {
                          "let x={if:1};", "let x={__proto__:1};", "let x={a:1,,};",
                          "let x={a 1};", "let x={a:};"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
@@ -1342,6 +1369,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    literal_property_names();
     object_shorthand();
     computed_updates();
     computed_properties();

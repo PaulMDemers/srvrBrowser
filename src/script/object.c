@@ -126,17 +126,19 @@ static bool lookup_computed(program *p, js_string *key, size_t offset, js_value 
     return true;
 }
 
+bool js_is_prototype_key(const js_string *key) {
+    static const char proto[] = "__proto__";
+    if (key->length != sizeof proto - 1) return false;
+    size_t i = 0;
+    while (i < sizeof proto - 1 && key->units[i] == (unsigned char)proto[i]) ++i;
+    return i == sizeof proto - 1;
+}
+
 bool js_normalize_computed_key(program *p, size_t offset, js_value key, js_value *converted) {
     if (!js_property_key(p, key, offset, converted)) return false;
-    static const char proto[] = "__proto__";
-    js_string *s = converted->string;
-    if (s->length == sizeof proto - 1) {
-        size_t i = 0;
-        while (i < sizeof proto - 1 && s->units[i] == (unsigned char)proto[i]) ++i;
-        if (i == sizeof proto - 1) {
-            js_release(p, *converted);
-            return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported prototype property");
-        }
+    if (js_is_prototype_key(converted->string)) {
+        js_release(p, *converted);
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported prototype property");
     }
     return true;
 }

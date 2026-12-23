@@ -133,6 +133,7 @@ bool js_error_object(program *p, sb_script_status status, const char *message,
 bool js_unary(program *p, const instruction *code, js_value operand, js_value *out);
 bool js_ascii_string(program *p, const char *text, size_t offset, js_value *out);
 bool js_property_key(program *p, js_value value, size_t offset, js_value *out);
+bool js_is_prototype_key(const js_string *key);
 bool js_normalize_computed_key(program *p, size_t offset, js_value key, js_value *out);
 bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js_value *out);
 bool js_write_computed(program *p, size_t offset, js_value base, js_value key, js_value value);

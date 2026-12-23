@@ -57,6 +57,18 @@ for (const op of ['+=','-=','*=','/=','%=','**=','&=','|=','^=','<<=','>>=','>>>
     }
 }
 programs.push(
+    "let o={'name':7}; o.name;", 'let o={"name":8}; o["name"];',
+    "let o={'a\\x62':3}; o.ab;",
+    "let o={'🌙':4,'a\\0b':5,'\\uD800':6}; o['🌙']*100+o['a\\0b']*10+o['\\uD800'];",
+    "let o={'':9}; o[''];", "let o={2:5}; o['2'];",
+    'let o={0x10:7,0b10:8,0o7:9,1_0:6}; o[16]*1000+o[2]*100+o[7]*10+o[10];',
+    "let o={0x10:1,16:2,'16':3}; o[16];",
+    "let x=4; let o={x,'x':5,['x']:6,0b10:2}; o.x*10+o[2];",
+    "let o={'x':1}; o.x=2; o['x']+=3; o.x;",
+    "let n=0; let o={'a':(n=1),2:(n=n*10+2)}; n;",
+    "let o={'x'};", 'let o={2};', 'let o={-1:2};',
+);
+programs.push(
     'let a=3; let o={a}; o.a;', 'let a=3,b=4; let o={a,b}; o.a*10+o.b;',
     'let a=3; let o={a,a:4}; o.a;', 'let a=3; let o={a:4,a}; o.a;',
     'let a=3; let o={first:1,a,last:2,}; o.first*100+o.a*10+o.last;',

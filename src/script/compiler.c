@@ -79,6 +79,25 @@ static bool object_literal(program *p, size_t depth) {
             if (p->current.kind != JS_COLON) return syntax(p, "expected colon");
             if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
                 !emit(p, (instruction){.op = DEFINE_COMPUTED, .offset = offset})) return false;
+        } else if (p->current.kind == JS_STRING || p->current.kind == JS_NUMBER) {
+            js_token key = p->current;
+            if (!next(p)) return false;
+            js_value literal = {.kind = SB_SCRIPT_NUMBER, .number = key.number};
+            if (key.kind == JS_STRING) {
+                if (!js_string_literal(p, key, &literal)) return false;
+                if (js_is_prototype_key(literal.string)) {
+                    js_release(p, literal);
+                    return js_fail(&p->s, SB_SCRIPT_SYNTAX, key.offset, "unsupported prototype property");
+                }
+            }
+            if (!emit(p, (instruction){.op = PUSH, .offset = key.offset, .literal = literal})) {
+                js_release(p, literal);
+                return false;
+            }
+            if (p->current.kind != JS_COLON) return syntax(p, "expected colon");
+            if (!emit(p, (instruction){.op = NORMALIZE_COMPUTED_KEY, .offset = key.offset}) ||
+                !next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
+                !emit(p, (instruction){.op = DEFINE_COMPUTED, .offset = key.offset})) return false;
         } else {
             if (!property_name(p)) return syntax(p, "expected supported property name");
             js_token key = p->current;
