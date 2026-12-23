@@ -86,7 +86,7 @@ typedef struct {
     positioned *absolute;
     float_context *floats;
     ordered_item *items;
-    size_t item_count;
+    size_t item_count, absolute_cursor;
 } flow;
 
 static int error(sb_layout *l, const char *message) {
@@ -1527,10 +1527,8 @@ static int justify_offset(sb_justify value, int spare, size_t count, size_t inde
     case SB_JUSTIFY_BETWEEN:
         return count > 1 ? flex_proportion(spare, i, n - 1) : 0;
     case SB_JUSTIFY_AROUND:
-        if (count == 1) return spare / 2;
         return flex_proportion(spare, 2 * i + 1, 2 * n);
     case SB_JUSTIFY_EVENLY:
-        if (count == 1) return spare / 2;
         return flex_proportion(spare, i + 1, n + 1);
     default: return 0;
     }
@@ -1543,6 +1541,10 @@ static int compare_items(const void *a, const void *b) {
     if (x->order != y->order) return x->order < y->order ? -1 : 1;
     return (x->source > y->source) - (x->source < y->source);
 }
+/* Out-of-flow children paint as if their order were zero (CSS Display 3). */
+static int item_order(const sb_node *node) {
+    return node->style.position == SB_ABSOLUTE ? 0 : node->style.order;
+}
 static int prepare_items(flow *f, const sb_node *parent) {
     size_t count = 0;
     int last = INT_MIN;
@@ -1552,8 +1554,10 @@ static int prepare_items(flow *f, const sb_node *parent) {
         if (n->style.display == SB_NONE) continue;
         ++count;
         if (!n->tag) continue;
-        if (n->style.order < last) sorted = false;
-        last = n->style.order;
+        if (n->style.position == SB_ABSOLUTE) f->absolute_cursor = parent->first;
+        int order = item_order(n);
+        if (order < last) sorted = false;
+        last = order;
     }
     if (sorted) return 0;
     if (count > SIZE_MAX / sizeof *f->items) return error(f->layout, "too many ordered items");
@@ -1563,9 +1567,10 @@ static int prepare_items(flow *f, const sb_node *parent) {
         const sb_node *n = &f->doc->nodes[i];
         if (n->style.display == SB_NONE) continue;
         size_t index = f->item_count++;
-        f->items[index] = (ordered_item){i, index, n->style.order};
+        f->items[index] = (ordered_item){i, index, item_order(n)};
     }
     qsort(f->items, count, sizeof *f->items, compare_items);
+    if (f->absolute_cursor) f->absolute_cursor = 1;
     f->layout->reordered = true;
     return 0;
 }
@@ -1579,6 +1584,20 @@ static size_t next_item(const flow *f, size_t cursor) {
 }
 static size_t item_node(const flow *f, size_t cursor) {
     return f->items ? f->items[cursor - 1].node : cursor;
+}
+/* Sizing skips positioned children. Emit them between the corresponding
+ * in-flow command ranges so equal-z layers keep their paint and hit order.
+ * A zero stop drains the tail, including an all-positioned container. */
+static int absolute_before(flow *f, size_t stop) {
+    while (f->absolute_cursor) {
+        size_t pos = f->absolute_cursor, i = item_node(f, pos);
+        f->absolute_cursor = next_item(f, pos);
+        if (i == stop) break;
+        const sb_style *s = &f->doc->nodes[i].style;
+        if (s->display != SB_NONE && s->position == SB_ABSOLUTE &&
+            positioned_block(f, i, f->x, f->width, NULL, 0)) return -1;
+    }
+    return 0;
 }
 static bool simple_intrinsic_text(const sb_document *, const sb_node *);
 static int intrinsic_text_widths(flow *f, const sb_node *item, int *min, int *max) {
@@ -1704,6 +1723,28 @@ static int stretch_row_item(sb_layout *l, const block_geometry *box, int delta) 
 static sb_item_align item_alignment(const sb_style *container, const sb_style *item) {
     return item->align_self == SB_ITEM_AUTO ? container->align_items : item->align_self;
 }
+/* With both insets auto, a flex child is aligned as a sole fixed-size
+ * item. Flex-relative keywords follow reversal, physical ones do not. */
+static int64_t static_main(const sb_style *s, int64_t spare) {
+    switch (s->justify_content) {
+    case SB_JUSTIFY_LEFT: case SB_JUSTIFY_START: return 0;
+    case SB_JUSTIFY_RIGHT: return s->flex_column ? 0 : spare;
+    case SB_JUSTIFY_END: return spare;
+    case SB_JUSTIFY_FLEX_END: return s->flex_reverse ? 0 : spare;
+    case SB_JUSTIFY_CENTER: case SB_JUSTIFY_AROUND: case SB_JUSTIFY_EVENLY:
+        return centered_offset(spare);
+    default: return s->flex_reverse ? spare : 0;
+    }
+}
+static int64_t static_align(sb_item_align align, int64_t spare, bool reverse) {
+    switch (align) {
+    case SB_ITEM_START: return 0;
+    case SB_ITEM_END: return spare;
+    case SB_ITEM_CENTER: return centered_offset(spare);
+    case SB_ITEM_FLEX_END: return reverse ? 0 : spare;
+    default: return reverse ? spare : 0;
+    }
+}
 /* The item was laid out at row top, and bottom includes its margins. */
 static int align_row_item(flow *f, flex_item *item, int end) {
     int64_t spare = (int64_t)end - item->bottom;
@@ -1729,13 +1770,13 @@ static bool simple_intrinsic_text(const sb_document *doc, const sb_node *n) {
         if (*p >= 128) return false;
     return true;
 }
-/* Whitespace-only and hidden children have zero intrinsic width in this subset. */
+/* Only visible in-flow content contributes to the automatic base. */
 static bool zero_intrinsic_content(const sb_document *doc, size_t node) {
     size_t i;
     for (i = doc->nodes[node].first; i; i = doc->nodes[i].next) {
         const sb_node *n = &doc->nodes[i];
         const char *s;
-        if (n->style.display == SB_NONE) continue;
+        if (n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
         if (n->tag) return false;
         for (s = n->text; *s; ++s) if (!whitespace((unsigned char)*s)) return false;
     }
@@ -1858,6 +1899,12 @@ static sb_justify flex_distribution(sb_justify value, bool reverse) {
 static int content_offset(sb_justify mode, int spare, size_t count, size_t index, bool reverse) {
     if (mode == SB_JUSTIFY_CENTER)
         return (int)(reverse ? -centered_offset(-(int64_t)spare) : centered_offset(spare));
+    /* For symmetric distributions, round the physical offset before
+     * reflecting it into the reversed axis. A single space-between item
+     * still starts at the flex origin. */
+    if (reverse && spare >= 0 && (mode == SB_JUSTIFY_AROUND || mode == SB_JUSTIFY_EVENLY ||
+                                 (mode == SB_JUSTIFY_BETWEEN && count > 1)))
+        return spare - justify_offset(mode, spare, count, count - 1 - index);
     if (spare >= 0) return justify_offset(mode, spare, count, index);
     if (mode == SB_JUSTIFY_END || mode == SB_JUSTIFY_FLEX_END) return spare;
     return 0;
@@ -1876,6 +1923,7 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
         size_t i = item->node;
         const sb_node *n = &f->doc->nodes[i];
         int base, available, align;
+        if (absolute_before(f, i)) return -1;
         if (add(f->layout, item->base, item->delta, &base)) return -1;
         if (placed && signed_coordinate(f->layout, (int64_t)cursor + gap, &cursor)) return -1;
         if (line->auto_margins && spare > 0) {
@@ -1969,10 +2017,10 @@ static int flex_children(flow *f, size_t node) {
             for (const char *p = n->text; *p; ++p) if (!whitespace((unsigned char)*p)) return 0;
             continue;
         }
-        if (n->style.display != SB_BLOCK || n->style.position == SB_ABSOLUTE ||
+        if (n->style.display != SB_BLOCK ||
             sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br") ||
             n->style.flex < 0) return 0;
-        if (style->flex_column) continue;
+        if (n->style.position == SB_ABSOLUTE || style->flex_column) continue;
         if (!n->style.flex_basis && !n->style.width &&
             !n->style.fit_content_width && !zero_intrinsic_content(f->doc, i) &&
             !simple_intrinsic_text(f->doc, n)) return 0;
@@ -2091,12 +2139,12 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
         for (size_t i = item->first; i; i = f->doc->nodes[i].next) {
             const sb_node *n = &f->doc->nodes[i];
             const sb_style *cs = &n->style;
-            if (cs->display == SB_NONE) continue;
+            if (cs->display == SB_NONE || cs->position == SB_ABSOLUTE) continue;
             if (!n->tag) {
                 for (const char *t = n->text; *t; ++t) if (!whitespace((unsigned char)*t)) return 0;
                 continue;
             }
-            if (cs->display != SB_BLOCK || cs->position == SB_ABSOLUTE || cs->flex ||
+            if (cs->display != SB_BLOCK || cs->flex ||
                 cs->padding[1] < 0 || cs->padding[3] < 0 || cs->width < 0 ||
                 cs->max_width < 0 || (!cs->width && (!cs->min_width || !zero_intrinsic_content(f->doc, i))))
                 return 0;
@@ -2209,7 +2257,8 @@ static int flex_columns(flow *f, const sb_node *container) {
         size_t i = item_node(f, pos);
         const sb_node *n = &f->doc->nodes[i];
         const sb_style *s = &n->style;
-        if (!n->tag || s->display == SB_NONE) continue;
+        if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
+        if (absolute_before(f, i)) return -1;
         flex_item *item = sb_alloc(&f->layout->arena, sizeof *item);
         if (!item) return -1;
         item->node = i;
@@ -2317,7 +2366,7 @@ static int grid_children(flow *f, size_t node) {
         if (n->style.display == SB_NONE) continue;
         if (!n->tag) {
             for (s = n->text; *s; ++s) if (!whitespace((unsigned char)*s)) return 0;
-        } else if (n->style.display != SB_BLOCK || n->style.position == SB_ABSOLUTE ||
+        } else if (n->style.display != SB_BLOCK ||
                    sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br")) return 0;
     }
     fixed += (int64_t)column_gap * (int64_t)(columns - 1);
@@ -2347,7 +2396,8 @@ static int grid_children(flow *f, size_t node) {
         size_t first;
         bool descendant_layer;
         int bottom, forced_height = -1;
-        if (!n->tag || n->style.display == SB_NONE) continue;
+        if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
+        if (absolute_before(f, i)) return -1;
         if (col == columns) {
             if (finish_grid_row(f, style, row_index++, row, col, row_y, row_bottom, &end, &pending) ||
                 add(f->layout, end, row_gap, &row_y)) return -1;
@@ -2421,6 +2471,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     size_t fill = SIZE_MAX, clip, border_first = SIZE_MAX, marker_index = SIZE_MAX, i;
     sb_metrics strut;
     flow f = {0};
+    bool item_layout = false;
     float_context local = {0};
     f.floats = inherited ? inherited : &local;
     size_t initial_floats = f.floats->count;
@@ -2538,6 +2589,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         int row = style->grid ? grid_children(&f, node) :
                   style->flex_row ? flex_children(&f, node) : 0;
         if (row < 0) return -1;
+        item_layout = row != 0;
+        if (item_layout && absolute_before(&f, 0)) return -1;
         if (!row && (children(&f, node) || flush_word(&f) || flush_line(&f, false, true))) return -1;
     }
     if (marker_index != SIZE_MAX) {
@@ -2584,6 +2637,27 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             if (box_margins(l, ps, f.padding_width, margins)) return -1;
             int ml = margins[3], mr = margins[1], mt = margins[0], mb = margins[2];
             int64_t dest_x = (int64_t)p->static_x + ml, dest_y = p->static_y;
+            if (item_layout) {
+                /* Auto grid lines on a positioned grid use its padding edges.
+                 * Flex static positions use the content box, even after wrap. */
+                bool grid_box = style->grid && style->position != SB_STATIC;
+                int64_t sx = (int64_t)(grid_box ? f.padding_width : inner_width) - p->box.width - ml - mr;
+                int64_t sy = (int64_t)(grid_box ? containing_height : content_height) - p->box.height - mt - mb;
+                sb_item_align align = item_alignment(style, ps);
+                dest_x = (int64_t)(grid_box ? f.padding_x : inner_x) + ml;
+                dest_y = grid_box ? f.padding_y : inner_y;
+                if (style->grid) {
+                    sb_item_align justify = ps->justify_self == SB_ITEM_AUTO ? style->justify_items : ps->justify_self;
+                    dest_x += static_align(justify, sx, false);
+                    dest_y += static_align(align, sy, false);
+                } else if (style->flex_column) {
+                    dest_x += static_align(align, sx, style->wrap_reverse);
+                    dest_y += static_main(style, sy);
+                } else {
+                    dest_x += static_main(style, sx);
+                    dest_y += static_align(align, sy, style->wrap_reverse);
+                }
+            }
             if (((ps->inset_mask & 1u) && scaled_inset(l, ps->inset[0], &top)) ||
                 ((ps->inset_mask & 2u) && scaled_inset(l, ps->inset[1], &right)) ||
                 ((ps->inset_mask & 4u) && !(ps->inset_mask & 1u) &&

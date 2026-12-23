@@ -349,7 +349,7 @@ static void justify_checks(void) {
                  "<div id=a style='width:11px;background:#aa0000'>A</div></div>", single[k]);
         sb_view *v = sb_view_create(measure, NULL, NULL);
         assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 150));
-        assert(fill(v, by_id(v, "a"), 0xaa0000)->x == (k ? 44 : 0));
+        assert(fill(v, by_id(v, "a"), 0xaa0000)->x == (k ? 45 : 0));
         sb_view_destroy(v);
     }
     const char *overflow = "<div style='display:flex;width:20px;gap:5px;justify-content:end'>"

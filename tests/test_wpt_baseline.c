@@ -24,6 +24,7 @@ static void order_columns(const pair *p, const uint32_t *reference, int height);
 static void order_text(const pair *p, const uint32_t *reference, int height);
 static void selector_text(const pair *p, const uint32_t *reference, int height);
 static void visibility_descendant(const pair *p, const uint32_t *reference, int height);
+static void abspos_flex_distribution(const pair *p, const uint32_t *reference, int height);
 static void lime_text(const pair *p, const uint32_t *reference, int height);
 static void hue_bands(const pair *p, const uint32_t *reference, int height);
 static void hue_angle_bands(const pair *p, const uint32_t *reference, int height);
@@ -69,6 +70,9 @@ struct pair {
      "css/selectors/nth-last-child-of-" name "-ref.html", \
      PASS, NULL, nth_lime_bands, 0, 0, bands, 0}
 static const pair cases[] = {
+    {"css/css-flexbox/flexbox_order-abspos-space-around.html",
+     "css/css-flexbox/flexbox_order-abspos-space-around-ref.html",
+     PASS, NULL, abspos_flex_distribution, 0, 0, 0, 0},
     {"css/css-values/q-unit-case-insensitivity-001.html", "css/reference/ref-filled-green-100px-square.xht",
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     {"css/css-values/q-unit-case-insensitivity-002.html", "css/reference/ref-filled-green-100px-square.xht",
@@ -733,6 +737,27 @@ static void visibility_descendant(const pair *p, const uint32_t *reference, int 
     assert(right - left > 700 && bottom > top);
     assert(green_left > left && green_right < right &&
            green_top >= top + 10 && green_bottom < bottom);
+}
+
+/* Three 5em yellow items in a 27em blue box; the empty positioned child
+ * must not consume flex space. Sample well below text and require its ink. */
+static void abspos_flex_distribution(const pair *p, const uint32_t *reference, int height) {
+    const int left[] = {33, 177, 321};
+    int ink[3] = {0};
+    (void)p;
+    assert(height > 129 && WIDTH > 434);
+    for (int x = 0; x < 434; ++x) {
+        uint32_t expected = x == 0 || x == 433 ? 0x000000 : 0x0000ff;
+        for (int i = 0; i < 3; ++i)
+            if (x >= left[i] && x < left[i] + 80) expected = 0xffff00;
+        assert(reference[100 * WIDTH + x] == expected);
+    }
+    for (int i = 0; i < 3; ++i)
+        for (int y = 1; y < 40; ++y)
+            for (int x = left[i]; x < left[i] + 80; ++x)
+                ink[i] += reference[y * WIDTH + x] == 0x000000;
+    assert(ink[0] > 0 && ink[1] > 0 && ink[2] > 0);
+    assert(reference[100 * WIDTH + 434] == 0xffffff);
 }
 
 static void lime_text(const pair *p, const uint32_t *reference, int height) {
