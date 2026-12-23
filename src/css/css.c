@@ -13,7 +13,7 @@ typedef enum { Z_NUMBER, Z_AUTO, Z_INHERIT } z_kind;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
-    bool order_inherit;
+    bool order_inherit, grid_negative;
     z_kind z_kind;
     sb_gradient *gradient;
     int32_t *tracks;
@@ -1884,12 +1884,28 @@ static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool r
          set_declaration(a, first, GRID_AUTO_FLOW, flow, imp, NULL))) return -1;
     return 0;
 }
-/* Positive line number, automatic placement, or a negative encoded span. */
-static int grid_line_value(char *text, int *out, bool wide) {
+static int set_grid_line(sb_arena *a, decl **first, int prop, int value, int imp, bool negative) {
+    decl **slot = first;
+    while (*slot && (*slot)->prop != prop) slot = &(*slot)->next;
+    if (*slot && (*slot)->important > imp) return 0;
+    if (!*slot) {
+        *slot = sb_alloc(a, sizeof(**slot));
+        if (!*slot) return -1;
+        (*slot)->prop = prop;
+    }
+    (*slot)->value = value;
+    (*slot)->important = imp;
+    (*slot)->color_kind = COLOR_EXPLICIT;
+    (*slot)->grid_negative = negative;
+    return 0;
+}
+/* Negative line numbers and spans share a value and carry different markers. */
+static int grid_line_value(char *text, int *out, bool *negative_line, bool wide) {
+    *negative_line = false;
     if (eq_ascii(text, "auto")) { *out = 0; return 1; }
     if (wide && eq_ascii(text, "inherit")) { *out = INT_MIN; return 1; }
     if (wide && (eq_ascii(text, "initial") || eq_ascii(text, "unset"))) { *out = 0; return 1; }
-    bool span = false, have_number = false;
+    bool span = false, have_number = false, negative = false;
     int number = 0;
     while (*text) {
         char *word = text;
@@ -1901,7 +1917,8 @@ static int grid_line_value(char *text, int *out, bool wide) {
             span = true;
         } else {
             if (have_number) return 0;
-            if (*word == '+') ++word;
+            negative = *word == '-';
+            if (*word == '+' || *word == '-') ++word;
             if (*word < '0' || *word > '9') return 0;
             while (*word >= '0' && *word <= '9') {
                 int digit = *word++ - '0';
@@ -1912,12 +1929,14 @@ static int grid_line_value(char *text, int *out, bool wide) {
             have_number = true;
         }
     }
-    if (!have_number) return 0;
-    *out = span ? -number : number;
+    if (!have_number || (span && negative)) return 0;
+    *negative_line = negative;
+    *out = (span || negative) ? -number : number;
     return 1;
 }
 static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, int imp) {
     int lines[4] = {0, 0, 0, 0};
+    bool negatives[4] = {false, false, false, false};
     const int area_props[4] = {GRID_ROW_START, GRID_COLUMN_START, GRID_ROW_END, GRID_COLUMN_END};
     int axis_props[2] = {prop == GRID_ROW_SHORTHAND ? GRID_ROW_START : GRID_COLUMN_START,
                          prop == GRID_ROW_SHORTHAND ? GRID_ROW_END : GRID_COLUMN_END};
@@ -1925,7 +1944,7 @@ static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, 
     size_t limit = prop == GRID_AREA_SHORTHAND ? 4 : 2;
     char *slash = delimiter(text, "/");
     if (!*slash) {
-        if (!grid_line_value(trim(text), &lines[0], true)) return 0;
+        if (!grid_line_value(trim(text), &lines[0], &negatives[0], true)) return 0;
         if (lines[0] == INT_MIN)
             for (size_t i = 1; i < limit; ++i) lines[i] = INT_MIN;
     } else {
@@ -1934,13 +1953,14 @@ static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, 
             slash = delimiter(text, "/");
             char sep = *slash;
             *slash = 0;
-            if (count == limit || !grid_line_value(trim(text), &lines[count++], false)) return 0;
+            if (count == limit || !grid_line_value(trim(text), &lines[count], &negatives[count], false)) return 0;
+            ++count;
             if (!sep) break;
             text = slash + 1;
         }
     }
     for (size_t i = 0; i < limit; ++i)
-        if (set_declaration(a, first, props[i], lines[i], imp, NULL)) return -1;
+        if (set_grid_line(a, first, props[i], lines[i], imp, negatives[i])) return -1;
     return 0;
 }
 static decl *declarations(sb_arena *a, char *s, int *failed) {
@@ -1984,7 +2004,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             else if ((p == GRID_ROW_SHORTHAND || p == GRID_COLUMN_SHORTHAND || p == GRID_AREA_SHORTHAND) &&
                      grid_line_shorthand(a, &first, p, v, imp)) *failed = 1;
             else if (p >= GRID_ROW_START && p <= GRID_COLUMN_END) {
-                if (grid_line_value(v, &n, true) && set_declaration(a, &first, p, n, imp, NULL)) *failed = 1;
+                bool negative;
+                if (grid_line_value(v, &n, &negative, true) && set_grid_line(a, &first, p, n, imp, negative)) *failed = 1;
             }
             else if (p == GRID_AUTO_FLOW) {
                 if (grid_flow_value(v, &n) && set_declaration(a, &first, p, n, imp, NULL)) *failed = 1;
@@ -3027,6 +3048,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->specificity = specificity;
         r->order = o;
         r->color_kind = d->color_kind;
+        if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
+            unsigned bit = 1u << (d->prop - GRID_ROW_START);
+            bool negative = d->value == INT_MIN ? parent && (parent->grid_negative & bit) : d->grid_negative;
+            if (negative) s->grid_negative |= bit;
+            else s->grid_negative &= (uint8_t)~bit;
+        }
         switch (d->prop) {
         case COLOR:
             s->color = d->color_kind == COLOR_CURRENT ? parent_color : (uint32_t)d->value;

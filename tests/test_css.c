@@ -2292,7 +2292,7 @@ int main(void) {
                nodes[1].style.grid_columns[2] == SB_GRID_ZERO && nodes[1].style.grid_columns[3] == 1);
         nodes[2].inline_css = "";
         nodes[1].inline_css = "grid-row:2 / span 3;grid-column:4 span / +9;"
-                              "grid-row:1/0;grid-column:span 0 / 3;grid-row-start:-1;"
+                              "grid-row:1/0;grid-column:span 0 / 3;grid-row-start:-1px;"
                               "grid-column-end:2.0;grid-row-end:--2;grid-row:2/3/4;";
         nodes[2].inline_css = "grid-row:inherit;grid-column-start:inherit;grid-column-end:inherit";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
@@ -2357,6 +2357,25 @@ int main(void) {
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[2].style.grid_row_start == 0 && nodes[2].style.grid_column_start == 0 &&
                nodes[2].style.grid_row_end == 0 && nodes[2].style.grid_column_end == 0);
+        nodes[2].inline_css = "";
+        nodes[1].inline_css = "grid-area:-2 / span 2 / -3 / -2147483647;"
+                              "grid-row-start:span -1;grid-column-start:-0;grid-column-end:--1;";
+        nodes[2].inline_css = "grid-area:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == -2 && nodes[1].style.grid_column_start == -2 &&
+               nodes[1].style.grid_row_end == -3 && nodes[1].style.grid_column_end == -INT_MAX &&
+               nodes[1].style.grid_negative == (1 | 2 | 8) && nodes[2].style.grid_negative == (1 | 2 | 8) &&
+               nodes[2].style.grid_column_start == -2 && nodes[2].style.grid_row_end == -3);
+        nodes[1].inline_css = "grid-row-start:-2 !important;grid-row:span 2/-4;"
+                              "grid-column:-3/span 3;grid-column-start:3";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == -2 && nodes[1].style.grid_row_end == -4 &&
+               nodes[1].style.grid_column_start == 3 && nodes[1].style.grid_column_end == -3 &&
+               nodes[1].style.grid_negative == 3);
+        nodes[1].inline_css = "grid-row:-1/-2;grid-row-start:span 1;grid-row-end:auto";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == -1 && nodes[1].style.grid_row_end == 0 &&
+               nodes[1].style.grid_negative == 0);
         nodes[2].inline_css = "";
         nodes[1].inline_css = "display:grid; grid-template-columns:none !important; gap:0";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);

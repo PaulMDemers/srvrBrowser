@@ -83,7 +83,7 @@ typedef struct {
     uint8_t margin_percent; /* Bit per side. Percentages use the containing inline size. */
     uint8_t decoration_line, decorations; /* Own lines and those propagated through this box. */
     uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
-    uint8_t border_transparency, inset_percent;
+    uint8_t border_transparency, inset_percent, grid_negative; /* line bits: row start/end, column start/end */
     int8_t object_x, object_y; /* percentage points from the default 50% */
     bool invisible; /* Inherited visibility:hidden preserves the box. */
     bool flex_row, grid, flow_root, fit_content_width;

@@ -2355,15 +2355,16 @@ static int align_grid_item(flow *f, flex_item *item, int top, int end) {
 typedef struct { int start, size; } grid_span;
 typedef struct {
     grid_span local[SB_GRID_COLUMNS], *spans;
-    int count, extent;
+    int count, extent, leading;
 } grid_axis;
 
 /* Explicit tracks fit inline. Allocate only when the actual number of
  * tracks exceeds the template limit, never for an unused pattern. */
-static int grid_axis_init(sb_layout *l, grid_axis *axis, size_t count) {
+static int grid_axis_init(sb_layout *l, grid_axis *axis, size_t count, int leading) {
     if (count >= INT_MAX || count > SIZE_MAX / sizeof(grid_span))
         return error(l, "too many grid tracks");
     axis->count = (int)count;
+    axis->leading = leading;
     axis->spans = count <= SB_GRID_COLUMNS ? axis->local :
                   sb_alloc(&l->arena, count * sizeof(grid_span));
     return axis->spans ? 0 : -1;
@@ -2428,6 +2429,13 @@ static int64_t grid_length(sb_layout *l, int value, int basis) {
     return 0;
 }
 
+/* Relative to the explicit grid, track -1 takes the last pattern
+ * entry. The first trailing track independently starts at entry zero. */
+static int grid_pattern(int track, int count, const int32_t *pattern, int period) {
+    int index = track < 0 ? period - 1 - ((-1 - track) % period) : (track - count) % period;
+    return pattern[index];
+}
+
 /* Percentages use the inner container size before gaps. Only fr tracks
  * divide what remains after gaps and all fixed and percentage tracks. */
 static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, const int32_t *minima,
@@ -2435,8 +2443,7 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
                        const int32_t *pattern, int period, const int *measured) {
     int length = axis->count;
     if (!length) return 0;
-    /* Implicit auto columns enter with their measured bases in spans.
-     * A fixed pattern starts at the end of the explicit template. */
+    /* Implicit auto columns enter with their measured bases in spans. */
     bool automatic = length > count && !period;
     int64_t sizes[SB_GRID_COLUMNS] = {0};
     int64_t limit = (int64_t)INT_MAX * GRID_UNITS + GRID_UNITS / 2 - 1;
@@ -2451,9 +2458,11 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
         else if (measured && !minima[i]) sizes[i] = (int64_t)measured[i] * GRID_UNITS;
     }
     /* Deduct every implicit track before sharing space among fr tracks. */
-    for (int i = count; i < length; ++i) {
+    for (int i = 0; i < length; ++i) {
+        int track = i - axis->leading;
+        if (track >= 0 && track < count) continue;
         fixed += automatic ? (int64_t)axis->spans[i].size * GRID_UNITS :
-                 grid_length(l, pattern[(i - count) % period], basis);
+                 grid_length(l, grid_pattern(track, count, pattern, period), basis);
         if (fixed > limit) return error(l, "grid track overflow");
     }
     int64_t remaining = (int64_t)basis * GRID_UNITS - fixed;
@@ -2463,18 +2472,22 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
     int scale = partial ? SB_FLEX_ONE : 1;
     int64_t spare = partial ? remaining * (SB_FLEX_ONE - (int)total) : total ? 0 : remaining;
     int64_t cursor = 0, previous = 0, stretched = 0;
+    int auto_count = 0;
     for (int i = 0; i < length; ++i) {
-        int value = i < count ? tracks[i] : automatic ? 0 : pattern[(i - count) % period];
-        int64_t size = i < count ? sizes[i] : automatic ?
+        int track = i - axis->leading;
+        bool explicit_track = track >= 0 && track < count;
+        int value = explicit_track ? tracks[track] : automatic ? 0 :
+                    grid_pattern(track, count, pattern, period);
+        int64_t size = explicit_track ? sizes[track] : automatic ?
                        (int64_t)axis->spans[i].size * GRID_UNITS : grid_length(l, value, basis);
         size *= scale;
-        if (i >= count && automatic && align == SB_JUSTIFY_STRETCH) {
+        if (!explicit_track && automatic && align == SB_JUSTIFY_STRETCH) {
             uint64_t rest;
-            int64_t through = (int64_t)weighted_share(spare, i - count + 1, length - count, &rest);
+            int64_t through = (int64_t)weighted_share(spare, ++auto_count, length - count, &rest);
             size += through - stretched;
             stretched = through;
         }
-        if (i < count && flexible_track(value) && !(frozen & (1u << i))) {
+        if (explicit_track && flexible_track(value) && !(frozen & (1u << track))) {
             if (partial) size = remaining * value;
             else {
                 uint64_t rest;
@@ -2489,7 +2502,7 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
         int64_t right = ((start + size) / scale + GRID_UNITS / 2) / GRID_UNITS;
         if (right > INT_MAX) return error(l, "grid track overflow");
         axis->spans[i].start = (int)left;
-        bool intrinsic = basis < 0 && (value >= SB_GRID_PERCENT || (i < count && flexible_track(value)));
+        bool intrinsic = basis < 0 && (value >= SB_GRID_PERCENT || (explicit_track && flexible_track(value)));
         axis->spans[i].size = intrinsic ? -1 : (int)(right - left);
         cursor += size;
         if (i + 1 < length) cursor += gap * scale;
@@ -2974,40 +2987,117 @@ static int layout_grid_item(flow *f, const sb_style *style, size_t i, grid_span 
     return 0;
 }
 
-/* Half-open, zero-based track indices. Per Grid 8.3.1, swap reversed
- * lines and discard a coincident end. Keep the arithmetic wide until
- * clamping the area to the supported trailing grid (Grid 5.4). */
+/* Half-open indices relative to the explicit grid. Negative line
+ * numbers count from its far edge, regardless of added implicit tracks.
+ * Resolve spans before clamping so a distant line can still reach back
+ * into the supported grid (Grid 5.4 and 8.3.1). */
 typedef struct { int first, limit; } grid_range;
-static bool grid_line_range(int start, int end, grid_range *range) {
-    enum { MAX_TRACKS = 10000 };
-    int64_t a = start, b = end;
-    if (a <= 0 && b <= 0) return false;
-    if (a > 0 && b > 0) {
-        if (a > b) { a = end; b = start; }
-        else if (a == b) ++b;
-    } else if (a > 0) b = a + (b ? -b : 1);
-    else a = b - (a ? -a : 1);
-    if (a < 1) return false; /* Leading implicit tracks are not supported. */
-    range->first = a > MAX_TRACKS ? MAX_TRACKS - 1 : (int)a - 1;
-    range->limit = b > MAX_TRACKS ? MAX_TRACKS : (int)b - 1;
+enum { GRID_TRACK_LIMIT = 10000 };
+static bool grid_line_range(int start, int end, unsigned negative, int count, grid_range *range) {
+    bool from = start > 0 || (negative & 1);
+    bool to = end > 0 || (negative & 2);
+    if (!from && !to) return false;
+    int64_t a = (int64_t)start + ((negative & 1) ? count + 1 : -1);
+    int64_t b = (int64_t)end + ((negative & 2) ? count + 1 : -1);
+    if (!from) a = b - (start ? -(int64_t)start : 1);
+    else if (!to) b = a + (end ? -(int64_t)end : 1);
+    else if (a > b) { int64_t tmp = a; a = b; b = tmp; }
+    else if (a == b) ++b;
+    range->first = a < -GRID_TRACK_LIMIT ? -GRID_TRACK_LIMIT : a >= GRID_TRACK_LIMIT ? GRID_TRACK_LIMIT - 1 : (int)a;
+    range->limit = b > GRID_TRACK_LIMIT ? GRID_TRACK_LIMIT : b <= -GRID_TRACK_LIMIT ? 1 - GRID_TRACK_LIMIT : (int)b;
     return true;
 }
-static bool grid_ranges(const sb_style *s, grid_range *x, grid_range *y) {
-    return grid_line_range(s->grid_column_start, s->grid_column_end, x) &&
-           grid_line_range(s->grid_row_start, s->grid_row_end, y);
+static bool grid_ranges(const sb_style *grid, const sb_style *s, grid_range *x, grid_range *y) {
+    return grid_line_range(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2, grid->grid_count, x) &&
+           grid_line_range(s->grid_row_start, s->grid_row_end, s->grid_negative, grid->grid_row_count, y);
+}
+
+/* Grid 8.5, unit cells locked to a row, or to a column in column
+ * flow. If the other axis is always automatic, occupied cells form a
+ * prefix of each line. A counter per line suffices even in dense mode. */
+typedef struct { int line, slot; } grid_cell;
+static bool grid_auto_unit(int start, int end, unsigned negative) {
+    /* An unanchored span of one has the same placement as auto. */
+    return !(negative & 3) && (start == 0 || start == -1) && (end == 0 || end == -1);
+}
+static int grid_locked_cells(flow *f, const sb_node *container, size_t count,
+                             grid_range *columns, grid_range *rows, grid_cell **out) {
+    const sb_style *grid = &container->style;
+    bool transpose = grid->grid_column_flow;
+    grid_range *major = transpose ? columns : rows, *minor = transpose ? rows : columns;
+    int tracks = transpose ? grid->grid_count : grid->grid_row_count;
+    for (size_t i = container->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        const sb_style *s = &n->style;
+        if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
+        if (!grid_auto_unit(transpose ? s->grid_row_start : s->grid_column_start,
+                            transpose ? s->grid_row_end : s->grid_column_end,
+                            s->grid_negative >> (transpose ? 0 : 2))) return 0;
+        int start = transpose ? s->grid_column_start : s->grid_row_start;
+        int end = transpose ? s->grid_column_end : s->grid_row_end;
+        unsigned negative = s->grid_negative >> (transpose ? 2 : 0);
+        if (grid_auto_unit(start, end, negative)) continue;
+        grid_range line;
+        if (!grid_line_range(start, end, negative, tracks, &line) ||
+            line.limit != line.first + 1) return 0;
+        if (line.first < major->first) major->first = line.first;
+        if (line.limit > major->limit) major->limit = line.limit;
+    }
+    int length = major->limit - major->first;
+    if (!length || count > SIZE_MAX / sizeof(grid_cell)) return 0;
+    int *used = sb_alloc(&f->layout->arena, (size_t)length * sizeof(*used));
+    grid_cell *cells = sb_alloc(&f->layout->arena, count * sizeof(*cells));
+    if (!used || !cells) return -1;
+    size_t ordinal = 0;
+    /* Assign every locked item before advancing the automatic cursor.
+     * Keep the resulting array in paint order for both sizing passes. */
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        const sb_node *n = &f->doc->nodes[item_node(f, pos)];
+        const sb_style *s = &n->style;
+        if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
+        grid_cell *cell = &cells[ordinal++];
+        grid_range line;
+        if (!grid_line_range(transpose ? s->grid_column_start : s->grid_row_start,
+                             transpose ? s->grid_column_end : s->grid_row_end,
+                             s->grid_negative >> (transpose ? 2 : 0), tracks, &line)) {
+            cell->line = INT_MIN;
+            continue;
+        }
+        cell->line = line.first;
+        int *next = &used[line.first - major->first];
+        if (*next < GRID_TRACK_LIMIT) ++*next;
+        cell->slot = *next - 1;
+        if (*next > minor->limit) minor->limit = *next;
+    }
+    int line = major->first, slot = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (cells[i].line != INT_MIN) continue;
+        for (;;) {
+            if (line < major->limit && slot < used[line - major->first])
+                slot = used[line - major->first];
+            if (slot < minor->limit) break;
+            slot = 0;
+            if (line < GRID_TRACK_LIMIT) ++line;
+        }
+        cells[i] = (grid_cell){line < GRID_TRACK_LIMIT ? line : GRID_TRACK_LIMIT - 1, slot++};
+    }
+    if (line >= major->limit) major->limit = line < GRID_TRACK_LIMIT ? line + 1 : GRID_TRACK_LIMIT;
+    *out = cells;
+    return 1;
 }
 
 /* The far track's outer edge includes all intervening gaps, including
  * any additional space distributed by content alignment. */
 static grid_span grid_area_span(const grid_axis *axis, grid_range range) {
-    grid_span first = axis->spans[range.first], last = axis->spans[range.limit - 1];
+    grid_span first = axis->spans[axis->leading + range.first];
+    grid_span last = axis->spans[axis->leading + range.limit - 1];
     return (grid_span){first.start, last.start - first.start + last.size};
 }
 
 /* A fully placed grid needs no occupancy matrix. Overlapping items paint
  * in order-modified document order, independent of the cells they cover. */
 static int grid_placed_children(flow *f, const sb_node *container, const grid_axis *x_axis,
-                                grid_axis *y_axis) {
+                                grid_axis *y_axis, const grid_cell *cells) {
     const sb_style *s = &container->style;
     int natural = y_axis->extent, height;
     if (resolve_content_height(f, s, natural, &height)) return -1;
@@ -3027,7 +3117,13 @@ static int grid_placed_children(flow *f, const sb_node *container, const grid_ax
         const sb_node *n = &f->doc->nodes[i];
         if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
         grid_range x, y;
-        if (!grid_ranges(&n->style, &x, &y)) return error(f->layout, "unresolved grid area");
+        if (cells) {
+            int col = s->grid_column_flow ? cells->line : cells->slot;
+            int row = s->grid_column_flow ? cells->slot : cells->line;
+            x = (grid_range){col, col + 1};
+            y = (grid_range){row, row + 1};
+            ++cells;
+        } else if (!grid_ranges(s, &n->style, &x, &y)) return error(f->layout, "unresolved grid area");
         grid_span column = grid_area_span(x_axis, x), row = grid_area_span(y_axis, y);
         flex_item item = {0};
         int bottom;
@@ -3043,22 +3139,26 @@ static int grid_placed_children(flow *f, const sb_node *container, const grid_ax
 /* An auto column takes the largest outer contribution in that column.
  * Measure simple content with the same intrinsic sizing used by blocks.
  * Percentages on the item cannot depend on the track being measured. */
-static int grid_column_bases(flow *f, const sb_node *container, size_t rows, grid_axis *axis, bool numbered) {
-    size_t first = container->style.grid_count, ordinal = 0;
+static int grid_column_bases(flow *f, const sb_node *container, size_t rows, grid_axis *axis,
+                             bool numbered, const grid_cell *cells) {
+    size_t first = (size_t)axis->leading, ordinal = 0;
     flow intrinsic = *f;
     intrinsic.width = 0;
-    for (int col = (int)first; col < axis->count; ++col) axis->spans[col].size = 0;
+    for (int col = 0; col < axis->count; ++col) axis->spans[col].size = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
         size_t i = item_node(f, pos);
         const sb_node *n = &f->doc->nodes[i];
         if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
         size_t col;
-        if (numbered) {
+        if (cells) {
+            col = (size_t)(axis->leading + (container->style.grid_column_flow ? cells->line : cells->slot));
+            ++cells;
+        } else if (numbered) {
             grid_range x, y;
-            if (!grid_ranges(&n->style, &x, &y) || x.limit != x.first + 1) continue;
-            col = (size_t)x.first;
+            if (!grid_ranges(&container->style, &n->style, &x, &y) || x.limit != x.first + 1) continue;
+            col = (size_t)(axis->leading + x.first);
         } else col = ordinal++ / rows;
-        if (col < first) continue;
+        if (col >= first && col < first + container->style.grid_count) continue;
         int extra, base, outer;
         if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL) ||
             nonnegative_size(f->layout, (int64_t)base + extra, &outer)) return -1;
@@ -3077,8 +3177,9 @@ static int grid_children(flow *f, size_t node) {
     int row_gap = f->row_gap;
     int row_y = f->y, row_bottom = f->y, end = f->y;
     size_t children_count = 0;
-    bool have_row = false, numbered = true;
-    size_t placed_columns = style->grid_count, placed_rows = style->grid_row_count;
+    bool have_row = false, numbered = true, has_lines = false;
+    grid_cell *cells = NULL;
+    grid_range placed_columns = {0, style->grid_count}, placed_rows = {0, style->grid_row_count};
     flex_item row[SB_GRID_COLUMNS] = {{0}};
     grid_row *pending = NULL;
     if (columns > SB_GRID_COLUMNS || style->grid_row_count > SB_GRID_COLUMNS) return 0;
@@ -3093,30 +3194,43 @@ static int grid_children(flow *f, size_t node) {
                    sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br")) return 0;
         else if (n->style.position != SB_ABSOLUTE) {
             ++children_count;
+            if (n->style.grid_negative || n->style.grid_row_start > 0 || n->style.grid_row_end > 0 ||
+                n->style.grid_column_start > 0 || n->style.grid_column_end > 0) has_lines = true;
             grid_range x, y;
-            if (!grid_ranges(&n->style, &x, &y)) numbered = false;
+            if (!grid_ranges(&container->style, &n->style, &x, &y)) numbered = false;
             else {
-                if ((size_t)x.limit > placed_columns) placed_columns = (size_t)x.limit;
-                if ((size_t)y.limit > placed_rows) placed_rows = (size_t)y.limit;
+                if (x.first < placed_columns.first) placed_columns.first = x.first;
+                if (y.first < placed_rows.first) placed_rows.first = y.first;
+                if (x.limit > placed_columns.limit) placed_columns.limit = x.limit;
+                if (y.limit > placed_rows.limit) placed_rows.limit = y.limit;
             }
         }
     }
+    if (!numbered && has_lines) {
+        int locked = grid_locked_cells(f, container, children_count, &placed_columns, &placed_rows, &cells);
+        if (locked < 0) return -1;
+        numbered = locked != 0;
+    }
     /* Placement currently needs resolved row edges. Preserve automatic
-     * flow for mixed placement and content-dependent row measurements. */
+     * flow for unsupported mixtures and content-dependent row measurements. */
     numbered = numbered && children_count &&
-               (placed_rows == style->grid_row_count || style->grid_auto_row_count);
+               (style->grid_auto_row_count || (!placed_rows.first && placed_rows.limit == style->grid_row_count));
     if (numbered && f->child_height < 0) {
         for (i = 0; i < style->grid_row_count; ++i)
             if (style->grid_rows[i] >= 0) numbered = false;
-        for (i = 0; i < style->grid_auto_row_count && i + style->grid_row_count < placed_rows; ++i)
-            if (style->grid_auto_rows[i] >= SB_GRID_PERCENT) numbered = false;
+        for (int j = 0; j < style->grid_auto_row_count; ++j) {
+            bool leading = style->grid_auto_row_count - j <= -placed_rows.first;
+            bool trailing = j + style->grid_row_count < placed_rows.limit;
+            if ((leading || trailing) && style->grid_auto_rows[j] >= SB_GRID_PERCENT) numbered = false;
+        }
     }
+    if (!numbered) cells = NULL;
     int32_t implicit = style->grid_auto_column_count ? style->grid_auto_columns[0] : SB_FLEX_ONE;
     size_t lines = style->grid_row_count;
     bool by_column = style->grid_column_flow;
     if (numbered) {
-        lines = placed_rows;
-        columns = placed_columns;
+        lines = (size_t)(placed_rows.limit - placed_rows.first);
+        columns = (size_t)(placed_columns.limit - placed_columns.first);
     } else if (by_column) {
         if (!lines && children_count) lines = 1;
         columns = lines ? children_count / lines + (children_count % lines != 0) : 0;
@@ -3129,7 +3243,7 @@ static int grid_children(flow *f, size_t node) {
     bool complete = lines && (lines == style->grid_row_count || patterned);
     bool definite_rows = complete && f->child_height >= 0;
     bool cyclic = false;
-    if (complete && !definite_rows) {
+    if (!numbered && complete && !definite_rows) {
         for (i = 0; i < style->grid_row_count; ++i)
             if (style->grid_rows[i] >= SB_GRID_PERCENT) cyclic = true;
         for (i = 0; i < style->grid_auto_row_count && i + style->grid_row_count < lines; ++i)
@@ -3150,10 +3264,11 @@ static int grid_children(flow *f, size_t node) {
         (int64_t)style->row_gap * (style->row_gap_percent ? f->child_height : zoom) * 100 :
         (int64_t)row_gap * 10000;
     int explicit_columns = numbered || by_column ? style->grid_count : (int)columns;
-    if (grid_axis_init(f->layout, &x_axis, columns) ||
+    if (grid_axis_init(f->layout, &x_axis, columns, numbered ? -placed_columns.first : 0) ||
         ((numbered || by_column) && columns > style->grid_count && !style->grid_auto_column_count &&
-         grid_column_bases(f, container, lines, &x_axis, numbered)) ||
-        grid_axis_init(f->layout, &y_axis, patterned ? lines : style->grid_row_count) ||
+         grid_column_bases(f, container, lines, &x_axis, numbered, cells)) ||
+        grid_axis_init(f->layout, &y_axis, patterned ? lines : style->grid_row_count,
+                       numbered ? -placed_rows.first : 0) ||
         grid_tracks(f->layout, &x_axis, style->grid_count ? style->grid_columns : &implicit,
                     style->grid_column_min, explicit_columns, f->width, column_spacing,
                     style->justify_content, style->grid_auto_columns, style->grid_auto_column_count, NULL) ||
@@ -3167,7 +3282,7 @@ static int grid_children(flow *f, size_t node) {
             if (flexible_track(style->grid_rows[i])) y_axis.spans[i].size = -1;
     for (i = 0; i < columns; ++i)
         if (add(f->layout, f->x, x_axis.spans[i].start, &x_axis.spans[i].start)) return -1;
-    if (numbered) return grid_placed_children(f, container, &x_axis, &y_axis);
+    if (numbered) return grid_placed_children(f, container, &x_axis, &y_axis, cells);
     int track_height = y_axis.count ? y_axis.spans[0].size : -1;
     /* A later column may increase an earlier row's height. Keep the
      * command ranges by row, but emit in order-modified document order. */
