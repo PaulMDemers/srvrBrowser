@@ -52,6 +52,34 @@ for (const op of ['&', '|', '^', '<<', '>>', '>>>']) {
     programs.push(`let a={x:7}; let n=0; function get(){n++; return a;} get().x ${op}= 2; n*100+a.x;`);
 }
 programs.push(
+    'let a=1,b=2,c=3; a*100+b*10+c;', 'const a=2,b=a+1; a*10+b;',
+    'let a,b=3,c; a=1; c=2; a*100+b*10+c;', 'let a=(1,2), b=a+1; a*10+b;',
+    'let a={x:1,y:2}, b=a.x+a.y; b;',
+    'function f(a,b){return a*10+b;} let x=f(2,3), y=x+1; x+y;',
+    'let f=function(){let a=1,b=2; return a+b;}, x=4; f()+x;',
+    'let a=1,b=2; {let a=4,b=a+1; b;} a*10+b;',
+    'let a=1; for(let i=0,j=(1,2);i<2;i++,j++){a+=j;} a;',
+    'let a=b,b=1;', 'let x=x,y=1;', 'let a=1,b=a,c=c;',
+    'let a=1,a=2;', 'const a=1,b;', 'let a=1,;', 'let a=1,b=;',
+    'let a=1,b=2; const b=3;', 'const a=1,b=2; b=3;',
+);
+programs.push(
+    '1, 2, 3;', 'let x=0; x=1, x+=2, x*2;',
+    'let x=0; let y=(x=2,x+3); x*10+y;',
+    'let x=0; if(x=1,x===1) x+=2; x;',
+    'let i=0; while(i++, i<3) {} i;', 'let i=0; do {i++;} while(i++,i<4); i;',
+    'function f(){return 1,2,3;} f();',
+    'let x=0; try{throw (x=2,7);}catch(e){x+=e;} x;',
+    'function f(a,b){return a*10+b;} f((1,2),3);',
+    'function f(a,b){return a*10+b;} f(1,2);',
+    'let o={a:(1,2),b:3}; o.a*10+o.b;',
+    'let a={x:1}; (0,a).x++; a.x;', 'let a={x:1}; (0,a).x;',
+    'let x=0; false && (x=1,x=2); x;',
+    'let x=0; let y=(true ? (x=1,2) : 3); x*10+y;',
+    'missing,1;', 'let o={x:1}; (0,o.x)++;', 'let x=1; (0,x)++;',
+    'let x=1; (0,x)=2;', '1,;',
+);
+programs.push(
     '1_000_000;', '10_0 + 1_0;', '0xCA_FE;', '0X1_FF;', '0b10_10_01;',
     '0B0_1;', '0o12_34;', '0O0_7;', '9_007_199_254_740_991;',
     '0x1f_ffff_ffff_ffff;', '(0b1111_0000 & 0xff) >> 0b0_100;',

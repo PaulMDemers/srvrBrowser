@@ -292,6 +292,65 @@ static int cancel_prefixed_digits(void *context) {
     return ++*polls >= 4;
 }
 
+static void comma_operator(void) {
+    number("1, 2, 3;", 3);
+    number("let x=0; x=1, x+=2, x*2;", 6);
+    number("let x=0; let y=(x=2,x+3); x*10+y;", 25);
+    number("let x=0; if(x=1,x===1) x+=2; x;", 3);
+    number("let i=0; while(i++, i<3) {} i;", 3);
+    number("let i=0; do {i++;} while(i++,i<4); i;", 4);
+    number("function f(){return 1,2,3;} f();", 3);
+    number("let x=0; try{throw (x=2,7);}catch(e){x+=e;} x;", 9);
+    number("function f(a,b){return a*10+b;} f((1,2),3);", 23);
+    number("function f(a,b){return a*10+b;} f(1,2);", 12);
+    number("let o={a:(1,2),b:3}; o.a*10+o.b;", 23);
+    number("let a={x:1}; (0,a).x++; a.x;", 2);
+    number("let a={x:1}; (0,a).x;", 1);
+    number("let x=0; false && (x=1,x=2); x;", 0);
+    number("let x=0; let y=(true ? (x=1,2) : 3); x*10+y;", 12);
+    (void)run("missing,1;", SB_SCRIPT_REFERENCE);
+    (void)run("let o={x:1}; (0,o.x)++;", SB_SCRIPT_SYNTAX);
+    (void)run("let x=1; (0,x)++;", SB_SCRIPT_SYNTAX);
+    (void)run("let x=1; (0,x)=2;", SB_SCRIPT_SYNTAX);
+    number("let x=1, y=2; x+y;", 3);
+    (void)run("1,;", SB_SCRIPT_SYNTAX);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    const char *source = "1,2,3;";
+    opts.tokens = 2;
+    assert(sb_script_run(source, strlen(source), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+}
+
+static void declaration_lists(void) {
+    number("let a=1,b=2,c=3; a*100+b*10+c;", 123);
+    number("const a=2,b=a+1; a*10+b;", 23);
+    number("let a,b=3,c; a=1; c=2; a*100+b*10+c;", 132);
+    number("let a=(1,2), b=a+1; a*10+b;", 23);
+    number("let a={x:1,y:2}, b=a.x+a.y; b;", 3);
+    number("function f(a,b){return a*10+b;} let x=f(2,3), y=x+1; x+y;", 47);
+    number("let f=function(){let a=1,b=2; return a+b;}, x=4; f()+x;", 7);
+    number("let a=1,b=2; {let a=4,b=a+1; b;} a*10+b;", 12);
+    number("let a=1; for(let i=0,j=(1,2);i<2;i++,j++){a+=j;} a;", 6);
+    (void)run("let a=b,b=1;", SB_SCRIPT_REFERENCE);
+    (void)run("let x=x,y=1;", SB_SCRIPT_REFERENCE);
+    (void)run("let a=1,b=a,c=c;", SB_SCRIPT_REFERENCE);
+    (void)run("let a=1,a=2;", SB_SCRIPT_SYNTAX);
+    (void)run("const a=1,b;", SB_SCRIPT_SYNTAX);
+    (void)run("let a=1,;", SB_SCRIPT_SYNTAX);
+    (void)run("let a=1,b=;", SB_SCRIPT_SYNTAX);
+    (void)run("let a=1,b=2; const b=3;", SB_SCRIPT_SYNTAX);
+    (void)run("const a=1,b=2; b=3;", SB_SCRIPT_TYPE);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    opts.bindings = 2;
+    const char *three = "let a=1,b=2,c=3;";
+    assert(sb_script_run(three, strlen(three), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults(); opts.bindings = 2;
+    const char *two = "let a={x:1,y:2},b=(1,2); b;";
+    assert(sb_script_run(two, strlen(two), &opts, &result) == SB_SCRIPT_OK && result.number == 2);
+    sb_script_result_dispose(&result);
+}
+
 static void numeric_separators(void) {
     number("1_000_000;", 1000000);
     number("10_0 + 1_0;", 110);
@@ -1114,7 +1173,7 @@ int main(void) {
     error_at("const arguments = 1;", SB_SCRIPT_SYNTAX, 6);
     error_at("missing;", SB_SCRIPT_REFERENCE, 0);
     error_at("let a; a = missing;", SB_SCRIPT_REFERENCE, 11);
-    const char *bad[] = {"1++2;", "let x = 1, y = 2;", "const x;", "x = 1;",
+    const char *bad[] = {"1++2;", "const x;", "x = 1;",
                          "let x = 1", "let f = function named(){};",
                          "let x = ;", "1 == 1;", "1.5;", "9007199254740992;",
                          "let café = 1;", "/* unclosed", "let let = 1;"};
@@ -1147,6 +1206,8 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    declaration_lists();
+    comma_operator();
     numeric_separators();
     prefixed_integers();
     bitwise_operators();

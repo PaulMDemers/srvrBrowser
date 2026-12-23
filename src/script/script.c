@@ -92,7 +92,8 @@ static bool allocate_program(program *p) {
     scan.result = &ignored;
     size_t functions = p->function_count;
     bool header = false;
-    unsigned for_header = 0, parens = 0, braces = 0;
+    struct declaration_depth { size_t parens, braces; } declarations[129];
+    size_t declaration_count = 0, parens = 0, braces = 0;
     for (;;) {
         js_token t;
         if (!js_poll_cancel(s, scan.cursor)) return false;
@@ -107,22 +108,24 @@ static bool allocate_program(program *p) {
         if (p->tokens == s->limits.tokens)
             return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "token limit exceeded");
         ++p->tokens;
-        size_t instructions = t.kind == JS_FOR ? 9 : (js_compound_operator(t.kind) || js_logical_assignment(t.kind)) ? 3 : 1;
+        size_t instructions = t.kind == JS_FOR ? 9 :
+                              (js_compound_operator(t.kind) || js_logical_assignment(t.kind)) ? 3 :
+                              t.kind == JS_COMMA ? 2 : 1;
         bool extra_binding = false;
-        if (t.kind == JS_FOR) for_header = 1;
-        else if (for_header == 1) {
-            if (t.kind == JS_LPAREN) { for_header = 2; parens = 1; braces = 0; }
-            else for_header = 0;
-        } else if (for_header >= 2) {
-            if (for_header == 2) for_header = (t.kind == JS_LET || t.kind == JS_CONST) ? 3 : 4;
-            if (t.kind == JS_LPAREN) ++parens;
-            else if (t.kind == JS_RPAREN) { if (--parens == 0) for_header = 0; }
-            else if (t.kind == JS_LBRACE) ++braces;
-            else if (t.kind == JS_RBRACE && braces) --braces;
-            else if (t.kind == JS_SEMI && parens == 1 && !braces) for_header = 0;
-            else if (t.kind == JS_COMMA && for_header == 3 && parens == 1 && !braces)
-                extra_binding = true;
+        if (t.kind == JS_LET || t.kind == JS_CONST) {
+            if (declaration_count == sizeof declarations / sizeof declarations[0])
+                return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "declaration depth exceeded");
+            declarations[declaration_count++] = (struct declaration_depth){parens, braces};
+        } else if (declaration_count &&
+                   declarations[declaration_count - 1].parens == parens &&
+                   declarations[declaration_count - 1].braces == braces) {
+            if (t.kind == JS_COMMA) extra_binding = true;
+            else if (t.kind == JS_SEMI) --declaration_count;
         }
+        if (t.kind == JS_LPAREN) ++parens;
+        else if (t.kind == JS_RPAREN && parens) --parens;
+        else if (t.kind == JS_LBRACE) ++braces;
+        else if (t.kind == JS_RBRACE && braces) --braces;
         if (p->capacity > SIZE_MAX - instructions)
             return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "instruction limit exceeded");
         p->capacity += instructions;

@@ -15,7 +15,7 @@ static bool emit(program *p, instruction code) {
     switch (code.op) {
         case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
         case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: inputs = 2; outputs = 1; break;
-        case UNARY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
+        case UNARY: case VALUE_ONLY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
         case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: inputs = 1; break;
         case CALL: inputs = code.argc + 1; outputs = 1; break;
@@ -57,6 +57,7 @@ static bool restricted_name(program *p, js_token t) {
 }
 
 static bool expression(program *p, int minimum, size_t depth);
+static bool sequence(program *p, size_t depth, bool mark_value);
 static bool function_body(program *p, size_t offset, size_t id, size_t depth);
 
 static bool property_name(program *p) {
@@ -184,7 +185,7 @@ static bool expression(program *p, int minimum, size_t depth) {
             if (!function_body(p, t.offset, code.slot, depth)) return false;
             break;
         case JS_LPAREN:
-            if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+            if (!next(p) || !sequence(p, depth + 1, true)) return false;
             if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
             if (!next(p)) return false;
             break;
@@ -332,7 +333,10 @@ static bool declaration_item(program *p, size_t depth, bool immutable) {
 
 static bool declaration(program *p, size_t depth) {
     bool immutable = p->current.kind == JS_CONST;
-    return next(p) && declaration_item(p, depth, immutable);
+    if (!next(p) || !declaration_item(p, depth, immutable)) return false;
+    while (p->current.kind == JS_COMMA)
+        if (!next(p) || !declaration_item(p, depth, immutable)) return false;
+    return true;
 }
 
 static bool statement(program *p, size_t depth, bool allow_declaration);
@@ -403,7 +407,7 @@ static bool conditional(program *p, size_t depth) {
     if (p->current.kind != JS_LPAREN) return syntax(p, "expected opening parenthesis");
     if (!emit(p, (instruction){.op = CLEAR_VALUE, .offset = keyword.offset})) return false;
     size_t test = p->count;
-    if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+    if (!next(p) || !sequence(p, depth + 1, false)) return false;
     if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
     size_t on_false = p->count;
     if (!emit(p, (instruction){.op = JUMP_FALSE, .offset = keyword.offset, .target = 0}) || !next(p))
@@ -436,16 +440,20 @@ static bool conditional(program *p, size_t depth) {
     return true;
 }
 
-/* Header comma expressions discard intermediate values without altering the
- * statement completion. The update runs before every test after the first. */
-static bool for_expression(program *p, size_t depth) {
+/* A comma evaluates and discards each left value. In parentheses, mark the
+ * resulting value so it cannot become an update target merely because the
+ * final operand happened to be a property reference. */
+static bool sequence(program *p, size_t depth, bool mark_value) {
     if (!expression(p, PREC_ASSIGN, depth)) return false;
+    bool comma = false;
+    size_t offset = p->current.offset;
     while (p->current.kind == JS_COMMA) {
-        size_t offset = p->current.offset;
+        comma = true;
+        offset = p->current.offset;
         if (!emit(p, (instruction){.op = DISCARD, .offset = offset}) ||
             !next(p) || !expression(p, PREC_ASSIGN, depth)) return false;
     }
-    return true;
+    return !comma || !mark_value || emit(p, (instruction){.op = VALUE_ONLY, .offset = offset});
 }
 
 static bool for_loop(program *p, size_t depth) {
@@ -464,7 +472,7 @@ static bool for_loop(program *p, size_t depth) {
             if (!next(p) || !declaration_item(p, depth + 1, immutable)) return false;
         }
     } else if (p->current.kind != JS_SEMI) {
-        if (!for_expression(p, depth + 1) ||
+        if (!sequence(p, depth + 1, false) ||
             !emit(p, (instruction){.op = DISCARD, .offset = offset})) return false;
     }
     if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
@@ -473,7 +481,7 @@ static bool for_loop(program *p, size_t depth) {
     if (p->current.kind == JS_SEMI) {
         if (!emit(p, (instruction){.op = PUSH, .offset = offset,
                                    .literal = {.kind = SB_SCRIPT_BOOLEAN, .number = 1}})) return false;
-    } else if (!for_expression(p, depth + 1)) return false;
+    } else if (!sequence(p, depth + 1, false)) return false;
     if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
     size_t on_false = p->count;
     if (!emit(p, (instruction){.op = JUMP_FALSE, .offset = offset}) ||
@@ -482,7 +490,7 @@ static bool for_loop(program *p, size_t depth) {
     if (!emit(p, (instruction){.op = JUMP, .offset = offset})) return false;
     size_t update = p->count;
     if (p->current.kind != JS_RPAREN &&
-        (!for_expression(p, depth + 1) ||
+        (!sequence(p, depth + 1, false) ||
          !emit(p, (instruction){.op = DISCARD, .offset = offset}))) return false;
     if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
     if (!emit(p, (instruction){.op = JUMP, .offset = offset, .target = test}) || !next(p)) return false;
@@ -523,7 +531,7 @@ static bool do_loop(program *p, size_t depth) {
     }
     if (!next(p)) return false;
     if (p->current.kind != JS_LPAREN) return syntax(p, "expected opening parenthesis");
-    if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+    if (!next(p) || !sequence(p, depth + 1, false)) return false;
     if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
     size_t on_false = p->count;
     if (!emit(p, (instruction){.op = JUMP_FALSE, .offset = offset}) ||
@@ -555,7 +563,7 @@ static bool statement(program *p, size_t depth, bool allow_declaration) {
             size_t offset = p->current.offset;
             if (!next(p)) return false;
             if (p->current.line_before) return syntax(p, "newline after throw");
-            if (!expression(p, PREC_ASSIGN, depth)) return false;
+            if (!sequence(p, depth, false)) return false;
             if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
             if (!emit(p, (instruction){.op = THROW_VALUE, .offset = offset})) return false;
             break;
@@ -585,7 +593,7 @@ static bool statement(program *p, size_t depth, bool allow_declaration) {
             bool value = p->current.kind != JS_SEMI;
             if (value) {
                 if (p->current.line_before) return syntax(p, "expected semicolon after return");
-                if (!expression(p, PREC_ASSIGN, depth)) return false;
+                if (!sequence(p, depth, false)) return false;
                 if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
             }
             if (!emit(p, (instruction){.op = value ? RETURN_VALUE : RETURN_VOID, .offset = offset}))
@@ -598,7 +606,7 @@ static bool statement(program *p, size_t depth, bool allow_declaration) {
             if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
             break;
         default:
-            if (!expression(p, PREC_ASSIGN, depth)) return false;
+            if (!sequence(p, depth, false)) return false;
             if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
             if (!emit(p, (instruction){.op = COMPLETE, .offset = p->current.offset})) return false;
             break;

@@ -283,6 +283,7 @@ static bool execute(program *p) {
                 break;
             }
             case DISCARD: js_release(p, stack[--f->top]); break;
+            case VALUE_ONLY: break;
             case COMPLETE:
                 js_release(p, f->completion);
                 f->completion = stack[--f->top];
