@@ -17,7 +17,7 @@ static bool emit(program *p, instruction code) {
         case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: inputs = 2; outputs = 1; break;
         case UNARY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
-        case INITIALIZE: case COMPLETE: case JUMP_FALSE: case SHORT_CIRCUIT: inputs = 1; break;
+        case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: inputs = 1; break;
         case CALL: inputs = code.argc + 1; outputs = 1; break;
         case RETURN_VALUE: case THROW_VALUE: inputs = 1; break;
         case ENTER_BLOCK: case LEAVE_SCOPES: case CLEAR_VALUE: case JUMP: case RETURN_VOID: break;
@@ -293,10 +293,9 @@ static bool bind_name(program *p, bool immutable, bool function, size_t *index) 
     return true;
 }
 
-static bool declaration(program *p, size_t depth) {
-    bool immutable = p->current.kind == JS_CONST;
+static bool declaration_item(program *p, size_t depth, bool immutable) {
     size_t slot;
-    if (!next(p) || !bind_name(p, immutable, false, &slot)) return false;
+    if (!bind_name(p, immutable, false, &slot)) return false;
     js_token name = p->current;
     if (!next(p)) return false;
     if (p->current.kind == JS_ASSIGN) {
@@ -307,6 +306,11 @@ static bool declaration(program *p, size_t depth) {
                                     .literal = {.kind = SB_SCRIPT_UNDEFINED, .number = 0}})) return false;
     }
     return emit(p, (instruction){.op = INITIALIZE, .offset = name.offset, .slot = slot});
+}
+
+static bool declaration(program *p, size_t depth) {
+    bool immutable = p->current.kind == JS_CONST;
+    return next(p) && declaration_item(p, depth, immutable);
 }
 
 static bool statement(program *p, size_t depth, bool allow_declaration);
@@ -410,6 +414,75 @@ static bool conditional(program *p, size_t depth) {
     return true;
 }
 
+/* Header comma expressions discard intermediate values without altering the
+ * statement completion. The update runs before every test after the first. */
+static bool for_expression(program *p, size_t depth) {
+    if (!expression(p, PREC_ASSIGN, depth)) return false;
+    while (p->current.kind == JS_COMMA) {
+        size_t offset = p->current.offset;
+        if (!emit(p, (instruction){.op = DISCARD, .offset = offset}) ||
+            !next(p) || !expression(p, PREC_ASSIGN, depth)) return false;
+    }
+    return true;
+}
+
+static bool for_loop(program *p, size_t depth) {
+    size_t offset = p->current.offset, parent = p->scope;
+    if (!next(p)) return false;
+    if (p->current.kind != JS_LPAREN) return syntax(p, "expected opening parenthesis");
+    if (!emit(p, (instruction){.op = CLEAR_VALUE, .offset = offset}) || !next(p)) return false;
+    bool lexical = p->current.kind == JS_LET || p->current.kind == JS_CONST;
+    if (lexical) {
+        bool immutable = p->current.kind == JS_CONST;
+        if (!emit(p, (instruction){.op = ENTER_BLOCK, .offset = offset,
+                                   .block = {.parent = parent}})) return false;
+        p->scope = p->count;
+        if (!next(p) || !declaration_item(p, depth + 1, immutable)) return false;
+        while (p->current.kind == JS_COMMA) {
+            if (!next(p) || !declaration_item(p, depth + 1, immutable)) return false;
+        }
+    } else if (p->current.kind != JS_SEMI) {
+        if (!for_expression(p, depth + 1) ||
+            !emit(p, (instruction){.op = DISCARD, .offset = offset})) return false;
+    }
+    if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+    if (!next(p)) return false;
+    size_t test = p->count;
+    if (p->current.kind == JS_SEMI) {
+        if (!emit(p, (instruction){.op = PUSH, .offset = offset,
+                                   .literal = {.kind = SB_SCRIPT_BOOLEAN, .number = 1}})) return false;
+    } else if (!for_expression(p, depth + 1)) return false;
+    if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+    size_t on_false = p->count;
+    if (!emit(p, (instruction){.op = JUMP_FALSE, .offset = offset}) ||
+        !next(p)) return false;
+    size_t to_body = p->count;
+    if (!emit(p, (instruction){.op = JUMP, .offset = offset})) return false;
+    size_t update = p->count;
+    if (p->current.kind != JS_RPAREN &&
+        (!for_expression(p, depth + 1) ||
+         !emit(p, (instruction){.op = DISCARD, .offset = offset}))) return false;
+    if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+    if (!emit(p, (instruction){.op = JUMP, .offset = offset, .target = test}) || !next(p)) return false;
+    p->code[to_body].target = p->count;
+    loop_context outer = p->loop;
+    p->loop = (loop_context){.test = update, .scope = p->scope, .exits = on_false + 1};
+    if (!statement(p, depth + 1, false) ||
+        !emit(p, (instruction){.op = JUMP, .offset = offset, .target = update})) return false;
+    while (p->loop.exits) {
+        instruction *jump = &p->code[p->loop.exits - 1];
+        p->loop.exits = jump->target;
+        jump->target = p->count;
+    }
+    p->loop = outer;
+    if (lexical) {
+        if (!emit(p, (instruction){.op = LEAVE_SCOPES, .offset = offset,
+                                   .unwind = {p->scope, parent}})) return false;
+        p->scope = parent;
+    }
+    return true;
+}
+
 static bool statement(program *p, size_t depth, bool allow_declaration) {
     if (depth > p->s.limits.depth)
         return js_fail(&p->s, SB_SCRIPT_LIMIT, p->current.offset, "statement depth exceeded");
@@ -418,6 +491,7 @@ static bool statement(program *p, size_t depth, bool allow_declaration) {
         case JS_FUNCTION: return syntax(p, "function declaration requires script scope");
         case JS_LBRACE: return block(p, depth);
         case JS_IF: case JS_WHILE: return conditional(p, depth);
+        case JS_FOR: return for_loop(p, depth);
         case JS_TRY: return try_catch(p, depth);
         case JS_THROW: {
             size_t offset = p->current.offset;

@@ -282,6 +282,7 @@ static bool execute(program *p) {
                 --f->top;
                 break;
             }
+            case DISCARD: js_release(p, stack[--f->top]); break;
             case COMPLETE:
                 js_release(p, f->completion);
                 f->completion = stack[--f->top];

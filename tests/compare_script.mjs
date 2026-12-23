@@ -30,6 +30,25 @@ for (const op of ['+=', '-=', '*=', '/=', '%=']) {
     programs.push(`let o={x:8}; false && (o.x ${op} missing); o.x;`);
 }
 programs.push(
+    'let sum=0; for(let i=0; i<5; i++){sum+=i;} sum;',
+    'let i=0; let s=0; for(i=0; i<4; i++){if(i===2) continue; s+=i;} s*10+i;',
+    'let i=0; for(;;){i++; if(i===3) break;} i;',
+    'let sum=0; for(let i=0,j=1; i<3; i++,j++){sum+=j;} sum;',
+    'let i=0; let j=0; for(i=0,j=0; i<3; i++,j+=2) {} j;',
+    'let s=0; for(let i=0;i<3;i++){for(let j=0;j<3;j++){if(j===1) continue; s+=1;}} s;',
+    'let i=8; for(let i=0;i<2;i++){} i;', 'for(const n=3;;){n; break;}',
+    'let i=0; for(;i<3;i++) {i;}', '1; for(;false;) 2;',
+    'for(let i=i;false;){}', 'for(let i=0;i<1;i++){} i;',
+    'for(const i=0;;i++){continue;}', 'for(const i;;){}',
+    'for(let i=0,i=1;;){}', 'for(let i=0;i<3;i++) let x=1;',
+    'let x=0; for(let a=b,b=1;false;){}',
+    'let x=0; for(let i=0;i<3;i++){if(i===1) continue; x+=i;} x;',
+    'let n=0; for(let i=0;i<2;i++){while(true){n++; break;}} n;',
+    'let n=0; while(n<3){for(let j=0;j<2;j++){n++; break;}} n;',
+    'let x=0; try {for(let i=0;i<2;i++){throw i;}} catch(e) {x=e;} x;',
+    'let i=0; for(;i++,i<3;) {} i;',
+    'let i=0; for(;i<3;i++) {i; if(i===1) continue;}',
+
     'let x=1; let y=x++; x*10+y;', 'let x=1; let y=++x; x*10+y;',
     'let x=2; let y=x--; x*10+y;', 'let x=2; let y=--x; x*10+y;',
     "let x='4'; let y=x++; x*10+y;", 'let x=null; ++x + 2;',

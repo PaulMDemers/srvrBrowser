@@ -251,6 +251,40 @@ static void short_circuit(void) {
     }
 }
 
+static void classic_for(void) {
+    number("let sum=0; for(let i=0; i<5; i++){sum+=i;} sum;", 10);
+    number("let i=0; let s=0; for(i=0; i<4; i++){if(i===2) continue; s+=i;} s*10+i;", 44);
+    number("let i=0; for(;;){i++; if(i===3) break;} i;", 3);
+    number("let sum=0; for(let i=0,j=1; i<3; i++,j++){sum+=j;} sum;", 6);
+    number("let i=0; let j=0; for(i=0,j=0; i<3; i++,j+=2) {} j;", 6);
+    number("let s=0; for(let i=0;i<3;i++){for(let j=0;j<3;j++){if(j===1) continue; s+=1;}} s;", 6);
+    number("let i=8; for(let i=0;i<2;i++){} i;", 8);
+    number("for(const n=3;;){n; break;}", 3);
+    number("let i=0; for(;i<3;i++) {i;}", 2);
+    kind("1; for(;false;) 2;", SB_SCRIPT_UNDEFINED);
+    (void)run("for(let i=i;false;){}", SB_SCRIPT_REFERENCE);
+    (void)run("for(let i=0;i<1;i++){} i;", SB_SCRIPT_REFERENCE);
+    (void)run("for(const i=0;;i++){continue;}", SB_SCRIPT_TYPE);
+    (void)run("for(const i;;){}", SB_SCRIPT_SYNTAX);
+    (void)run("for(let i=0,i=1;;){}", SB_SCRIPT_SYNTAX);
+    (void)run("for(let i=0;i<3;i++) let x=1;", SB_SCRIPT_SYNTAX);
+    (void)run("for(let i in x){}", SB_SCRIPT_SYNTAX);
+    sb_script_options opts = sb_script_defaults();
+    sb_script_result result;
+    const char *infinite = "for(;;) continue;";
+    opts.steps = 100;
+    assert(sb_script_run(infinite, strlen(infinite), &opts, &result) == SB_SCRIPT_LIMIT &&
+           result.steps == 100);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults(); opts.bindings = 1;
+    const char *two_bindings = "for(let a=0,b=1;false;){}";
+    assert(sb_script_run(two_bindings, strlen(two_bindings), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults(); opts.tokens = 3;
+    assert(sb_script_run(infinite, strlen(infinite), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+}
+
 static void loop_control(void) {
     number("let i=0; while (true) {i=i+1; if (i===3) break;} i;", 3);
     number("let i=0; let sum=0; while (i<5) {i=i+1; if (i===3) continue; sum=sum+i;} sum;", 12);
@@ -892,6 +926,7 @@ int main(void) {
     budget_boundaries();
     control_flow();
     short_circuit();
+    classic_for();
     loop_control();
     functions();
     strings();
