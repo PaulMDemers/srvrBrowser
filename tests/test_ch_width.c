@@ -13,7 +13,7 @@ static sb_metrics metrics(void *opaque, int size, const char *text) {
         if (ctx->mode == 1) return (sb_metrics){-1, size, 0};
         if (ctx->mode == 2) return (sb_metrics){7, -1, 0};
         if (ctx->mode == 3) return (sb_metrics){3000, size, 0};
-        return (sb_metrics){size == 24 ? 13 : 7, size, 0};
+        return (sb_metrics){size == 24 ? 13 : size == 20 ? 11 : size == 30 ? 17 : 7, size, 0};
     }
     return (sb_metrics){(int)strlen(text) * 5, size, 0};
 }
@@ -80,6 +80,26 @@ static void replaced_widths(void) {
     sb_view_destroy(v);
 }
 
+static void minimum_widths(void) {
+    static const char html[] =
+        "<div style='font-size:16px;min-width:4ch'>"
+        "<div id=child style='font-size:20px;width:1px;min-width:inherit;height:10px;background:red'>"
+        "<div id=grandchild style='font-size:12px;width:1px;min-width:inherit;height:5px;background:blue'></div>"
+        "</div></div>"
+        "<input id=minimum style='font-size:16px;width:2ch;min-width:4ch;max-width:3ch'>";
+    metric_context context = {0};
+    sb_view *v = sb_view_create(metrics, &context, NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1) && !sb_view_layout(v, 300));
+    assert(background_width(v, "child", 0xff0000) == 28 &&
+           background_width(v, "grandchild", 0x0000ff) == 28 &&
+           command_width(v, "minimum", SB_FIELD) == 28);
+    assert(!sb_view_set_zoom(v, 150));
+    assert(background_width(v, "child", 0xff0000) == 52 &&
+           background_width(v, "grandchild", 0x0000ff) == 52 &&
+           command_width(v, "minimum", SB_FIELD) == 52);
+    sb_view_destroy(v);
+}
+
 int main(void) {
     static const char page[] =
         "<style>div{font-size:16px;height:10px}"
@@ -128,6 +148,7 @@ int main(void) {
     expected_widths(v, 13);
     sb_view_destroy(v);
     replaced_widths();
+    minimum_widths();
     puts("ch width tests passed");
     return 0;
 }

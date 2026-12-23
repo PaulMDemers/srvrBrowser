@@ -39,7 +39,7 @@ enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
     sb_float float_side, clear_side;
-    bool flex_row, flex_auto_basis, grid, flow_root;
+    bool flex_row, flex_auto_basis, grid, flow_root, fit_content_width;
     bool flex_column, flex_reverse, flex_wrap, wrap_reverse;
     sb_justify justify_content, align_content;
     sb_item_align align_items, align_self;
@@ -67,8 +67,8 @@ typedef struct {
     bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
     bool border_box, overflow_wrap;
     /* 0 means auto/unconstrained, positive px or tagged ch, negative percent, INT_MIN zero. */
-    int width, max_width;
-    int height, max_height;
+    int width, min_width, max_width, min_width_font;
+    int height, min_height, max_height;
     bool clip_overflow;
     int8_t object_x, object_y; /* percentage points from the default 50% */
     sb_fit object_fit;

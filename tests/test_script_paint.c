@@ -617,6 +617,43 @@ static void computed_float_paint(void) {
     sb_view_destroy(v);
 }
 
+/* A shorthand object value stages text and a minimum-height class together. */
+static void shorthand_min_height_paint(void) {
+    const char *html = "<style>body{margin:0}p{width:100px;height:20px;background:#aa0000}"
+                       ".tall{min-height:50px}.next{width:100px;height:20px;background:#0000aa}</style>"
+                       "<p id=report>Start</p><div class=next></div>";
+    const char *refs[] = {
+        "<style>body{margin:0}p{width:100px;height:20px;background:#aa0000}"
+        ".next{width:100px;height:20px;background:#0000aa}</style><p>Start</p><div class=next></div>",
+        "<style>body{margin:0}p{width:100px;height:50px;background:#aa0000}"
+        ".next{width:100px;height:20px;background:#0000aa}</style><p>Count 2</p><div class=next></div>"};
+    const char *script = "function update(){let n=2;let o={n};"
+                         "let report=document.getElementById('report');"
+                         "report.textContent='Count '+o.n;report.className='tall';}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *v = page(html, frame.w), *expected = page(refs[0], frame.w);
+    sb_script_realm *realm = NULL; sb_script_result result = {0};
+    assert(sb_script_dom_create(v, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    paint(v, frame, pixels); paint(expected, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 25) * WIDTH + frame.x + 90] == 0x0000aa);
+    assert(sb_script_realm_call(realm, "update", 6, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(strstr(sb_view_text(v), "Start"));
+    paint(v, frame, pixels);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK && strstr(sb_view_text(v), "Count 2"));
+    sb_view_destroy(expected); expected = page(refs[1], frame.w);
+    paint(v, frame, pixels); paint(expected, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 25) * WIDTH + frame.x + 90] == 0xaa0000);
+    assert(pixels[(frame.y + 55) * WIDTH + frame.x + 90] == 0x0000aa);
+    sb_view_destroy(expected);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(v);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -781,6 +818,7 @@ int main(int argc, char **argv) {
     comma_reverse_wrap_paint();
     computed_column_paint();
     computed_float_paint();
+    shorthand_min_height_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

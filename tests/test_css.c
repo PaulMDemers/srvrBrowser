@@ -638,6 +638,61 @@ static void float_styles(sb_view *view) {
            n[2].style.clear_side == SB_FLOAT_LEFT);
     sb_release(&doc.arena);
 }
+static void minimum_sizes(sb_view *view) {
+    sb_node n[6];
+    sb_document doc = {.nodes = n, .count = 6};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "style", 0); node(&n[4], NULL, 3); n[3].first = 4;
+    node(&n[5], "span", 2);
+    n[5].inline_css = "font-size:16px;min-width:inherit";
+    n[0].inline_css = "font-size:20px";
+    n[1].inline_css = "min-width:1.5em; min-height:.5rem; font-size:12px";
+    n[2].inline_css = "font-size:40px; min-width:inherit; min-height:inherit";
+    assert(!sb_style_document(&doc) && n[1].style.min_width == 18 && n[1].style.min_height == 10 &&
+           n[2].style.min_width == 18 && n[2].style.min_height == 10);
+    n[1].inline_css = "min-width:+1.25ch; min-height:0px; font-size:12px";
+    assert(!sb_style_document(&doc) && n[1].style.min_width == (SB_WIDTH_CH | 125) &&
+           n[1].style.min_height == INT_MIN && n[2].style.min_width == (SB_WIDTH_CH | 125) &&
+           n[2].style.min_height == INT_MIN && !n[1].style.min_width_font &&
+           n[2].style.min_width_font == 12 && n[5].style.min_width_font == 12);
+    n[2].inline_css = "font-size:40px; min-width:2ch";
+    assert(!sb_style_document(&doc) && !n[2].style.min_width_font &&
+           n[5].style.min_width == (SB_WIDTH_CH | 200) && n[5].style.min_width_font == 40);
+    n[2].inline_css = "font-size:40px; min-width:inherit; min-height:inherit";
+    n[1].inline_css = "min-width:25%;min-height:7px;min-width:-1px;min-width:1001%;"
+                      "min-height:2ch;min-height:10%;min-height:2.5px";
+    assert(!sb_style_document(&doc) && n[1].style.min_width == -25 && n[1].style.min_height == 7 &&
+           !n[2].style.min_width_font && !n[5].style.min_width_font);
+    n[1].inline_css = "min-width:0ch; min-height:0em";
+    assert(!sb_style_document(&doc) && n[1].style.min_width == INT_MIN && n[1].style.min_height == INT_MIN);
+    n[1].inline_css = "min-width:5px;min-height:8px;min-width:auto;min-height:unset";
+    assert(!sb_style_document(&doc) && !n[1].style.min_width && !n[1].style.min_height);
+    n[1].inline_css = "min-width:5px;min-height:8px;min-width:initial;min-height:auto";
+    assert(!sb_style_document(&doc) && !n[1].style.min_width && !n[1].style.min_height);
+    n[4].text = "@media (min-width:400px){div{min-width:15px !important;min-height:17px}}";
+    n[1].inline_css = "min-width:20px;min-height:23px !important";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[1].style.min_width == 20 &&
+           n[1].style.min_height == 23);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[1].style.min_width == 15 &&
+           n[1].style.min_height == 23);
+    n[4].text = "";
+    n[1].inline_css = "width:fit-content; height:fit-content; min-width:fit-content;"
+                      "max-width:fit-content";
+    assert(!sb_style_document(&doc) && n[1].style.fit_content_width && !n[1].style.width &&
+           !n[1].style.height && !n[1].style.min_width && !n[1].style.max_width);
+    n[1].inline_css = "width:fit-content; width:10px";
+    assert(!sb_style_document(&doc) && !n[1].style.fit_content_width && n[1].style.width == 10);
+    n[1].inline_css = "width:fit-content; width:auto";
+    assert(!sb_style_document(&doc) && !n[1].style.fit_content_width && !n[1].style.width);
+    n[1].inline_css = "width:fit-content; width:fit-content(5px); width:bogus";
+    assert(!sb_style_document(&doc) && n[1].style.fit_content_width && !n[1].style.width);
+    n[1].inline_css = "width:fit-content !important; width:10px";
+    assert(!sb_style_document(&doc) && n[1].style.fit_content_width && !n[1].style.width);
+    n[1].inline_css = "width:fit-content; width:0";
+    assert(!sb_style_document(&doc) && !n[1].style.fit_content_width && n[1].style.width == INT_MIN);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -653,6 +708,7 @@ int main(void) {
     gradient_styles(&view);
     item_alignment(&view);
     float_styles(&view);
+    minimum_sizes(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;

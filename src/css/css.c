@@ -78,8 +78,10 @@ enum {
     TEXT_ALIGN_LAST,
     TEXT_INDENT,
     WIDTH,
+    MIN_WIDTH,
     MAX_WIDTH,
     HEIGHT,
+    MIN_HEIGHT,
     MAX_HEIGHT,
     OVERFLOW,
     OBJECT_FIT,
@@ -119,6 +121,8 @@ enum {
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5, FLEX_AUTO_BASIS = 1 << 16 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
+enum { SIZE_INHERIT = INT_MAX };
+enum { WIDTH_FIT_CONTENT = INT_MAX };
 enum { SPACE_NORMAL, SPACE_PRE, SPACE_NOWRAP, SPACE_PRE_LINE, SPACE_INHERIT };
 /* Parse the legacy blink token for validity without scheduling blinking. */
 enum { DECORATION_BLINK = 8 };
@@ -874,7 +878,16 @@ static int value(int prop, const char *s, int *out) {
         *out = n * sign;
         return 1;
     }
-    if (((prop == WIDTH || prop == HEIGHT) && eq_ascii(s, "auto")) ||
+    if ((prop == MIN_WIDTH || prop == MIN_HEIGHT) && eq_ascii(s, "inherit")) {
+        *out = SIZE_INHERIT;
+        return 1;
+    }
+    if (prop == WIDTH && eq_ascii(s, "fit-content")) {
+        *out = WIDTH_FIT_CONTENT;
+        return 1;
+    }
+    if (((prop == WIDTH || prop == HEIGHT || prop == MIN_WIDTH || prop == MIN_HEIGHT) && eq_ascii(s, "auto")) ||
+        ((prop == MIN_WIDTH || prop == MIN_HEIGHT) && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
         ((prop == MAX_WIDTH || prop == MAX_HEIGHT) && eq_ascii(s, "none"))) {
         *out = 0;
         return 1;
@@ -883,11 +896,12 @@ static int value(int prop, const char *s, int *out) {
         *out = -1;
         return 1;
     }
-    if ((prop == WIDTH || prop == MAX_WIDTH || prop == HEIGHT || prop == MAX_HEIGHT ||
+    if ((prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
+         prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT ||
          (prop >= PADDING_TOP && prop <= PADDING_LEFT) ||
          (prop >= MARGIN_TOP && prop <= MARGIN_LEFT))) {
         int relative;
-        if (font_value(s, prop == WIDTH || prop == MAX_WIDTH, &relative) &&
+        if (font_value(s, prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH, &relative) &&
             ((relative & FONT_UNIT_MASK) == FONT_EM ||
              (relative & FONT_UNIT_MASK) == FONT_REM || (relative & SB_WIDTH_CH))) {
             *out = (relative == SB_WIDTH_CH) ? INT_MIN : relative;
@@ -898,10 +912,11 @@ static int value(int prop, const char *s, int *out) {
         return font_value(s, 0, out);
     if (prop == LINE_HEIGHT)
         return line_value(s, out);
-    if (!length_value(s, prop == WIDTH || prop == MAX_WIDTH ||
+    if (!length_value(s, prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
                          (prop >= PADDING_TOP && prop <= PADDING_LEFT), out))
         return 0;
-    if ((prop == WIDTH || prop == MAX_WIDTH || prop == HEIGHT || prop == MAX_HEIGHT) && *out == 0)
+    if ((prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
+         prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT) && *out == 0)
         *out = INT_MIN;
     return 1;
 }
@@ -947,8 +962,10 @@ static int property(const char *s) {
                  {"text-align-last", TEXT_ALIGN_LAST},
                  {"text-indent", TEXT_INDENT},
                  {"width", WIDTH},
+                 {"min-width", MIN_WIDTH},
                  {"max-width", MAX_WIDTH},
                  {"height", HEIGHT},
+                 {"min-height", MIN_HEIGHT},
                  {"max-height", MAX_HEIGHT},
                  {"overflow", OVERFLOW},
                  {"object-fit", OBJECT_FIT},
@@ -2032,13 +2049,24 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             *indent_raw = d->value;
             break;
         case WIDTH:
-            s->width = d->value;
+            s->fit_content_width = d->value == WIDTH_FIT_CONTENT;
+            s->width = s->fit_content_width ? 0 : d->value;
+            break;
+        case MIN_WIDTH:
+            s->min_width = d->value == SIZE_INHERIT ? (parent ? parent->min_width : 0) : d->value;
+            s->min_width_font = 0;
+            if (d->value == SIZE_INHERIT && parent && parent->min_width >= SB_WIDTH_CH &&
+                parent->min_width < SB_WIDTH_CH + 0x10000000)
+                s->min_width_font = parent->min_width_font ? parent->min_width_font : parent->font_size;
             break;
         case MAX_WIDTH:
             s->max_width = d->value;
             break;
         case HEIGHT:
             s->height = d->value;
+            break;
+        case MIN_HEIGHT:
+            s->min_height = d->value == SIZE_INHERIT ? (parent ? parent->min_height : 0) : d->value;
             break;
         case MAX_HEIGHT:
             s->max_height = d->value;
@@ -2331,8 +2359,10 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 computed_indent(s, indent_raw, i ? root_font : s->font_size);
             int box_root = i ? root_font : s->font_size;
             s->width = box_relative(s->width, s->font_size, box_root, 1);
+            s->min_width = box_relative(s->min_width, s->font_size, box_root, 1);
             s->max_width = box_relative(s->max_width, s->font_size, box_root, 1);
             s->height = box_relative(s->height, s->font_size, box_root, 1);
+            s->min_height = box_relative(s->min_height, s->font_size, box_root, 1);
             s->max_height = box_relative(s->max_height, s->font_size, box_root, 1);
             for (int side = 0; side < 4; ++side) {
                 s->padding[side] = box_relative(s->padding[side], s->font_size, box_root, 0);

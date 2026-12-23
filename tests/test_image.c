@@ -266,9 +266,48 @@ static void check_object_position(unsigned scale) {
     assert(!sb_srvrui_paint(&v, &canvas, frame, 0));
     assert(pixels[0] == 0xffffff && pixels[stride * scale] == 1);
 }
+static void check_minimum_sizes(void) {
+    static const struct { const char *style; int width, height; } cases[] = {
+        {"min-width:20px", 20, 20},
+        {"min-height:12px", 12, 12},
+        {"min-width:20px;max-width:10px", 20, 20},
+        {"min-height:20px;max-height:10px", 20, 20},
+        {"min-width:20px;max-height:10px", 20, 10},
+        {"min-height:20px;max-width:10px", 10, 20},
+        {"width:4px;height:8px;min-width:12px", 12, 8},
+        {"width:8px;height:4px;min-height:12px", 8, 12},
+        {"height:20px;min-width:30px", 30, 20},
+        {"width:20px;min-height:30px", 20, 30},
+        {"box-sizing:border-box;padding:2px;border:1px solid black;min-width:30px", 24, 24}
+    };
+    for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+        char html[256];
+        int length = snprintf(html, sizeof html, "<img src=x style='%s'>", cases[j].style);
+        assert(length > 0 && (size_t)length < sizeof html);
+        sb_view *v = sb_srvrui_create(NULL);
+        assert(v && !sb_view_load_html(v, html, (size_t)length));
+        size_t node = image_node(v);
+        assert(!sb_decode_bmp(&v->doc, &v->doc.nodes[node], bmp, sizeof bmp));
+        assert(!sb_view_layout(v, 100));
+        for (int zoom = 1; zoom <= 2; ++zoom) {
+            assert(!sb_view_set_zoom(v, zoom * 100));
+            size_t i;
+            for (i = 0; i < v->layout.count; ++i) {
+                const sb_command *c = &v->layout.commands[i];
+                if (c->op == SB_IMAGE && c->node == node) {
+                    assert(c->w == cases[j].width * zoom && c->h == cases[j].height * zoom);
+                    break;
+                }
+            }
+            assert(i < v->layout.count);
+        }
+        sb_view_destroy(v);
+    }
+}
 int main(void) {
     check_decode();
     check_page();
+    check_minimum_sizes();
     for (unsigned scale = 1; scale <= 2; ++scale)
         for (int fit = SB_FIT_FILL; fit <= SB_FIT_COVER; ++fit)
             for (int focused = 0; focused <= 1; ++focused)
