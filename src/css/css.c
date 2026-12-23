@@ -91,6 +91,7 @@ enum {
     GRID_AUTO_ROWS,
     GRID_AUTO_COLUMN,
     GRID_AUTO_FLOW,
+    GRID_ROW_START, GRID_ROW_END, GRID_COLUMN_START, GRID_COLUMN_END,
     FLEX_GROW,
     FLEX_SHRINK,
     FLEX_BASIS,
@@ -158,7 +159,8 @@ enum {
     OBJECT_POSITION,
     GAP_SHORTHAND,
     GRID_SHORTHAND,
-    GRID_TEMPLATE_SHORTHAND
+    GRID_TEMPLATE_SHORTHAND,
+    GRID_ROW_SHORTHAND, GRID_COLUMN_SHORTHAND, GRID_AREA_SHORTHAND
 };
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -1175,6 +1177,13 @@ static int property(const char *s) {
                  {"grid-auto-rows", GRID_AUTO_ROWS},
                  {"grid-auto-columns", GRID_AUTO_COLUMN},
                  {"grid-auto-flow", GRID_AUTO_FLOW},
+                 {"grid-row-start", GRID_ROW_START},
+                 {"grid-row-end", GRID_ROW_END},
+                 {"grid-column-start", GRID_COLUMN_START},
+                 {"grid-column-end", GRID_COLUMN_END},
+                 {"grid-row", GRID_ROW_SHORTHAND},
+                 {"grid-column", GRID_COLUMN_SHORTHAND},
+                 {"grid-area", GRID_AREA_SHORTHAND},
                  {"flex", FLEX_SHORTHAND},
                  {"flex-grow", FLEX_GROW},
                  {"flex-shrink", FLEX_SHRINK},
@@ -1875,6 +1884,65 @@ static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool r
          set_declaration(a, first, GRID_AUTO_FLOW, flow, imp, NULL))) return -1;
     return 0;
 }
+/* Positive line number, automatic placement, or a negative encoded span. */
+static int grid_line_value(char *text, int *out, bool wide) {
+    if (eq_ascii(text, "auto")) { *out = 0; return 1; }
+    if (wide && eq_ascii(text, "inherit")) { *out = INT_MIN; return 1; }
+    if (wide && (eq_ascii(text, "initial") || eq_ascii(text, "unset"))) { *out = 0; return 1; }
+    bool span = false, have_number = false;
+    int number = 0;
+    while (*text) {
+        char *word = text;
+        while (*text && !ws(*text)) ++text;
+        if (*text) *text++ = 0;
+        while (ws(*text)) ++text;
+        if (eq_ascii(word, "span")) {
+            if (span) return 0;
+            span = true;
+        } else {
+            if (have_number) return 0;
+            if (*word == '+') ++word;
+            if (*word < '0' || *word > '9') return 0;
+            while (*word >= '0' && *word <= '9') {
+                int digit = *word++ - '0';
+                if (number > (INT_MAX - digit) / 10) return 0;
+                number = number * 10 + digit;
+            }
+            if (*word || !number) return 0;
+            have_number = true;
+        }
+    }
+    if (!have_number) return 0;
+    *out = span ? -number : number;
+    return 1;
+}
+static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, int imp) {
+    int lines[4] = {0, 0, 0, 0};
+    const int area_props[4] = {GRID_ROW_START, GRID_COLUMN_START, GRID_ROW_END, GRID_COLUMN_END};
+    int axis_props[2] = {prop == GRID_ROW_SHORTHAND ? GRID_ROW_START : GRID_COLUMN_START,
+                         prop == GRID_ROW_SHORTHAND ? GRID_ROW_END : GRID_COLUMN_END};
+    const int *props = prop == GRID_AREA_SHORTHAND ? area_props : axis_props;
+    size_t limit = prop == GRID_AREA_SHORTHAND ? 4 : 2;
+    char *slash = delimiter(text, "/");
+    if (!*slash) {
+        if (!grid_line_value(trim(text), &lines[0], true)) return 0;
+        if (lines[0] == INT_MIN)
+            for (size_t i = 1; i < limit; ++i) lines[i] = INT_MIN;
+    } else {
+        size_t count = 0;
+        for (;;) {
+            slash = delimiter(text, "/");
+            char sep = *slash;
+            *slash = 0;
+            if (count == limit || !grid_line_value(trim(text), &lines[count++], false)) return 0;
+            if (!sep) break;
+            text = slash + 1;
+        }
+    }
+    for (size_t i = 0; i < limit; ++i)
+        if (set_declaration(a, first, props[i], lines[i], imp, NULL)) return -1;
+    return 0;
+}
 static decl *declarations(sb_arena *a, char *s, int *failed) {
     decl *first = NULL;
     while (*s) {
@@ -1913,6 +1981,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if ((p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN) && grid_auto_value(a, &first, p, v, imp))
                 *failed = 1;
+            else if ((p == GRID_ROW_SHORTHAND || p == GRID_COLUMN_SHORTHAND || p == GRID_AREA_SHORTHAND) &&
+                     grid_line_shorthand(a, &first, p, v, imp)) *failed = 1;
+            else if (p >= GRID_ROW_START && p <= GRID_COLUMN_END) {
+                if (grid_line_value(v, &n, true) && set_declaration(a, &first, p, n, imp, NULL)) *failed = 1;
+            }
             else if (p == GRID_AUTO_FLOW) {
                 if (grid_flow_value(v, &n) && set_declaration(a, &first, p, n, imp, NULL)) *failed = 1;
             }
@@ -1941,6 +2014,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     *failed = 1;
             } else if (p >= 0 && p < PROPERTIES && p != GRID_COLUMNS && p != GRID_ROWS &&
                      p != GRID_AUTO_ROWS && p != GRID_AUTO_COLUMN && p != GRID_AUTO_FLOW &&
+                     !(p >= GRID_ROW_START && p <= GRID_COLUMN_END) &&
                      p != BACKGROUND_IMAGE && p != ORDER && p != Z_INDEX &&
                      value(p, v, &n) && set_declaration(a, &first, p, n, imp, NULL))
                 *failed = 1;
@@ -3007,6 +3081,18 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         case GRID_AUTO_FLOW:
             s->grid_column_flow = d->value < 0 ? (parent && parent->grid_column_flow) : d->value != 0;
+            break;
+        case GRID_ROW_START:
+            s->grid_row_start = d->value == INT_MIN ? (parent ? parent->grid_row_start : 0) : d->value;
+            break;
+        case GRID_ROW_END:
+            s->grid_row_end = d->value == INT_MIN ? (parent ? parent->grid_row_end : 0) : d->value;
+            break;
+        case GRID_COLUMN_START:
+            s->grid_column_start = d->value == INT_MIN ? (parent ? parent->grid_column_start : 0) : d->value;
+            break;
+        case GRID_COLUMN_END:
+            s->grid_column_end = d->value == INT_MIN ? (parent ? parent->grid_column_end : 0) : d->value;
             break;
         case FLEX_GROW:
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;

@@ -43,20 +43,14 @@ enum { SB_FLEX_ONE = 10000 };
 typedef struct {
     sb_display display;
     sb_float float_side, clear_side;
-    bool invisible; /* Inherited visibility:hidden preserves the box. */
-    bool flex_row, grid, flow_root, fit_content_width;
-    bool flex_column, flex_reverse, flex_wrap, wrap_reverse;
     sb_justify justify_content, align_content;
     sb_item_align align_items, align_self;
     sb_item_align justify_items, justify_self;
-    uint8_t grid_count, grid_row_count;
     int32_t grid_columns[SB_GRID_COLUMNS]; /* fixed-point fr, negative CSS px, or tagged hundredths of percent */
     int32_t grid_rows[SB_GRID_COLUMNS]; /* fixed-point fr, negative CSS px, or tagged hundredths of percent */
     int32_t grid_column_min[SB_GRID_COLUMNS], grid_row_min[SB_GRID_COLUMNS]; /* 0 absent, SB_GRID_ZERO, negative px, or tagged percent */
     int32_t grid_auto_rows[SB_GRID_COLUMNS], grid_auto_columns[SB_GRID_COLUMNS];
-    uint8_t grid_auto_row_count, grid_auto_column_count;
-    bool grid_column_flow;
-    bool gap_percent, row_gap_percent;
+    int32_t grid_row_start, grid_row_end, grid_column_start, grid_column_end;
     int row_gap;
     int order;
     int gap, flex, flex_shrink; /* horizontal gap in CSS px or percent, fixed-point grow and shrink factors */
@@ -66,37 +60,38 @@ typedef struct {
     sb_line_kind line_kind;
     sb_text_align text_align, text_align_last;
     int text_indent; /* Signed CSS pixels or a whole percentage of the block width. */
-    bool text_indent_percent;
-    uint8_t margin_percent; /* Bit per side. Percentages use the containing inline size. */
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     sb_gradient gradient;
     uint32_t decoration_color, decoration_colors[3]; /* Originating underline, overline, strike colors. */
-    uint8_t decoration_line, decorations; /* Own lines and those propagated through this box. */
-    bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
     sb_background_clip background_clip;
-    uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
-    uint8_t border_transparency;
-    bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
-    bool border_box, overflow_wrap;
     /* 0 auto/unconstrained, positive px or tagged ch, INT_MIN zero.
      * Widths use -1..-1000 for whole percentages. Fractions use
      * -(1000 + hundredths of a percent). */
     int width, min_width, max_width, min_width_font;
     /* 0 auto/none, INT_MIN zero px, positive px, -(1 + hundredths of a percent). */
     int height, min_height, max_height;
-    bool clip_overflow, visible_overflow;
-    int8_t object_x, object_y; /* percentage points from the default 50% */
     sb_fit object_fit;
     int margin[4]; /* top, right, bottom, left, with SB_MARGIN_AUTO for auto */
     int border;
     uint32_t border_color;
     sb_position position;
     int inset[4]; /* top, right, bottom, left in signed CSS px or hundredths of a percent */
-    uint8_t inset_percent; /* Percentage bits use the same side order as inset_mask. */
     unsigned inset_mask; /* bit set for a specified length, clear for auto */
     int z_index;
-    bool z_index_set;
+    uint8_t grid_count, grid_row_count, grid_auto_row_count, grid_auto_column_count;
+    uint8_t margin_percent; /* Bit per side. Percentages use the containing inline size. */
+    uint8_t decoration_line, decorations; /* Own lines and those propagated through this box. */
+    uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
+    uint8_t border_transparency, inset_percent;
+    int8_t object_x, object_y; /* percentage points from the default 50% */
+    bool invisible; /* Inherited visibility:hidden preserves the box. */
+    bool flex_row, grid, flow_root, fit_content_width;
+    bool flex_column, flex_reverse, flex_wrap, wrap_reverse, grid_column_flow;
+    bool gap_percent, row_gap_percent, text_indent_percent;
+    bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
+    bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
+    bool border_box, overflow_wrap, clip_overflow, visible_overflow, z_index_set;
 } sb_style;
 
 static inline bool sb_paints_background(const sb_style *style) {
@@ -138,22 +133,20 @@ typedef struct {
     const char *type, *value, *label_for, *aria_label;
     const char *action, *method, *enctype, *button;
     size_t form;
-    bool form_override, required, novalidate, readonly;
     size_t labeled_control;
-    bool checkbox, checked, disabled, hidden;
-    bool xml_attributes;
-    uint8_t hint_align; /* 0 when absent, otherwise sb_text_align + 1. */
-    bool list_reversed, has_list_number;
     int list_number;
     sb_field *field;
     sb_choice *choice;
-    bool selected, multiple;
     const char *option_label, *select_size;
     int image_width, image_height;
     int hint_width, hint_height; /* img attributes, encoded like CSS pixel lengths */
     uint32_t *pixels;
     size_t parent, first, last, next;
     size_t mutation_text_node; /* Stable detached text child when the value is empty. */
+    uint8_t hint_align; /* 0 when absent, otherwise sb_text_align + 1. */
+    bool form_override, required, novalidate, readonly;
+    bool checkbox, checked, disabled, hidden, xml_attributes;
+    bool list_reversed, has_list_number, selected, multiple;
     bool mutation_classes, mutation_text;
     sb_style style;
 } sb_node;

@@ -2926,10 +2926,124 @@ static int flex_columns(flow *f, const sb_node *container) {
     return position_flex_lines(f, style, lines, count, natural, column_gap, height, across);
 }
 
+/* Both placement modes size and align items against the entire grid area. */
+static int layout_grid_item(flow *f, const sb_style *style, size_t i, grid_span column,
+                            int row_y, int track_height, flex_item *item) {
+    const sb_node *n = &f->doc->nodes[i];
+    sb_layer *before;
+    size_t first;
+    bool descendant_layer;
+    int bottom, forced_height = -1;
+    int margins[4];
+    if (box_margins(f->layout, &n->style, column.size, margins)) return -1;
+    sb_item_align align = item_alignment(style, &n->style);
+    bool auto_top = n->style.margin[0] == SB_MARGIN_AUTO, auto_bottom = n->style.margin[2] == SB_MARGIN_AUTO;
+    if (track_height >= 0 && !n->style.height && align == SB_ITEM_STRETCH && !auto_top && !auto_bottom) {
+        int edge, horizontal, padding[4];
+        if (box_edges(f->layout, &n->style, column.size, padding, &horizontal, &edge) ||
+            nonnegative_size(f->layout, (int64_t)track_height - edge - margins[0] - margins[2],
+                             &forced_height)) return -1;
+    }
+    sb_item_align justify = n->style.justify_self == SB_ITEM_AUTO
+                                ? style->justify_items : n->style.justify_self;
+    bool auto_margin = n->style.margin[3] == SB_MARGIN_AUTO || n->style.margin[1] == SB_MARGIN_AUTO;
+    int forced_width = -1;
+    if (!n->style.width && (n->style.fit_content_width || justify != SB_ITEM_STRETCH || auto_margin) &&
+        fit_auto_width(f, i, column.size, column.size, &forced_width)) return -1;
+    before = f->layout->layers; first = f->layout->count;
+    if (block(f->layout, f->doc, i, column.start, column.size, row_y, &bottom,
+              NULL, 0, column.size, track_height, forced_width, forced_height, &item->box, NULL)) return -1;
+    /* Block sizing already resolves auto margins within this track.
+     * Otherwise align the entire margin box, then apply relative offsets. */
+    if (!auto_margin && (justify == SB_ITEM_CENTER || justify == SB_ITEM_END ||
+                         justify == SB_ITEM_FLEX_END)) {
+        int64_t dx = (int64_t)column.start + column.size - item->box.x -
+                     item->box.width - margins[1];
+        if (justify == SB_ITEM_CENTER) dx = centered_offset(dx);
+        if (dx && translate_commands(f->layout, first, f->layout->count, dx, 0)) return -1;
+    }
+    descendant_layer = before != f->layout->layers;
+    if ((n->style.position == SB_RELATIVE || n->style.z_index_set) &&
+        record_layer(f, &n->style, first)) return -1;
+    item->node = i; item->base = column.size;
+    item->bottom = bottom; item->first = first; item->after = f->layout->count;
+    item->align = align; item->auto_top = auto_top; item->auto_bottom = auto_bottom;
+    item->stretch = align == SB_ITEM_STRETCH && !auto_top && !auto_bottom &&
+                       !has_height(n->style.height, track_height) && !has_height(n->style.max_height, track_height) &&
+                       !descendant_layer && n->style.position == SB_STATIC;
+    return 0;
+}
+
+/* Half-open, zero-based track indices. Per Grid 8.3.1, swap reversed
+ * lines and discard a coincident end. Keep the arithmetic wide until
+ * clamping the area to the supported trailing grid (Grid 5.4). */
+typedef struct { int first, limit; } grid_range;
+static bool grid_line_range(int start, int end, grid_range *range) {
+    enum { MAX_TRACKS = 10000 };
+    int64_t a = start, b = end;
+    if (a <= 0 && b <= 0) return false;
+    if (a > 0 && b > 0) {
+        if (a > b) { a = end; b = start; }
+        else if (a == b) ++b;
+    } else if (a > 0) b = a + (b ? -b : 1);
+    else a = b - (a ? -a : 1);
+    if (a < 1) return false; /* Leading implicit tracks are not supported. */
+    range->first = a > MAX_TRACKS ? MAX_TRACKS - 1 : (int)a - 1;
+    range->limit = b > MAX_TRACKS ? MAX_TRACKS : (int)b - 1;
+    return true;
+}
+static bool grid_ranges(const sb_style *s, grid_range *x, grid_range *y) {
+    return grid_line_range(s->grid_column_start, s->grid_column_end, x) &&
+           grid_line_range(s->grid_row_start, s->grid_row_end, y);
+}
+
+/* The far track's outer edge includes all intervening gaps, including
+ * any additional space distributed by content alignment. */
+static grid_span grid_area_span(const grid_axis *axis, grid_range range) {
+    grid_span first = axis->spans[range.first], last = axis->spans[range.limit - 1];
+    return (grid_span){first.start, last.start - first.start + last.size};
+}
+
+/* A fully placed grid needs no occupancy matrix. Overlapping items paint
+ * in order-modified document order, independent of the cells they cover. */
+static int grid_placed_children(flow *f, const sb_node *container, const grid_axis *x_axis,
+                                grid_axis *y_axis) {
+    const sb_style *s = &container->style;
+    int natural = y_axis->extent, height;
+    if (resolve_content_height(f, s, natural, &height)) return -1;
+    if (f->child_height < 0 && (height != natural || s->row_gap_percent)) {
+        int zoom = f->layout->zoom ? f->layout->zoom : 100;
+        int64_t gap = (int64_t)s->row_gap * (s->row_gap_percent ? height : zoom) * 100;
+        if (grid_tracks(f->layout, y_axis, s->grid_rows, s->grid_row_min, s->grid_row_count,
+                        height, gap, s->align_content, s->grid_auto_rows, s->grid_auto_row_count, NULL))
+            return -1;
+    }
+    int dx = x_axis->extent > f->width ?
+             content_offset(s->justify_content, f->width - x_axis->extent, x_axis->count, 0, false) : 0;
+    int dy = y_axis->extent > height ?
+             content_offset(s->align_content, height - y_axis->extent, y_axis->count, 0, false) : 0;
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        size_t i = item_node(f, pos);
+        const sb_node *n = &f->doc->nodes[i];
+        if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
+        grid_range x, y;
+        if (!grid_ranges(&n->style, &x, &y)) return error(f->layout, "unresolved grid area");
+        grid_span column = grid_area_span(x_axis, x), row = grid_area_span(y_axis, y);
+        flex_item item = {0};
+        int bottom;
+        if (absolute_before(f, i) || add(f->layout, f->y, row.size, &bottom) ||
+            layout_grid_item(f, s, i, column, f->y, row.size, &item) ||
+            align_grid_item(f, &item, f->y, bottom) ||
+            translate_commands(f->layout, item.first, item.after, dx, (int64_t)row.start + dy)) return -1;
+    }
+    if (add(f->layout, f->y, natural, &f->y)) return -1;
+    return 1;
+}
+
 /* An auto column takes the largest outer contribution in that column.
  * Measure simple content with the same intrinsic sizing used by blocks.
  * Percentages on the item cannot depend on the track being measured. */
-static int grid_column_bases(flow *f, const sb_node *container, size_t rows, grid_axis *axis) {
+static int grid_column_bases(flow *f, const sb_node *container, size_t rows, grid_axis *axis, bool numbered) {
     size_t first = container->style.grid_count, ordinal = 0;
     flow intrinsic = *f;
     intrinsic.width = 0;
@@ -2938,7 +3052,12 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         size_t i = item_node(f, pos);
         const sb_node *n = &f->doc->nodes[i];
         if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
-        size_t col = ordinal++ / rows;
+        size_t col;
+        if (numbered) {
+            grid_range x, y;
+            if (!grid_ranges(&n->style, &x, &y) || x.limit != x.first + 1) continue;
+            col = (size_t)x.first;
+        } else col = ordinal++ / rows;
         if (col < first) continue;
         int extra, base, outer;
         if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL) ||
@@ -2958,7 +3077,8 @@ static int grid_children(flow *f, size_t node) {
     int row_gap = f->row_gap;
     int row_y = f->y, row_bottom = f->y, end = f->y;
     size_t children_count = 0;
-    bool have_row = false;
+    bool have_row = false, numbered = true;
+    size_t placed_columns = style->grid_count, placed_rows = style->grid_row_count;
     flex_item row[SB_GRID_COLUMNS] = {{0}};
     grid_row *pending = NULL;
     if (columns > SB_GRID_COLUMNS || style->grid_row_count > SB_GRID_COLUMNS) return 0;
@@ -2971,12 +3091,33 @@ static int grid_children(flow *f, size_t node) {
             for (s = n->text; *s; ++s) if (!whitespace((unsigned char)*s)) return 0;
         } else if (n->style.display != SB_BLOCK ||
                    sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br")) return 0;
-        else if (n->style.position != SB_ABSOLUTE) ++children_count;
+        else if (n->style.position != SB_ABSOLUTE) {
+            ++children_count;
+            grid_range x, y;
+            if (!grid_ranges(&n->style, &x, &y)) numbered = false;
+            else {
+                if ((size_t)x.limit > placed_columns) placed_columns = (size_t)x.limit;
+                if ((size_t)y.limit > placed_rows) placed_rows = (size_t)y.limit;
+            }
+        }
+    }
+    /* Placement currently needs resolved row edges. Preserve automatic
+     * flow for mixed placement and content-dependent row measurements. */
+    numbered = numbered && children_count &&
+               (placed_rows == style->grid_row_count || style->grid_auto_row_count);
+    if (numbered && f->child_height < 0) {
+        for (i = 0; i < style->grid_row_count; ++i)
+            if (style->grid_rows[i] >= 0) numbered = false;
+        for (i = 0; i < style->grid_auto_row_count && i + style->grid_row_count < placed_rows; ++i)
+            if (style->grid_auto_rows[i] >= SB_GRID_PERCENT) numbered = false;
     }
     int32_t implicit = style->grid_auto_column_count ? style->grid_auto_columns[0] : SB_FLEX_ONE;
     size_t lines = style->grid_row_count;
     bool by_column = style->grid_column_flow;
-    if (by_column) {
+    if (numbered) {
+        lines = placed_rows;
+        columns = placed_columns;
+    } else if (by_column) {
         if (!lines && children_count) lines = 1;
         columns = lines ? children_count / lines + (children_count % lines != 0) : 0;
         if (columns < style->grid_count) columns = style->grid_count;
@@ -3008,10 +3149,10 @@ static int grid_children(flow *f, size_t node) {
     int64_t row_spacing = definite_rows ?
         (int64_t)style->row_gap * (style->row_gap_percent ? f->child_height : zoom) * 100 :
         (int64_t)row_gap * 10000;
-    int explicit_columns = by_column ? style->grid_count : (int)columns;
+    int explicit_columns = numbered || by_column ? style->grid_count : (int)columns;
     if (grid_axis_init(f->layout, &x_axis, columns) ||
-        (by_column && columns > style->grid_count && !style->grid_auto_column_count &&
-         grid_column_bases(f, container, lines, &x_axis)) ||
+        ((numbered || by_column) && columns > style->grid_count && !style->grid_auto_column_count &&
+         grid_column_bases(f, container, lines, &x_axis, numbered)) ||
         grid_axis_init(f->layout, &y_axis, patterned ? lines : style->grid_row_count) ||
         grid_tracks(f->layout, &x_axis, style->grid_count ? style->grid_columns : &implicit,
                     style->grid_column_min, explicit_columns, f->width, column_spacing,
@@ -3026,6 +3167,7 @@ static int grid_children(flow *f, size_t node) {
             if (flexible_track(style->grid_rows[i])) y_axis.spans[i].size = -1;
     for (i = 0; i < columns; ++i)
         if (add(f->layout, f->x, x_axis.spans[i].start, &x_axis.spans[i].start)) return -1;
+    if (numbered) return grid_placed_children(f, container, &x_axis, &y_axis);
     int track_height = y_axis.count ? y_axis.spans[0].size : -1;
     /* A later column may increase an earlier row's height. Keep the
      * command ranges by row, but emit in order-modified document order. */
@@ -3048,10 +3190,6 @@ static int grid_children(flow *f, size_t node) {
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
         i = item_node(f, pos);
         const sb_node *n = &f->doc->nodes[i];
-        sb_layer *before;
-        size_t first;
-        bool descendant_layer;
-        int bottom, forced_height = -1;
         if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
         if (absolute_before(f, i)) return -1;
         if (by_column) {
@@ -3065,43 +3203,8 @@ static int grid_children(flow *f, size_t node) {
         }
         flex_item *item = by_column ? &placed[row_index]->items[col] : &row[col];
         grid_span column = x_axis.spans[col];
-        int margins[4];
-        if (box_margins(f->layout, &n->style, column.size, margins)) return -1;
-        sb_item_align align = item_alignment(style, &n->style);
-        bool auto_top = n->style.margin[0] == SB_MARGIN_AUTO, auto_bottom = n->style.margin[2] == SB_MARGIN_AUTO;
-        if (track_height >= 0 && !n->style.height && align == SB_ITEM_STRETCH && !auto_top && !auto_bottom) {
-            int edge, horizontal, padding[4];
-            if (box_edges(f->layout, &n->style, column.size, padding, &horizontal, &edge) ||
-                nonnegative_size(f->layout, (int64_t)track_height - edge - margins[0] - margins[2],
-                                 &forced_height)) return -1;
-        }
-        sb_item_align justify = n->style.justify_self == SB_ITEM_AUTO
-                                    ? style->justify_items : n->style.justify_self;
-        bool auto_margin = n->style.margin[3] == SB_MARGIN_AUTO || n->style.margin[1] == SB_MARGIN_AUTO;
-        int forced_width = -1;
-        if (!n->style.width && (n->style.fit_content_width || justify != SB_ITEM_STRETCH || auto_margin) &&
-            fit_auto_width(f, i, column.size, column.size, &forced_width)) return -1;
-        before = f->layout->layers; first = f->layout->count;
-        if (block(f->layout, f->doc, i, column.start, column.size, row_y, &bottom,
-                  NULL, 0, column.size, track_height, forced_width, forced_height, &item->box, NULL)) return -1;
-        /* Block sizing already resolves auto margins within this track.
-         * Otherwise align the entire margin box, then apply relative offsets. */
-        if (!auto_margin && (justify == SB_ITEM_CENTER || justify == SB_ITEM_END ||
-                             justify == SB_ITEM_FLEX_END)) {
-            int64_t dx = (int64_t)column.start + column.size - item->box.x -
-                         item->box.width - margins[1];
-            if (justify == SB_ITEM_CENTER) dx = centered_offset(dx);
-            if (dx && translate_commands(f->layout, first, f->layout->count, dx, 0)) return -1;
-        }
-        descendant_layer = before != f->layout->layers;
-        if ((n->style.position == SB_RELATIVE || n->style.z_index_set) &&
-            record_layer(f, &n->style, first)) return -1;
-        item->node = i; item->base = column.size;
-        item->bottom = bottom; item->first = first; item->after = f->layout->count;
-        item->align = align; item->auto_top = auto_top; item->auto_bottom = auto_bottom;
-        item->stretch = align == SB_ITEM_STRETCH && !auto_top && !auto_bottom &&
-                           !has_height(n->style.height, track_height) && !has_height(n->style.max_height, track_height) &&
-                           !descendant_layer && n->style.position == SB_STATIC;
+        if (layout_grid_item(f, style, i, column, row_y, track_height, item)) return -1;
+        int bottom = item->bottom;
         if (by_column) {
             grid_row *r = placed[row_index];
             if (track_height < 0 && bottom > r->end) r->end = bottom;

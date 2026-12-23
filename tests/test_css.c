@@ -2291,6 +2291,73 @@ int main(void) {
                nodes[1].style.grid_columns[0] == SB_GRID_ZERO && nodes[1].style.grid_columns[1] == 1 &&
                nodes[1].style.grid_columns[2] == SB_GRID_ZERO && nodes[1].style.grid_columns[3] == 1);
         nodes[2].inline_css = "";
+        nodes[1].inline_css = "grid-row:2 / span 3;grid-column:4 span / +9;"
+                              "grid-row:1/0;grid-column:span 0 / 3;grid-row-start:-1;"
+                              "grid-column-end:2.0;grid-row-end:--2;grid-row:2/3/4;";
+        nodes[2].inline_css = "grid-row:inherit;grid-column-start:inherit;grid-column-end:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 2 && nodes[1].style.grid_row_end == -3 &&
+               nodes[1].style.grid_column_start == -4 && nodes[1].style.grid_column_end == 9 &&
+               nodes[2].style.grid_row_start == 2 && nodes[2].style.grid_row_end == -3 &&
+               nodes[2].style.grid_column_start == -4 && nodes[2].style.grid_column_end == 9);
+        nodes[1].inline_css = "grid-row-start:3 !important;grid-row:4/5;"
+                              "grid-column:span 1/7;grid-column-end:8 !important;grid-column:6/9";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 3 && nodes[1].style.grid_row_end == 5 &&
+               nodes[1].style.grid_column_start == 6 && nodes[1].style.grid_column_end == 8);
+        nodes[1].inline_css = "grid-row:span 1;grid-column:2147483647/span 2147483647;"
+                              "grid-column:2147483648/1;grid-row-start:span -1;"
+                              "grid-row-end:span span;grid-row-start:++1;grid-row:inherit/2;grid-row:span;grid-row:1/span";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == -1 && nodes[1].style.grid_row_end == 0 &&
+               nodes[1].style.grid_column_start == INT_MAX && nodes[1].style.grid_column_end == -INT_MAX);
+        nodes[1].inline_css = "grid-row:2/3;grid-column:4/5;grid-row:unset;grid-column-start:initial;grid-column-end:auto";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 0 && nodes[1].style.grid_row_end == 0 &&
+               nodes[1].style.grid_column_start == 0 && nodes[1].style.grid_column_end == 0);
+        nodes[1].inline_css = "grid-area:2/3/4/5";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 2 && nodes[1].style.grid_column_start == 3 &&
+               nodes[1].style.grid_row_end == 4 && nodes[1].style.grid_column_end == 5);
+        nodes[1].inline_css = "grid-area:2/3/4/5;grid-area:6/7/8";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 6 && nodes[1].style.grid_column_start == 7 &&
+               nodes[1].style.grid_row_end == 8 && nodes[1].style.grid_column_end == 0);
+        nodes[1].inline_css = "grid-area:2/3/4/5;grid-area:6/7";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 6 && nodes[1].style.grid_column_start == 7 &&
+               nodes[1].style.grid_row_end == 0 && nodes[1].style.grid_column_end == 0);
+        nodes[1].inline_css = "grid-area:2/3/4/5;grid-area:span 6";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == -6 && nodes[1].style.grid_column_start == 0 &&
+               nodes[1].style.grid_row_end == 0 && nodes[1].style.grid_column_end == 0);
+        nodes[1].inline_css = "grid-area:2/3/4/5;grid-area:1/2/3/4/5;grid-area:1//3;"
+                              "grid-area:1/2/;grid-area:1/0/3/4;grid-area:1/inherit;grid-area:name;"
+                              "grid-area:1/2/3/2147483648 !important";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 2 && nodes[1].style.grid_column_start == 3 &&
+               nodes[1].style.grid_row_end == 4 && nodes[1].style.grid_column_end == 5);
+        nodes[1].inline_css = "grid-row-start:8 !important;grid-area:1/2/3/4;"
+                              "grid-column-end:9 !important;grid-area:5/6/span 2/7";
+        nodes[2].inline_css = "grid-area:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 8 && nodes[1].style.grid_column_start == 6 &&
+               nodes[1].style.grid_row_end == -2 && nodes[1].style.grid_column_end == 9 &&
+               nodes[2].style.grid_row_start == 8 && nodes[2].style.grid_column_start == 6 &&
+               nodes[2].style.grid_row_end == -2 && nodes[2].style.grid_column_end == 9);
+        nodes[1].inline_css = "grid-area:1/2/3/4 !important;grid-row:5/6;grid-column:7/8;"
+                              "grid-column-start:9 !important";
+        nodes[2].inline_css = "grid-area:unset";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_start == 1 && nodes[1].style.grid_column_start == 9 &&
+               nodes[1].style.grid_row_end == 3 && nodes[1].style.grid_column_end == 4 &&
+               nodes[2].style.grid_row_start == 0 && nodes[2].style.grid_column_start == 0 &&
+               nodes[2].style.grid_row_end == 0 && nodes[2].style.grid_column_end == 0);
+        nodes[2].inline_css = "grid-area:initial";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[2].style.grid_row_start == 0 && nodes[2].style.grid_column_start == 0 &&
+               nodes[2].style.grid_row_end == 0 && nodes[2].style.grid_column_end == 0);
+        nodes[2].inline_css = "";
         nodes[1].inline_css = "display:grid; grid-template-columns:none !important; gap:0";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid && nodes[1].style.grid_count == 0 &&

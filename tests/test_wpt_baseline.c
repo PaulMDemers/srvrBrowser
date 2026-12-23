@@ -12,6 +12,7 @@ typedef struct pair pair;
 static void solid_blocks(const pair *p, const uint32_t *reference, int height);
 static void green_square_with_ink(const pair *p, const uint32_t *reference, int height);
 static void grid_cyan_magenta(const pair *p, const uint32_t *reference, int height);
+static void grid_implicit_pattern(const pair *p, const uint32_t *reference, int height);
 static void black_text_without_red(const pair *p, const uint32_t *reference, int height);
 static void wrapped_rows(const pair *p, const uint32_t *reference, int height);
 static void gradient_ramp(const pair *p, const uint32_t *reference, int height);
@@ -75,6 +76,9 @@ struct pair {
     {"css/CSS2/zindex/z-index-" number ".xht", "css/CSS2/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html",
+     "css/css-grid/reference/grid-support-grid-auto-columns-rows-002-ref.html",
+     PASS, NULL, grid_implicit_pattern, 0, 0, 0, 0},
     {"css/css-grid/grid-items/grid-items-contribution-negative-margins.html", "css/reference/ref-filled-green-100px-square.xht",
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     {"css/css-grid/grid-items/grid-item-percentage-size-in-positioned-grid-001.html",
@@ -497,6 +501,29 @@ static void grid_cyan_magenta(const pair *p, const uint32_t *reference, int heig
             uint32_t expected = x < 0 || x >= 200 || y < 0 || y >= 200 ? 0 :
                                 y < 100 ? 0x00ffff : 0xff00ff;
             assert(reference[(top + y) * WIDTH + left + x] == expected);
+        }
+}
+
+static void grid_implicit_pattern(const pair *p, const uint32_t *reference, int height) {
+    (void)p;
+    int left = -1, top = -1, counts[6] = {0}, caption_ink = 0;
+    const uint32_t colors[] = {0x800080, 0xffa500, 0x008000, 0xffc0cb, 0xc0c0c0, 0x0000ff};
+    const int expected[] = {1000, 2000, 750, 1500, 3000, 2750};
+    for (int i = 0; i < WIDTH * height; ++i)
+        if (reference[i] == colors[0]) { left = i % WIDTH; top = i / WIDTH; break; }
+    assert(left >= 0 && top > 0 && left + 100 <= WIDTH && top + 110 <= height);
+    for (int i = top * WIDTH; i < WIDTH * height; ++i)
+        for (int c = 0; c < 6; ++c)
+            if (reference[i] == colors[c]) ++counts[c];
+    for (int c = 0; c < 6; ++c) assert(counts[c] == expected[c]);
+    for (int i = 0; i < top * WIDTH; ++i) if (reference[i] == 0) ++caption_ink;
+    assert(caption_ink > 0);
+    for (int y = 0; y < 110; ++y)
+        for (int x = 0; x < 100; ++x) {
+            uint32_t color = x >= 75 ? colors[5] : y >= 70 ? colors[4] :
+                             y >= 40 ? (x < 25 ? colors[2] : colors[3]) :
+                                       (x < 25 ? colors[0] : colors[1]);
+            assert(reference[(top + y) * WIDTH + left + x] == color);
         }
 }
 

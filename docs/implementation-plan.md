@@ -478,17 +478,18 @@ The [An+B parser](../src/css/positions.c) accepts `odd`, `even`, signed integers
 
 ### Pinned reftest baseline
 
-[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 204 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 205 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
 
 ```sh
 ./build/test_wpt_baseline third_party/wpt
 ctest --test-dir build -R wpt_baseline -V
 ```
 
-The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **204 passes, 0 failures and 0 skips**.
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **205 passes, 0 failures and 0 skips**.
 
 | Test | Result | Observation |
 | --- | --- | --- |
+| [Repeating implicit tracks](../third_party/wpt/css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html) | Pass | Six colored rectangles, including a two-column span and a three-row span, match an absolutely positioned reference. |
 | [Negative grid item margin](../third_party/wpt/css/css-grid/grid-items/grid-items-contribution-negative-margins.html) | Pass | The first item contributes zero width. The second covers the entire 100px green square. |
 | [Absolute percentage size](../third_party/wpt/css/CSS2/positioning/abspos-width-004.xht) | Pass | A child fills the entire padding box, covering the red area inside a green border. |
 | [Zero](../third_party/wpt/css/CSS2/normal-flow/height-090.xht), [negative zero](../third_party/wpt/css/CSS2/normal-flow/height-092.xht), [positive zero](../third_party/wpt/css/CSS2/normal-flow/height-093.xht) and [zero maximum](../third_party/wpt/css/CSS2/normal-flow/max-height-090.xht) | 4 passes | Text remains visible outside the zero-height box with no red background. |
@@ -584,10 +585,11 @@ The [CSS Grid](https://www.w3.org/TR/css-grid-1/#track-sizing) subset places in-
 - `grid-template-columns` accepts absolute lengths rounding to 0–32,767px, percentages through 1,000% in steps of 0.01%, or nonnegative `fr` weights up to 32,767 in steps of 0.0001. The default is one full-width column. Fixed tracks and gaps take precedence when space runs out.
 - `grid-template-rows` accepts the same absolute lengths, percentages and flexible weights. Percentage rows use the inner height, with a second sizing pass when the tracks determine the container height. Additional rows default to the height of their tallest item. Shorter static auto-height items stretch by default unless they have a height cap or positioned descendants. [Item alignment](#item-alignment) applies within each track.
 - [`grid-auto-rows` and `grid-auto-columns`](#implicit-grid-tracks) size tracks outside the explicit templates.
+- [Numeric placement](#numeric-grid-placement) supports positive line numbers and spans when all in-flow items have definite positions on both axes and the row sizes can be resolved before laying out the items.
 - Both axes support [`minmax()`](#grid-track-minimums) with a nonnegative absolute length, zero or percentage as the minimum and an `fr` maximum.
 - [Explicit grid shorthands](#explicit-grid-shorthands) accept `grid: rows / columns` and `grid-template: rows / columns`.
 - Both templates accept `none` and [integer repeat groups](https://www.w3.org/TR/css-grid-1/#repeat-notation) mixed with individual tracks. Each axis has a limit of eight explicit tracks. Nested repeats and overlong lists invalidate the declaration. `gap` accepts one or two nonnegative absolute lengths, with `row-gap` and `column-gap` available separately.
-- List containers and grids with direct images, line breaks, direct form controls or non-whitespace text use ordinary flow. The engine does not yet implement intrinsic minimum sizing, spans, explicit placement, automatic repeat counts or general alignment.
+- List containers and grids with direct images, line breaks, direct form controls or non-whitespace text use ordinary flow. The engine does not yet implement general intrinsic minimum sizing, mixed automatic and explicit placement, automatic repeat counts or general alignment.
 
 The [grid tests](../tests/test_grid.c) cover track geometry, zoom, overflow, clipping, hit testing and fallback. A fixed-height row initially let Find reach a line hidden below the row. Computing the height before laying out the contents corrected the clip and the containing block for positioned descendants. Each new pinned grid comparison went from 10,000 different pixels before grid support to zero.
 
@@ -2229,4 +2231,23 @@ Debug, ASan/UBSan, atlas Release and viewer-disabled Release each matched Chrome
 
 Automatic column measurement currently covers simple content. Complex intrinsic widths, flexible implicit tracks and lists mixing `auto` with fixed sizes remain open. The parser accepts `dense` where it produces the same result as ordinary placement for single-cell, fully automatic items.
 
-The next gap is [numeric line placement](https://www.w3.org/TR/css-grid-1/#line-placement). Two pages with explicit one-cell row and column ranges differed from Chrome by 351,129 pixels. Replacing each end line with `auto` produced identical reference images and the same differences. The pinned [implicit track list test](https://github.com/web-platform-tests/wpt/blob/146d8da75992b51c71af28aedcd679e6bb26761c/css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html) also needs two spanning items. Its 640 × 360 rendering differed from the absolute-positioned reference by 12,500 pixels.
+### Numeric grid placement
+
+The [line placement properties](https://www.w3.org/TR/css-grid-1/#line-placement) and [shorthands](https://www.w3.org/TR/css-grid-1/#placement-shorthands) accept positive line numbers, `auto` and numbered spans. For example, `grid-area: 1 / 2 / 3 / 4` starts at row line 1 and column line 2. It covers two rows and two columns, including their intervening gaps. A definite start and an automatic end select one track. Reversed lines swap, and identical lines use an automatic end.
+
+The [layout pass](../src/layout/layout.c) finds the outermost occupied lines before sizing the grid. Empty intervening tracks still contribute to its size. The engine measures a spanning item against its complete area and paints overlapping items in CSS order. It allocates storage per axis and [clamps oversized placements](https://www.w3.org/TR/css-grid-1/#overlarge-grids) to 10,000 tracks on each axis.
+
+- [CSS tests](../tests/test_css.c) check shorthand order, omitted values, individual longhand priorities, inheritance and invalid declarations. The [geometry tests](../tests/test_grid_lines.c) cover distributed spacing, percentage descendants, repeated implicit tracks on either axis, the last supported track and reflow rollback.
+- [SrvrUI tests](../tests/test_grid_lines_paint.c) stage and publish a class change that moves a link into another link's area, then restore the original grid. Every pixel and link destination agrees with independent expected rectangles at 100% and 200% zoom. Paint also runs at both display densities.
+- The [geometry adapter](../tests/test_wpt_grid_lines.c) checks all seven annotated boxes in four [trailing-column grids](../third_party/wpt/css/css-grid/implicit-grids/grid-item-placed-in-trailing-implicit-column-001.html) at both zooms without running the upstream harness. Altering column lines in a temporary copy failed eight comparisons. Altering the repeated sizes failed four.
+- The [implicit track list pair](../third_party/wpt/css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html) initially differed by 12,500 pixels at 640 × 360. Its [reference](../third_party/wpt/css/css-grid/reference/grid-support-grid-auto-columns-rows-002-ref.html) uses absolute positioning. The runner checks the caption ink and all 11,000 pixels of the six colored rectangles. Removing the column or row span in separate copies produced 10,000 or 8,750 different pixels across both densities. All three new WPT files matched the pinned Git blobs.
+
+The first implementation increased the minimum view budget for `<p>x</p>` to 33,140 bytes on arm64, failing the existing [memory check](../tests/test_limits.c). Grouping byte-sized fields in the private style and node records reduced padding. The minimum fell to 32,372 bytes and the original test passed unchanged.
+
+Two pages with explicit one-cell ranges initially differed from Chrome for Testing by 351,129 pixels. The same pages with automatic ends gave identical Chrome images. Debug, ASan/UBSan, atlas Release and viewer-disabled Release each matched Chrome on 7,464,960 pixels across 12 pages with 1,152 grids. These included reversed lines, overlapping boxes and equivalent `grid-area` and axis shorthands. Debug and ASan/UBSan also matched an independent calculation of 54,356 item ranges in 12,000 generated grids and reproduced the previous 50 pages of column-flow comparisons.
+
+The macOS matrix passed 1,061 checks across Debug (218), ASan/UBSan (218), atlas Release (215), viewer-disabled Release (183) and desktop XPC (227). All 205 static WPT pairs passed at both densities. Eighteen Debug executables reported zero leaked bytes.
+
+Placement currently requires every in-flow item to have a definite position on both axes and every row to have a resolvable size. Mixed placement and rows requiring intrinsic measurement retain the existing automatic layout. Spanning contributions to intrinsic column widths, named lines and placement of absolutely positioned children remain open.
+
+The next gap is [negative line numbers](https://www.w3.org/TR/css-grid-1/#line-placement) and implicit tracks preceding the explicit grid. Two pages differed from Chrome by 425,340 pixels. Equivalent controls with expanded templates and positive line numbers matched both the browser and Chrome.
