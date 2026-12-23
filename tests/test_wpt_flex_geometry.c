@@ -126,9 +126,70 @@ static int annotated(const char *directory, const char *name, int width) {
     return errors;
 }
 
+/* Three upstream flex containers exercise column, row and padded row margins.
+ * Read WPT's size expectations; compare positions against the content clip. */
+static int percent_margins(const char *directory) {
+    char html[8192];
+    size_t length = read_fixture(directory, "percentage-margins-001.html", html, sizeof html);
+    struct { int w, h; } expected[6];
+    const char *cursor = html;
+    size_t count = 0;
+    while ((cursor = strstr(cursor, "data-expected-width=")) != NULL) {
+        assert(count < 6);
+        assert(sscanf(cursor, "data-expected-width=%d data-expected-height=%d",
+                      &expected[count].w, &expected[count].h) == 2);
+        ++count;
+        ++cursor;
+    }
+    assert(count == 6);
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, length) && !sb_view_layout(v, 800));
+    int errors = 0;
+    for (int scale = 1; scale <= 2; ++scale) {
+        assert(!sb_view_set_zoom(v, scale * 100) && !sb_view_layout(v, 800 * scale));
+        count = 0;
+        for (size_t i = 0; i < v->doc.count; ++i) {
+            const sb_node *node = &v->doc.nodes[i];
+            if (!node->tag || strcmp(node->classes, "flexbox")) continue;
+            assert(count < 3);
+            size_t children[2], found = 0;
+            for (size_t j = node->first; j; j = v->doc.nodes[j].next) {
+                if (!v->doc.nodes[j].tag) continue;
+                assert(found < 2);
+                children[found++] = j;
+            }
+            assert(found == 2);
+            const sb_command *box = NULL;
+            for (size_t j = 0; j < v->layout.count; ++j)
+                if (v->layout.commands[j].node == i && v->layout.commands[j].op == SB_PUSH_CLIP) {
+                    box = &v->layout.commands[j];
+                    break;
+                }
+            const sb_command *first = fill(v, children[0], 0xffa500);
+            const sb_command *second = fill(v, children[1], 0xffa500);
+            if (!box || !first || !second ||
+                box->w != 400 * scale || box->h != 300 * scale ||
+                first->x != box->x + 40 * scale || first->y != box->y + 40 * scale ||
+                first->w != expected[count * 2].w * scale || first->h != expected[count * 2].h * scale ||
+                second->x != box->x + (count == 0 ? 40 : 355) * scale ||
+                second->y != box->y + (count == 0 ? 255 : 40) * scale ||
+                second->w != expected[count * 2 + 1].w * scale ||
+                second->h != expected[count * 2 + 1].h * scale) {
+                fprintf(stderr, "percentage-margins-001: case %zu at %d%% geometry mismatch\n", count, scale * 100);
+                ++errors;
+            }
+            ++count;
+        }
+        assert(count == 3);
+    }
+    sb_view_destroy(v);
+    return errors;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     int errors = reverse_gap(argv[1]);
+    errors += percent_margins(argv[1]);
     const struct { const char *name; int width; } fixtures[] = {
         {"align-content-vert-001a.html", 240}, {"align-content-vert-001b.html", 240},
         {"align-content-vert-002.html", 240}, {"align-content-horiz-001a.html", 800},

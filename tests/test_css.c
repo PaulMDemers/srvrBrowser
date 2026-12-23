@@ -905,6 +905,34 @@ int main(void) {
     assert(sb_style_for_viewport(&doc, 600, 100) == 0 && !n[8].style.margin[0] &&
            !n[8].style.margin[1]);
     n[8].inline_css = "";
+    /* Percentages, including zero, retain their type through inheritance. */
+    n[5].inline_css = "margin:-20% 0% +1000% -1px; font-size:12px;"
+                      "gap:2em 5%; row-gap:-1%; gap:2px -5% !important;"
+                      "margin:1px 1001% !important";
+    n[8].inline_css = "font-size:20px; margin:inherit; gap:inherit; margin-left:unset";
+    assert(sb_style_for_viewport(&doc, 600, 100) == 0);
+    assert(n[5].style.margin_percent == 7 && n[5].style.margin[0] == -20 &&
+           n[5].style.margin[1] == 0 && n[5].style.margin[2] == 1000 &&
+           n[5].style.margin[3] == -1);
+    assert(n[8].style.margin_percent == 7 && n[8].style.margin[0] == -20 &&
+           n[8].style.margin[1] == 0 && n[8].style.margin[2] == 1000 &&
+           n[8].style.margin[3] == 0);
+    assert(!n[5].style.row_gap_percent && n[5].style.row_gap == 24 &&
+           n[5].style.gap_percent && n[5].style.gap == 5);
+    assert(!n[8].style.row_gap_percent && n[8].style.row_gap == 24 &&
+           n[8].style.gap_percent && n[8].style.gap == 5);
+    n[5].inline_css = "gap:0% 1rem; row-gap:normal; column-gap:3% !important;"
+                      "gap:inherit 2px !important; margin:-1000% +0% 4px auto";
+    assert(sb_style_for_viewport(&doc, 600, 100) == 0);
+    assert(!n[5].style.row_gap_percent && !n[5].style.row_gap &&
+           n[5].style.gap_percent && n[5].style.gap == 3);
+    assert(n[5].style.margin_percent == 3 && n[5].style.margin[0] == -1000 &&
+           n[5].style.margin[1] == 0 && n[5].style.margin[2] == 4 &&
+           n[5].style.margin[3] == SB_MARGIN_AUTO);
+    n[5].inline_css = "gap:0%";
+    assert(sb_style_for_viewport(&doc, 600, 100) == 0 && n[5].style.row_gap_percent &&
+           n[5].style.gap_percent && !n[5].style.row_gap && !n[5].style.gap);
+    n[8].inline_css = "";
     n[5].inline_css = "width:2em; width:auto; padding:1em; padding-left:2rem";
     assert(sb_style_for_viewport(&doc, 300, 100) == 0);
     assert(n[5].style.width == 0 && n[5].style.padding[0] == 10 &&

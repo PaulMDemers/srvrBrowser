@@ -49,9 +49,10 @@ typedef struct {
     uint8_t grid_count, grid_row_count;
     int16_t grid_columns[SB_GRID_COLUMNS]; /* positive fr, negative fixed CSS px */
     int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */
+    bool gap_percent, row_gap_percent;
     int row_gap;
     int order;
-    int gap, flex, flex_shrink; /* horizontal gap in CSS px, integer grow and shrink factors */
+    int gap, flex, flex_shrink; /* horizontal gap in CSS px or percent, integer grow and shrink factors */
     int flex_basis; /* width encoding, with INT_MIN + 1 for zero percent */
     int font_size;
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
@@ -59,6 +60,7 @@ typedef struct {
     sb_text_align text_align, text_align_last;
     int text_indent; /* Signed CSS pixels or a whole percentage of the block width. */
     bool text_indent_percent;
+    uint8_t margin_percent; /* Bit per side. Percentages use the containing inline size. */
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     sb_gradient gradient;

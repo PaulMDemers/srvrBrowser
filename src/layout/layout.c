@@ -66,6 +66,7 @@ typedef struct {
     const sb_document *doc;
     int x, width, y;
     int indent, first_width;
+    int row_gap, column_gap;
     bool first_line;
     size_t block;
     int strut_ascent, strut_descent;
@@ -122,11 +123,17 @@ static int signed_coordinate(sb_layout *l, int64_t value, int *out) {
     *out = (int)value;
     return 0;
 }
-/* Auto is resolved by the surrounding formatting context. Other margins
- * round symmetrically through zero, including an actual -1px margin. */
-static int margin_px(const sb_layout *l, int value) {
-    if (value == SB_MARGIN_AUTO) return 0;
-    return value < 0 ? -sb_scaled(l, -value) : sb_scaled(l, value);
+/* All four percentage margins use the containing inline size, including
+ * vertical margins in a flex column. Do not zoom an already scaled basis. */
+static int box_margins(sb_layout *l, const sb_style *s, int basis, int out[4]) {
+    for (unsigned side = 0; side < 4; ++side) {
+        int value = s->margin[side];
+        if (s->margin_percent & (1u << side)) {
+            if (signed_coordinate(l, (int64_t)basis * value / 100, &out[side])) return -1;
+        } else if (value == SB_MARGIN_AUTO) out[side] = 0;
+        else out[side] = value < 0 ? -sb_scaled(l, -value) : sb_scaled(l, value);
+    }
+    return 0;
 }
 static int nonnegative_size(sb_layout *l, int64_t size, int *out) {
     return signed_coordinate(l, size > 0 ? size : 0, out);
@@ -1125,8 +1132,9 @@ static int finish_item(flow *f, const sb_style *s, size_t first) {
  * Percentage widths still refer to the original containing block. */
 static int avoid_floats(flow *f, const sb_style *s, int *x, int *width, int *y) {
     int padding[4], edges, vertical, required = 0;
-    int ml = margin_px(f->layout, s->margin[3]);
-    int mr = margin_px(f->layout, s->margin[1]);
+    int margins[4];
+    if (box_margins(f->layout, s, *width, margins)) return -1;
+    int ml = margins[3], mr = margins[1];
     if (box_edges(f->layout, s, *width, padding, &edges, &vertical)) return -1;
     if (s->width && resolved_width(f->layout, s, s->width, *width, &required)) return -1;
     bounds limits;
@@ -1147,7 +1155,7 @@ static int avoid_floats(flow *f, const sb_style *s, int *x, int *width, int *y) 
     }
 }
 
-static int fit_auto_width(flow *, size_t, int, int *);
+static int fit_auto_width(flow *, size_t, int, int, int *);
 static int positioned_block(flow *f, size_t node, int x, int width, const char *marker_label, int gutter) {
     const sb_style *s = &f->doc->nodes[node].style;
     bool absolute = s->position == SB_ABSOLUTE;
@@ -1156,7 +1164,9 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     int bottom, initial_y = f->y, static_x = x, percentage_basis = width;
     int left = 0, right = 0;
     if (!absolute && s->clear_side) {
-        int mt = margin_px(f->layout, s->margin[0]);
+        int margins[4];
+        if (box_margins(f->layout, s, percentage_basis, margins)) return -1;
+        int mt = margins[0];
         int cleared = clear_y(f->floats, s->clear_side, initial_y);
         if (cleared > initial_y && (int64_t)cleared - mt > initial_y &&
             signed_coordinate(f->layout, (int64_t)cleared - mt, &initial_y)) return -1;
@@ -1176,7 +1186,7 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
         avoid_floats(f, s, &x, &width, &initial_y)) return -1;
     int forced = -1;
     if ((s->fit_content_width || (absolute && !s->width && (s->inset_mask & 10u) != 10u)) &&
-        fit_auto_width(f, node, width, &forced)) return -1;
+        fit_auto_width(f, node, width, percentage_basis, &forced)) return -1;
     if (block(f->layout, f->doc, node, x, width, initial_y, &bottom,
               marker_label, gutter, percentage_basis, forced, -1, &box, isolate ? NULL : f->floats)) return -1;
     if (!absolute) f->y = bottom;
@@ -1201,12 +1211,13 @@ static int place_float(flow *f, size_t node) {
     block_geometry box;
     int bottom, forced = -1;
     if (flush_word(f)) return -1;
-    if (!s->width && strcmp(n->tag, "img") && fit_auto_width(f, node, f->width, &forced)) return -1;
+    if (!s->width && strcmp(n->tag, "img") && fit_auto_width(f, node, f->width, f->width, &forced)) return -1;
     size_t first = f->layout->count;
     if (block(f->layout, f->doc, node, f->x, f->width, f->y, &bottom, NULL, 0,
               f->width, forced, -1, &box, NULL)) return -1;
-    int ml = margin_px(f->layout, s->margin[3]);
-    int mr = margin_px(f->layout, s->margin[1]);
+    int margins[4];
+    if (box_margins(f->layout, s, f->width, margins)) return -1;
+    int ml = margins[3], mr = margins[1];
     int width, height, origin = f->y;
     if (nonnegative_size(f->layout, (int64_t)bottom - origin, &height) ||
         nonnegative_size(f->layout, (int64_t)box.width + ml + mr, &width)) return -1;
@@ -1374,11 +1385,10 @@ static int children(flow *f, size_t node) {
                     if (positioned_block(f, i, f->x, f->width, NULL, 0)) return -1;
                 } else {
                     int iw, ih, padding[4], horizontal, vertical, bw, bh, outer_width, outer_height;
-                    int margin[4]; size_t side;
+                    int margin[4];
                     fragment *p;
                     if (flush_word(f) || image_dimensions(f->layout, n, f->width, &iw, &ih)) return -1;
-                    for (side = 0; side < 4; ++side)
-                        margin[side] = margin_px(f->layout, n->style.margin[side]);
+                    if (box_margins(f->layout, &n->style, f->width, margin)) return -1;
                     if (box_edges(f->layout, &n->style, f->width, padding, &horizontal, &vertical) ||
                         add(f->layout, iw, horizontal, &bw) ||
                         add(f->layout, ih, vertical, &bh) ||
@@ -1597,10 +1607,10 @@ done:
 }
 static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_item *item) {
     const sb_style *s = &f->doc->nodes[node].style;
-    int edge, vertical, padding[4];
+    int edge, vertical, padding[4], margins[4];
     if (box_edges(f->layout, s, f->width, padding, &edge, &vertical) ||
-        signed_coordinate(f->layout, (int64_t)edge + margin_px(f->layout, s->margin[1]) +
-                          margin_px(f->layout, s->margin[3]), extra)) return -1;
+        box_margins(f->layout, s, f->width, margins) ||
+        signed_coordinate(f->layout, (int64_t)edge + margins[1] + margins[3], extra)) return -1;
     /* Intrinsic block measurements outside flex ignore the basis. */
     int basis = item && s->flex_basis ? s->flex_basis : s->width;
     int min_text = 0, max_text = 0;
@@ -1611,7 +1621,7 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         if (nonnegative_size(f->layout, (int64_t)f->width - *extra, base)) return -1;
         if (text) *base = s->fit_content_width ?
             constrained(*base, (bounds){min_text, max_text}) : max_text;
-        else if (fit_auto_width(f, node, f->width, base)) return -1;
+        else if (fit_auto_width(f, node, f->width, f->width, base)) return -1;
     } else {
         if (basis == INT_MIN + 1) basis = INT_MIN;
         if (resolved_width(f->layout, s, basis, f->width, base)) return -1;
@@ -1654,6 +1664,25 @@ static int resolve_content_height(flow *f, const sb_style *style, int natural, i
     if (height_bounds(l, style, edges, &limits)) return -1;
     f->raw_height = height;
     *out = constrained(height, limits);
+    return 0;
+}
+static bool definite_height(const flow *f, const sb_style *s) {
+    return f->forced_height >= 0 || (s->height && f->forced_height != CONTENT_BASIS);
+}
+
+/* A cyclic flex gap contributes zero. Grid resolves its cyclic row gap
+ * after the rows have supplied the container's intrinsic height. */
+static int resolve_gaps(flow *f, const sb_style *s) {
+    if (s->gap < 0 || s->row_gap < 0) return error(f->layout, "invalid layout gap");
+    if (s->gap_percent) {
+        if (signed_coordinate(f->layout, (int64_t)f->width * s->gap / 100, &f->column_gap)) return -1;
+    } else f->column_gap = sb_scaled(f->layout, s->gap);
+    if (!s->row_gap_percent) f->row_gap = sb_scaled(f->layout, s->row_gap);
+    else if (definite_height(f, s)) {
+        int height;
+        if (resolve_content_height(f, s, 0, &height) ||
+            signed_coordinate(f->layout, (int64_t)height * s->row_gap / 100, &f->row_gap)) return -1;
+    }
     return 0;
 }
 static int stretch_row_item(sb_layout *l, const block_geometry *box, int delta) {
@@ -1920,11 +1949,10 @@ static int flex_columns(flow *, const sb_node *);
 static int flex_children(flow *f, size_t node) {
     const sb_node *container = &f->doc->nodes[node];
     const sb_style *style = &container->style;
-    int gap = sb_scaled(f->layout, style->gap), row_gap = sb_scaled(f->layout, style->row_gap);
+    int gap = f->column_gap, row_gap = f->row_gap;
     flex_line *lines = NULL, *line = NULL;
     flex_item **tail = NULL;
     size_t count = 0;
-    if (style->gap < 0 || style->row_gap < 0) return error(f->layout, "invalid flex gap");
     if (container->tag && (!strcmp(container->tag, "ul") || !strcmp(container->tag, "ol"))) return 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
         size_t i = item_node(f, pos);
@@ -1974,7 +2002,7 @@ static int flex_children(flow *f, size_t node) {
     if (resolve_content_height(f, style, natural, &height)) return -1;
     return position_flex_lines(f, style, lines, count, natural, row_gap, height, natural);
 }
-/* Only constrained grids need a second pass. Store rows in reverse so each
+/* Constraints and cyclic row gaps require a second pass. Store rows in reverse so each
  * can be prepended in constant time. The item ranges keep document order. */
 typedef struct grid_row grid_row;
 struct grid_row {
@@ -1993,7 +2021,8 @@ static int finish_grid_row(flow *f, const sb_style *style, size_t row_index,
         int value = -(int)style->grid_rows[row_index];
         if (add(f->layout, top, sb_scaled(f->layout, value), end)) return -1;
     } else *end = natural_bottom;
-    if (style->height || style->max_height || style->min_height > 0 || f->forced_height >= 0) {
+    if (definite_height(f, style) || style->max_height || style->min_height > 0 ||
+        (style->row_gap_percent && style->row_gap)) {
         grid_row *row = sb_alloc(&f->layout->arena, sizeof *row + count * sizeof *items);
         if (!row) return -1;
         row->end = *end; row->count = count; row->previous = *pending;
@@ -2010,7 +2039,13 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
                               size_t count, int natural) {
     int height;
     if (resolve_content_height(f, style, natural, &height)) return -1;
-    int spare = height - natural;
+    int spare = height - natural, late_gap = 0;
+    if (style->row_gap_percent && !definite_height(f, style) && count > 1) {
+        if (signed_coordinate(f->layout, (int64_t)height * style->row_gap / 100, &late_gap)) return -1;
+        if (late_gap && count - 1 > (size_t)(INT_MAX - natural) / (unsigned)late_gap)
+            return error(f->layout, "grid row gaps too large");
+        spare -= (int)((count - 1) * late_gap);
+    }
     size_t index = count, fixed = style->grid_row_count;
     for (grid_row *row = pending; row; row = row->previous) {
         --index;
@@ -2021,10 +2056,11 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
             int through = flex_proportion(spare, index + 1 - fixed, count - fixed);
             if (add(f->layout, end, through - offset, &end)) return -1;
         }
+        int64_t shift = (int64_t)offset + (int64_t)index * late_gap;
         for (size_t i = 0; i < row->count; ++i) {
             flex_item *item = &row->items[i];
             if (align_row_item(f, item, end) ||
-                (offset && translate_commands(f->layout, item->first, item->after, 0, offset))) return -1;
+                (shift && translate_commands(f->layout, item->first, item->after, 0, shift))) return -1;
         }
     }
     return 0;
@@ -2033,14 +2069,14 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
 /* Intrinsic sizing for simple block children, runs of fixed floats and
  * plain text. Percentage minimums on children contribute zero during
  * measurement and resolve normally in the final layout. */
-static int fit_auto_width(flow *f, size_t node, int track, int *width) {
+static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width) {
     const sb_node *item = &f->doc->nodes[node];
     const sb_style *s = &item->style;
     if (zero_intrinsic_content(f->doc, node)) { *width = 0; return 0; }
-    int padding[4], edge, vertical;
-    if (box_edges(f->layout, s, track, padding, &edge, &vertical)) return -1;
-    int64_t available = (int64_t)track - edge - margin_px(f->layout, s->margin[1])
-                        - margin_px(f->layout, s->margin[3]);
+    int padding[4], edge, vertical, margins[4];
+    if (box_edges(f->layout, s, basis, padding, &edge, &vertical) ||
+        box_margins(f->layout, s, basis, margins)) return -1;
+    int64_t available = (int64_t)track - edge - margins[1] - margins[3];
     const sb_node *child = &f->doc->nodes[item->first];
     if ((child->tag || child->next) && !s->flex_row && !s->grid) {
         int largest = 0, preferred = 0;
@@ -2102,7 +2138,7 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
     int spare;
     if (signed_coordinate(f->layout, height - line->fixed, &spare)) return -1;
     if (flex_lengths(f, line, &spare)) return -1;
-    int gap = sb_scaled(f->layout, style->row_gap), cursor = 0;
+    int gap = f->row_gap, cursor = 0;
     uint64_t margins = 0;
     size_t index = 0;
     sb_justify mode = style->justify_content;
@@ -2125,8 +2161,9 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
 
         /* Margins on the cross axis belong to this column, even when the
          * original block was measured against the full container width. */
-        int ml = margin_px(f->layout, s->margin[3]);
-        int mr = margin_px(f->layout, s->margin[1]);
+        int sides[4];
+        if (box_margins(f->layout, s, f->width, sides)) return -1;
+        int ml = sides[3], mr = sides[1];
         int64_t dx = left + f->x + ml - item->box.x;
         int64_t extra = (int64_t)width - ml - mr - item->box.width;
         if (s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) {
@@ -2151,14 +2188,13 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
 
 static int flex_columns(flow *f, const sb_node *container) {
     const sb_style *style = &container->style;
-    bool definite = f->forced_height >= 0 || (style->height && f->forced_height != CONTENT_BASIS);
+    bool definite = definite_height(f, style);
     int height, natural = 0, across = 0;
     if (resolve_content_height(f, style, 0, &height)) return -1;
     int limit = height;
     if (!definite && resolve_content_height(f, style, INT_MAX, &limit))
         return -1;
-    int gap = sb_scaled(f->layout, style->row_gap);
-    int column_gap = sb_scaled(f->layout, style->gap);
+    int gap = f->row_gap, column_gap = f->column_gap;
     flex_line *lines = NULL, *line = NULL;
     flex_item **tail = NULL;
     size_t count = 0;
@@ -2173,7 +2209,7 @@ static int flex_columns(flow *f, const sb_node *container) {
         item->align = item_alignment(style, s);
         int forced = -1;
         if (!s->width && (s->fit_content_width || style->flex_wrap || item->align != SB_ITEM_STRETCH ||
-                          s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) && fit_auto_width(f, i, f->width, &forced)) return -1;
+                          s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) && fit_auto_width(f, i, f->width, f->width, &forced)) return -1;
         int base = -1, padding[4], horizontal, edge;
         if (box_edges(f->layout, s, f->width, padding, &horizontal, &edge)) return -1;
         if (s->flex_basis) {
@@ -2211,10 +2247,10 @@ static int flex_columns(flow *f, const sb_node *container) {
         item->base = inner;
         item->raw = item->box.raw_height;
         item->limits = limits;
-        int advance, outer;
+        int advance, outer, margins[4];
         if (signed_coordinate(f->layout, (int64_t)item->bottom - f->y, &advance) ||
-            nonnegative_size(f->layout, (int64_t)item->box.width + margin_px(f->layout, s->margin[1]) +
-                             margin_px(f->layout, s->margin[3]), &outer)) return -1;
+            box_margins(f->layout, s, f->width, margins) ||
+            nonnegative_size(f->layout, (int64_t)item->box.width + margins[1] + margins[3], &outer)) return -1;
         if (!line || (style->flex_wrap && (definite || style->max_height) &&
                       line->fixed + gap + advance > limit)) {
             flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
@@ -2258,8 +2294,8 @@ static int grid_children(flow *f, size_t node) {
     flex_item row[SB_GRID_COLUMNS] = {{0}};
     grid_row *pending = NULL;
     if (columns > SB_GRID_COLUMNS || style->grid_row_count > SB_GRID_COLUMNS) return 0;
-    if (style->gap < 0 || style->row_gap < 0) return error(f->layout, "invalid grid gap");
-    column_gap = sb_scaled(f->layout, style->gap); row_gap = sb_scaled(f->layout, style->row_gap);
+    column_gap = f->column_gap;
+    row_gap = f->row_gap;
     if (container->tag && (!strcmp(container->tag, "ul") || !strcmp(container->tag, "ol"))) return 0;
     for (i = 0; i < columns; ++i) {
         int value = style->grid_count ? style->grid_columns[i] : 1;
@@ -2310,6 +2346,8 @@ static int grid_children(flow *f, size_t node) {
                 add(f->layout, end, row_gap, &row_y)) return -1;
             row_bottom = row_y; col = 0; have_row = true;
         }
+        int margins[4];
+        if (box_margins(f->layout, &n->style, track_width[col], margins)) return -1;
         sb_item_align align = item_alignment(style, &n->style);
         bool auto_top = n->style.margin[0] == SB_MARGIN_AUTO, auto_bottom = n->style.margin[2] == SB_MARGIN_AUTO;
         if (row_index < style->grid_row_count && !n->style.height &&
@@ -2317,16 +2355,15 @@ static int grid_children(flow *f, size_t node) {
             int track_height = sb_scaled(f->layout, -(int)style->grid_rows[row_index]);
             int edge, horizontal, padding[4];
             if (box_edges(f->layout, &n->style, track_width[col], padding, &horizontal, &edge) ||
-                nonnegative_size(f->layout, (int64_t)track_height - edge -
-                                 margin_px(f->layout, n->style.margin[0]) -
-                                 margin_px(f->layout, n->style.margin[2]), &forced_height)) return -1;
+                nonnegative_size(f->layout, (int64_t)track_height - edge - margins[0] - margins[2],
+                                 &forced_height)) return -1;
         }
         sb_item_align justify = n->style.justify_self == SB_ITEM_AUTO
                                     ? style->justify_items : n->style.justify_self;
         bool auto_margin = n->style.margin[3] == SB_MARGIN_AUTO || n->style.margin[1] == SB_MARGIN_AUTO;
         int forced_width = -1;
         if (!n->style.width && (n->style.fit_content_width || justify != SB_ITEM_STRETCH || auto_margin) &&
-            fit_auto_width(f, i, track_width[col], &forced_width)) return -1;
+            fit_auto_width(f, i, track_width[col], track_width[col], &forced_width)) return -1;
         before = f->layout->layers; first = f->layout->count;
         if (block(f->layout, f->doc, i, track_x[col], track_width[col], row_y, &bottom,
                   NULL, 0, track_width[col], forced_width, forced_height, &row[col].box, NULL)) return -1;
@@ -2335,7 +2372,7 @@ static int grid_children(flow *f, size_t node) {
         if (!auto_margin && (justify == SB_ITEM_CENTER || justify == SB_ITEM_END ||
                              justify == SB_ITEM_FLEX_END)) {
             int64_t dx = (int64_t)track_x[col] + track_width[col] - row[col].box.x -
-                         row[col].box.width - margin_px(f->layout, n->style.margin[1]);
+                         row[col].box.width - margins[1];
             if (justify == SB_ITEM_CENTER) dx /= 2;
             if (dx && translate_commands(f->layout, first, f->layout->count, dx, 0)) return -1;
         }
@@ -2384,10 +2421,9 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (add(l, padding[1], padding[3], &padding_width) ||
         add(l, padding[0], padding[2], &padding_height)) return -1;
     size_t first = l->count;
-    ml = margin_px(l, style->margin[3]);
-    mr = margin_px(l, style->margin[1]);
-    mt = margin_px(l, style->margin[0]);
-    mb = margin_px(l, style->margin[2]);
+    int margins[4];
+    if (box_margins(l, style, percentage_basis, margins)) return -1;
+    ml = margins[3]; mr = margins[1]; mt = margins[0]; mb = margins[2];
     if (replaced) {
         if (image_dimensions(l, &doc->nodes[node], percentage_basis, &image_width, &image_height)) return -1;
         inner_width = image_width;
@@ -2490,7 +2526,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         if (emit_rect(l, SB_IMAGE, inner_x, inner_y, image_width, image_height, 0, node) ||
             add(l, inner_y, image_height, &f.y)) return -1;
     } else {
-        if ((style->grid || style->flex_row) && prepare_items(&f, &doc->nodes[node])) return -1;
+        if ((style->grid || style->flex_row) &&
+            (resolve_gaps(&f, style) || prepare_items(&f, &doc->nodes[node]))) return -1;
         int row = style->grid ? grid_children(&f, node) :
                   style->flex_row ? flex_children(&f, node) : 0;
         if (row < 0) return -1;
@@ -2537,10 +2574,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         for (p = f.absolute; p; p = p->next) {
             const sb_style *ps = p->style;
             int top = 0, right = 0, bottom_offset = 0, left = 0;
-            int ml = margin_px(l, ps->margin[3]);
-            int mr = margin_px(l, ps->margin[1]);
-            int mt = margin_px(l, ps->margin[0]);
-            int mb = margin_px(l, ps->margin[2]);
+            if (box_margins(l, ps, f.padding_width, margins)) return -1;
+            int ml = margins[3], mr = margins[1], mt = margins[0], mb = margins[2];
             int64_t dest_x = (int64_t)p->static_x + ml, dest_y = p->static_y;
             if (((ps->inset_mask & 1u) && scaled_inset(l, ps->inset[0], &top)) ||
                 ((ps->inset_mask & 2u) && scaled_inset(l, ps->inset[1], &right)) ||

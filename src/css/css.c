@@ -263,6 +263,20 @@ static int length_value(const char *s, int percent, int *out) {
     *out = n;
     return 1;
 }
+/* Declaration-only tag: offsets represent signed whole percentages and never
+ * overlap with relative length tags, auto, or inherit. */
+enum { BOX_PERCENT = 0x40000000, BOX_PERCENT_OFFSET = 1000 };
+static int box_percent(int raw) {
+    return raw >= BOX_PERCENT && raw <= BOX_PERCENT + 2 * BOX_PERCENT_OFFSET;
+}
+static int percent_value(const char *s, int sign, int *out) {
+    size_t len = strlen(s);
+    int value;
+    if (!len || s[len - 1] != '%' || !length_value(s, 1, &value)) return 0;
+    value = value == INT_MIN ? 0 : -value;
+    *out = BOX_PERCENT + BOX_PERCENT_OFFSET + sign * value;
+    return 1;
+}
 static int border_width_value(const char *s, int *out) {
     if (eq_ascii(s, "thin")) *out = 1;
     else if (eq_ascii(s, "medium")) *out = 3;
@@ -917,6 +931,21 @@ static int value(int prop, const char *s, int *out) {
         *out = 0;
         return 1;
     }
+    if (prop == ROW_GAP || prop == COLUMN_GAP) {
+        if (eq_ascii(s, "inherit")) { *out = INT_MIN; return 1; }
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset") || eq_ascii(s, "normal")) {
+            *out = 0; return 1;
+        }
+        if (*s == '+') ++s;
+        if (*s == '+' || *s == '-') return 0;
+        int n;
+        if (percent_value(s, 1, out)) return 1;
+        if (font_value(s, 0, &n) &&
+            ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
+            *out = n; return 1;
+        }
+        return length_value(s, 0, out);
+    }
     if (prop >= MARGIN_TOP && prop <= MARGIN_LEFT) {
         if (eq_ascii(s, "auto")) { *out = SB_MARGIN_AUTO; return 1; }
         if (eq_ascii(s, "inherit")) { *out = INT_MIN + 1; return 1; }
@@ -927,6 +956,7 @@ static int value(int prop, const char *s, int *out) {
             ++s;
             if (*s == '+' || *s == '-') return 0;
         }
+        if (percent_value(s, sign, out)) return 1;
         if (font_value(s, 0, &n) &&
             ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
             *out = sign * n;
@@ -1310,10 +1340,13 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return 0;
     }
     if (p == GAP_SHORTHAND) {
-        if (count < 1 || count > 2 || !length_value(tokens[0], 0, &values[0]))
+        if (count < 1 || count > 2 || !value(ROW_GAP, tokens[0], &values[0]))
             return 0;
+        if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
+                           eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
+                           eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
         values[1] = values[0];
-        if (count == 2 && !length_value(tokens[1], 0, &values[1]))
+        if (count == 2 && !value(COLUMN_GAP, tokens[1], &values[1]))
             return 0;
         if (set_declaration(a, first, ROW_GAP, values[0], imp, NULL) ||
             set_declaration(a, first, COLUMN_GAP, values[1], imp, NULL))
@@ -2046,10 +2079,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->display = s->flex_row || s->grid || s->flow_root ? SB_BLOCK : (sb_display)d->value;
             break;
         case ROW_GAP:
-            s->row_gap = d->value;
+            s->row_gap_percent = box_percent(d->value);
+            s->row_gap = s->row_gap_percent ? d->value - BOX_PERCENT - BOX_PERCENT_OFFSET : d->value;
             break;
         case COLUMN_GAP:
-            s->gap = d->value;
+            s->gap_percent = box_percent(d->value);
+            s->gap = s->gap_percent ? d->value - BOX_PERCENT - BOX_PERCENT_OFFSET : d->value;
             break;
         case GRID_COLUMNS:
             s->grid_count = (uint8_t)d->value;
@@ -2210,9 +2245,18 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case MARGIN_TOP:
         case MARGIN_RIGHT:
         case MARGIN_BOTTOM:
-        case MARGIN_LEFT:
-            s->margin[d->prop - MARGIN_TOP] = d->value;
+        case MARGIN_LEFT: {
+            int side = d->prop - MARGIN_TOP;
+            unsigned bit = 1u << side;
+            if (box_percent(d->value)) {
+                s->margin_percent |= bit;
+                s->margin[side] = d->value - BOX_PERCENT - BOX_PERCENT_OFFSET;
+            } else {
+                s->margin_percent &= ~bit;
+                s->margin[side] = d->value;
+            }
             break;
+        }
         case BOX_SIZING:
             s->border_box = d->value != 0;
             break;
@@ -2486,12 +2530,24 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->height = box_relative(s->height, s->font_size, box_root, 1);
             s->min_height = box_relative(s->min_height, s->font_size, box_root, 1);
             s->max_height = box_relative(s->max_height, s->font_size, box_root, 1);
+            if (s->row_gap == INT_MIN && !s->row_gap_percent) {
+                s->row_gap = parent ? parent->row_gap : 0;
+                s->row_gap_percent = parent && parent->row_gap_percent;
+            } else if (!s->row_gap_percent)
+                s->row_gap = box_relative(s->row_gap, s->font_size, box_root, 0);
+            if (s->gap == INT_MIN && !s->gap_percent) {
+                s->gap = parent ? parent->gap : 0;
+                s->gap_percent = parent && parent->gap_percent;
+            } else if (!s->gap_percent)
+                s->gap = box_relative(s->gap, s->font_size, box_root, 0);
             for (int side = 0; side < 4; ++side) {
                 s->padding[side] = box_relative(s->padding[side], s->font_size, box_root, 0);
                 int margin = s->margin[side];
-                if (margin == INT_MIN + 1)
+                if (margin == INT_MIN + 1 && !(s->margin_percent & (1u << side))) {
                     s->margin[side] = parent ? parent->margin[side] : 0;
-                else if (margin != SB_MARGIN_AUTO)
+                    if (parent && (parent->margin_percent & (1u << side)))
+                        s->margin_percent |= 1u << side;
+                } else if (margin != SB_MARGIN_AUTO && !(s->margin_percent & (1u << side)))
                     s->margin[side] = margin < 0 ? -box_relative(-margin, s->font_size, box_root, 0)
                                                  : box_relative(margin, s->font_size, box_root, 0);
                 if (s->inset_mask & (1u << side)) {
