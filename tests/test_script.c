@@ -289,6 +289,40 @@ static void logical_assignments(void) {
     sb_script_result_dispose(&result);
 }
 
+static void do_while_loop(void) {
+    number("let i=0; do {i++;} while(false); i;", 1);
+    number("let i=0; do {i++;} while(i<3); i;", 3);
+    number("let i=0; let checks=0; do {i++; continue;} while((checks+=1)<3); checks*10+i;", 33);
+    number("let i=0; let checks=0; do {i++; break;} while((checks+=1)<3); checks*10+i;", 1);
+    number("let i=0; let s=0; do {i++; {let x=i; if(x===2) continue; s+=x;}} while(i<3); s;", 4);
+    number("let i=0; let n=0; do {i++; do {n++; break;} while(true);} while(i<3); n;", 3);
+    number("let i=0; let n=0; while(i<3){i++; do {n++; continue;} while(false);} n;", 3);
+    number("let i=0; do {i++; if(i===2) continue; i;} while(i<3);", 3);
+    number("do {7; break;} while(false);", 7);
+    number("let x=0; do {let x=9; continue;} while(x++<2); x;", 3);
+    number("let x=0; do {if(x===0){x++; continue;} if(x===1){x++; continue;} break;} while(x<4); x;", 2);
+    number("let x=0; do {for(let i=0;i<2;i++){if(i===0) continue; x++;} if(x===2) break;} while(true); x;", 2);
+    kind("1; do {} while(false);", SB_SCRIPT_UNDEFINED);
+    number("function f(){do {return 9;} while(true);} f();", 9);
+    number("let n=0; try{do {throw 3;} while(false);}catch(e){n=e;} n;", 3);
+    (void)run("do {} while(false)", SB_SCRIPT_SYNTAX);
+    (void)run("do {}", SB_SCRIPT_SYNTAX);
+    (void)run("do {} while false;", SB_SCRIPT_SYNTAX);
+    (void)run("do {} while();", SB_SCRIPT_SYNTAX);
+    (void)run("do let x=1; while(false);", SB_SCRIPT_SYNTAX);
+    (void)run("do {} while(false); continue;", SB_SCRIPT_SYNTAX);
+    sb_script_options opts = sb_script_defaults();
+    sb_script_result result;
+    const char *infinite = "do {continue;} while(true);";
+    opts.steps = 100;
+    assert(sb_script_run(infinite, strlen(infinite), &opts, &result) == SB_SCRIPT_LIMIT &&
+           result.steps == 100);
+    sb_script_result_dispose(&result);
+    opts = sb_script_defaults(); opts.tokens = 3;
+    assert(sb_script_run(infinite, strlen(infinite), &opts, &result) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&result);
+}
+
 static void classic_for(void) {
     number("let sum=0; for(let i=0; i<5; i++){sum+=i;} sum;", 10);
     number("let i=0; let s=0; for(i=0; i<4; i++){if(i===2) continue; s+=i;} s*10+i;", 44);
@@ -965,6 +999,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    do_while_loop();
     classic_for();
     loop_control();
     functions();

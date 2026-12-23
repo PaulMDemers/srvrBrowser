@@ -37,6 +37,24 @@ for (const op of ['&&=', '||=', '??=']) {
     }
 }
 programs.push(
+    'let i=0; do {i++;} while(false); i;',
+    'let i=0; do {i++;} while(i<3); i;',
+    'let i=0; let checks=0; do {i++; continue;} while((checks+=1)<3); checks*10+i;',
+    'let i=0; let checks=0; do {i++; break;} while((checks+=1)<3); checks*10+i;',
+    'let i=0; let s=0; do {i++; {let x=i; if(x===2) continue; s+=x;}} while(i<3); s;',
+    'let i=0; let n=0; do {i++; do {n++; break;} while(true);} while(i<3); n;',
+    'let i=0; let n=0; while(i<3){i++; do {n++; continue;} while(false);} n;',
+    'let i=0; do {i++; if(i===2) continue; i;} while(i<3);',
+    'do {7; break;} while(false);', '1; do {} while(false);',
+    'let x=0; do {let x=9; continue;} while(x++<2); x;',
+    'let x=0; do {if(x===0){x++; continue;} if(x===1){x++; continue;} break;} while(x<4); x;',
+    'let x=0; do {for(let i=0;i<2;i++){if(i===0) continue; x++;} if(x===2) break;} while(true); x;',
+    'function f(){do {return 9;} while(true);} f();',
+    'let n=0; try{do {throw 3;} while(false);}catch(e){n=e;} n;',
+    'do {}', 'do {} while false;', 'do {} while();',
+    'do let x=1; while(false);', 'do {} while(false); continue;',
+);
+programs.push(
     'let x=0; let y=0; x ||= y ||= 4; x*10+y;',
     'const x=0; let n=0; x &&= (n=1); n;',
     'const x=1; let n=0; x ||= (n=1); n;',

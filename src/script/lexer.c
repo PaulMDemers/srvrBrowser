@@ -234,6 +234,7 @@ bool js_next(js_state *s, js_token *out) {
         else if (word_is(word, n, "else")) out->kind = JS_ELSE;
         else if (word_is(word, n, "while")) out->kind = JS_WHILE;
         else if (word_is(word, n, "for")) out->kind = JS_FOR;
+        else if (word_is(word, n, "do")) out->kind = JS_DO;
         else if (word_is(word, n, "break")) out->kind = JS_BREAK;
         else if (word_is(word, n, "continue")) out->kind = JS_CONTINUE;
         else if (word_is(word, n, "function")) out->kind = JS_FUNCTION;

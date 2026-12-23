@@ -401,7 +401,7 @@ static bool conditional(program *p, size_t depth) {
         return false;
     if (keyword.kind == JS_WHILE) {
         loop_context outer = p->loop;
-        p->loop = (loop_context){.test = test, .scope = p->scope, .exits = on_false + 1};
+        p->loop = (loop_context){.test = test, .scope = p->scope, .exits = on_false + 1, .active = true};
         if (!statement(p, depth + 1, false) ||
             !emit(p, (instruction){.op = JUMP, .offset = keyword.offset, .target = test}))
             return false;
@@ -479,7 +479,7 @@ static bool for_loop(program *p, size_t depth) {
     if (!emit(p, (instruction){.op = JUMP, .offset = offset, .target = test}) || !next(p)) return false;
     p->code[to_body].target = p->count;
     loop_context outer = p->loop;
-    p->loop = (loop_context){.test = update, .scope = p->scope, .exits = on_false + 1};
+    p->loop = (loop_context){.test = update, .scope = p->scope, .exits = on_false + 1, .active = true};
     if (!statement(p, depth + 1, false) ||
         !emit(p, (instruction){.op = JUMP, .offset = offset, .target = update})) return false;
     while (p->loop.exits) {
@@ -496,6 +496,41 @@ static bool for_loop(program *p, size_t depth) {
     return true;
 }
 
+/* Continue must enter the test, whose address is not known until the body
+ * has been compiled. Breaks and continues each have their own patch chain. */
+static bool do_loop(program *p, size_t depth) {
+    size_t offset = p->current.offset;
+    if (!emit(p, (instruction){.op = CLEAR_VALUE, .offset = offset}) || !next(p)) return false;
+    size_t body = p->count;
+    loop_context outer = p->loop;
+    p->loop = (loop_context){.scope = p->scope, .active = true, .pending_test = true};
+    if (!statement(p, depth + 1, false)) return false;
+    if (p->current.kind != JS_WHILE) return syntax(p, "expected while after do body");
+    size_t test = p->count;
+    while (p->loop.continues) {
+        instruction *jump = &p->code[p->loop.continues - 1];
+        p->loop.continues = jump->target;
+        jump->target = test;
+    }
+    if (!next(p)) return false;
+    if (p->current.kind != JS_LPAREN) return syntax(p, "expected opening parenthesis");
+    if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+    if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+    size_t on_false = p->count;
+    if (!emit(p, (instruction){.op = JUMP_FALSE, .offset = offset}) ||
+        !emit(p, (instruction){.op = JUMP, .offset = offset, .target = body}) ||
+        !next(p)) return false;
+    if (p->current.kind != JS_SEMI) return syntax(p, "expected semicolon");
+    p->code[on_false].target = p->count;
+    while (p->loop.exits) {
+        instruction *jump = &p->code[p->loop.exits - 1];
+        p->loop.exits = jump->target;
+        jump->target = p->count;
+    }
+    p->loop = outer;
+    return next(p);
+}
+
 static bool statement(program *p, size_t depth, bool allow_declaration) {
     if (depth > p->s.limits.depth)
         return js_fail(&p->s, SB_SCRIPT_LIMIT, p->current.offset, "statement depth exceeded");
@@ -505,6 +540,7 @@ static bool statement(program *p, size_t depth, bool allow_declaration) {
         case JS_LBRACE: return block(p, depth);
         case JS_IF: case JS_WHILE: return conditional(p, depth);
         case JS_FOR: return for_loop(p, depth);
+        case JS_DO: return do_loop(p, depth);
         case JS_TRY: return try_catch(p, depth);
         case JS_THROW: {
             size_t offset = p->current.offset;
@@ -516,7 +552,7 @@ static bool statement(program *p, size_t depth, bool allow_declaration) {
             break;
         }
         case JS_BREAK: case JS_CONTINUE: {
-            if (!p->loop.exits) return syntax(p, "loop control outside loop");
+            if (!p->loop.active) return syntax(p, "loop control outside loop");
             bool stop = p->current.kind == JS_BREAK;
             size_t offset = p->current.offset;
             if (!next(p)) return false;
@@ -527,8 +563,10 @@ static bool statement(program *p, size_t depth, bool allow_declaration) {
                 !emit(p, (instruction){.op = LEAVE_SCOPES, .offset = offset,
                                        .unwind = {p->scope, p->loop.scope}})) return false;
             if (!emit(p, (instruction){.op = JUMP, .offset = offset,
-                                       .target = stop ? p->loop.exits : p->loop.test})) return false;
+                                       .target = stop ? p->loop.exits : p->loop.pending_test ?
+                                                 p->loop.continues : p->loop.test})) return false;
             if (stop) p->loop.exits = p->count;
+            else if (p->loop.pending_test) p->loop.continues = p->count;
             break;
         }
         case JS_RETURN: {

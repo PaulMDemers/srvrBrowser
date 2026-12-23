@@ -65,6 +65,8 @@ typedef struct frame {
 typedef struct {
     size_t test, scope;
     size_t exits; /* One-based chain of jumps awaiting the loop end. */
+    size_t continues; /* Forward jumps to a do-while test. */
+    bool active, pending_test;
 } loop_context;
 
 /* Optional host hooks. The standalone library has no dependency on a
