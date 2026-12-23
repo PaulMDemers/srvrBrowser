@@ -11,6 +11,7 @@ typedef enum { PASS, FAIL, SKIP } result;
 typedef struct pair pair;
 static void solid_blocks(const pair *p, const uint32_t *reference, int height);
 static void green_square_with_ink(const pair *p, const uint32_t *reference, int height);
+static void black_text_without_red(const pair *p, const uint32_t *reference, int height);
 static void wrapped_rows(const pair *p, const uint32_t *reference, int height);
 static void gradient_ramp(const pair *p, const uint32_t *reference, int height);
 static void grid_alignment(const pair *p, const uint32_t *reference, int height);
@@ -73,6 +74,16 @@ struct pair {
     {"css/CSS2/zindex/z-index-" number ".xht", "css/CSS2/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/CSS2/positioning/abspos-width-004.xht", "css/CSS2/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
+    {"css/CSS2/normal-flow/height-090.xht", "css/CSS2/normal-flow/height-001-ref.xht",
+     PASS, NULL, black_text_without_red, 0, 0, 0, 0},
+    {"css/CSS2/normal-flow/height-092.xht", "css/CSS2/normal-flow/height-001-ref.xht",
+     PASS, NULL, black_text_without_red, 0, 0, 0, 0},
+    {"css/CSS2/normal-flow/height-093.xht", "css/CSS2/normal-flow/height-001-ref.xht",
+     PASS, NULL, black_text_without_red, 0, 0, 0, 0},
+    {"css/CSS2/normal-flow/max-height-090.xht", "css/CSS2/normal-flow/height-001-ref.xht",
+     PASS, NULL, black_text_without_red, 0, 0, 0, 0},
     {"css/CSS2/positioning/left-offset-percentage-002.xht",
      "css/CSS2/positioning/left-offset-percentage-002-ref.xht",
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
@@ -443,6 +454,21 @@ static void green_square_with_ink(const pair *p, const uint32_t *reference, int 
     for (int i = 0; i < WIDTH * height; ++i)
         if (reference[i] == 0x000000) ++ink;
     assert(ink > 0);
+}
+
+static void black_text_without_red(const pair *p, const uint32_t *reference, int height) {
+    int ink = 0, top = height, bottom = -1;
+    (void)p;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        assert(reference[i] != 0xff0000);
+        if (reference[i] == 0x000000) {
+            int y = i / WIDTH;
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+            ++ink;
+        }
+    }
+    assert(ink > 20 && bottom - top >= 12);
 }
 
 /* The references position three 8em boxes in two or three columns.

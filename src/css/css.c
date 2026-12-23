@@ -315,7 +315,7 @@ static int percent_value(const char *s, int sign, int *out) {
 /* Insets retain signed hundredths of a percent until layout. This tag is
  * distinct from auto/inherit, absolute lengths, and relative font units. */
 enum { INSET_PERCENT_TAG = 0x41000000, INSET_PERCENT_OFFSET = 100000 };
-static int inset_percent_value(const char *s, int sign, int *out) {
+static int percentage_hundredths(const char *s, int *out) {
     int whole = 0, fraction = 0, places = 0, digits = 0;
     while (*s >= '0' && *s <= '9') {
         int d = *s++ - '0';
@@ -336,7 +336,13 @@ static int inset_percent_value(const char *s, int sign, int *out) {
     if (!digits || s[0] != '%' || s[1]) return 0;
     if (places == 1) fraction *= 10;
     if (whole == 1000 && fraction) return 0;
-    *out = INSET_PERCENT_TAG + INSET_PERCENT_OFFSET + sign * (whole * 100 + fraction);
+    *out = whole * 100 + fraction;
+    return 1;
+}
+static int inset_percent_value(const char *s, int sign, int *out) {
+    int value;
+    if (!percentage_hundredths(s, &value)) return 0;
+    *out = INSET_PERCENT_TAG + INSET_PERCENT_OFFSET + sign * value;
     return 1;
 }
 static int inset_percent_tagged(int value) {
@@ -998,7 +1004,23 @@ static int value(int prop, const char *s, int *out) {
         *out = n * sign;
         return 1;
     }
-    if ((prop == MIN_WIDTH || prop == MIN_HEIGHT) && eq_ascii(s, "inherit")) {
+    if (prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT) {
+        if (eq_ascii(s, "inherit")) { *out = SIZE_INHERIT; return 1; }
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset") ||
+            (prop != MAX_HEIGHT && eq_ascii(s, "auto")) ||
+            (prop == MAX_HEIGHT && eq_ascii(s, "none"))) {
+            *out = 0; return 1;
+        }
+        bool negative = *s == '-';
+        const char *percentage = (*s == '+' || *s == '-') ? s + 1 : s;
+        int hundredths;
+        if (percentage_hundredths(percentage, &hundredths)) {
+            if (negative && hundredths) return 0;
+            *out = -(hundredths + 1);
+            return 1;
+        }
+    }
+    if (prop == MIN_WIDTH && eq_ascii(s, "inherit")) {
         *out = SIZE_INHERIT;
         return 1;
     }
@@ -1006,9 +1028,9 @@ static int value(int prop, const char *s, int *out) {
         *out = WIDTH_FIT_CONTENT;
         return 1;
     }
-    if (((prop == WIDTH || prop == HEIGHT || prop == MIN_WIDTH || prop == MIN_HEIGHT) && eq_ascii(s, "auto")) ||
-        ((prop == MIN_WIDTH || prop == MIN_HEIGHT) && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
-        ((prop == MAX_WIDTH || prop == MAX_HEIGHT) && eq_ascii(s, "none"))) {
+    if (((prop == WIDTH || prop == MIN_WIDTH) && eq_ascii(s, "auto")) ||
+        (prop == MIN_WIDTH && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
+        (prop == MAX_WIDTH && eq_ascii(s, "none"))) {
         *out = 0;
         return 1;
     }
@@ -2829,7 +2851,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->height = d->value;
             break;
         case MIN_HEIGHT:
-            s->min_height = d->value == SIZE_INHERIT ? (parent ? parent->min_height : 0) : d->value;
+            s->min_height = d->value;
             break;
         case MAX_HEIGHT:
             s->max_height = d->value;
@@ -3248,9 +3270,12 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->width = box_relative(s->width, s->font_size, box_root, 1);
             s->min_width = box_relative(s->min_width, s->font_size, box_root, 1);
             s->max_width = box_relative(s->max_width, s->font_size, box_root, 1);
-            s->height = box_relative(s->height, s->font_size, box_root, 1);
-            s->min_height = box_relative(s->min_height, s->font_size, box_root, 1);
-            s->max_height = box_relative(s->max_height, s->font_size, box_root, 1);
+            s->height = s->height == SIZE_INHERIT ? (parent ? parent->height : 0)
+                : box_relative(s->height, s->font_size, box_root, 1);
+            s->min_height = s->min_height == SIZE_INHERIT ? (parent ? parent->min_height : 0)
+                : box_relative(s->min_height, s->font_size, box_root, 1);
+            s->max_height = s->max_height == SIZE_INHERIT ? (parent ? parent->max_height : 0)
+                : box_relative(s->max_height, s->font_size, box_root, 1);
             if (s->row_gap == INT_MIN && !s->row_gap_percent) {
                 s->row_gap = parent ? parent->row_gap : 0;
                 s->row_gap_percent = parent && parent->row_gap_percent;

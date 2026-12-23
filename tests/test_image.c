@@ -304,10 +304,53 @@ static void check_minimum_sizes(void) {
         sb_view_destroy(v);
     }
 }
+/* A 2x2 image keeps its intrinsic aspect ratio when width is auto.
+ * Percent heights use a definite content box, or the final padding box
+ * for an absolutely positioned image. */
+static void check_percentage_heights(void) {
+    static const struct { const char *parent, *image; int width, height; } cases[] = {
+        {"height:80px", "display:inline;height:50%", 40, 40},
+        {"height:80px", "display:block;height:50%", 40, 40},
+        {"", "display:inline;height:50%", 2, 2},
+        {"", "display:block;height:50%", 2, 2},
+        {"height:80px", "display:inline;min-height:50%", 40, 40},
+        {"height:80px", "display:block;height:40px;max-height:25%", 20, 20},
+        {"", "display:block;min-height:50%;max-height:50%", 2, 2},
+        {"position:relative;height:80px;padding:10px", "position:absolute;top:0;left:0;height:50%", 50, 50}
+    };
+    for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+        char html[512];
+        int length = snprintf(html, sizeof html, "<div style='%s'><img src=x style='%s'></div>",
+                              cases[j].parent, cases[j].image);
+        assert(length > 0 && (size_t)length < sizeof html);
+        sb_view *v = sb_srvrui_create(NULL);
+        assert(v && !sb_view_load_html(v, html, (size_t)length));
+        size_t node = image_node(v);
+        assert(!sb_decode_bmp(&v->doc, &v->doc.nodes[node], bmp, sizeof bmp));
+        assert(!sb_view_layout(v, 180));
+        for (int zoom = 1; zoom <= 2; ++zoom) {
+            assert(!sb_view_set_zoom(v, zoom * 100));
+            size_t i;
+            for (i = 0; i < v->layout.count; ++i) {
+                const sb_command *c = &v->layout.commands[i];
+                if (c->op == SB_IMAGE && c->node == node) {
+                    if (c->w != cases[j].width * zoom || c->h != cases[j].height * zoom)
+                        fprintf(stderr, "percentage image %zu at %d%%: got %dx%d, expected %dx%d\n", j,
+                                zoom * 100, c->w, c->h, cases[j].width * zoom, cases[j].height * zoom);
+                    assert(c->w == cases[j].width * zoom && c->h == cases[j].height * zoom);
+                    break;
+                }
+            }
+            assert(i < v->layout.count);
+        }
+        sb_view_destroy(v);
+    }
+}
 int main(void) {
     check_decode();
     check_page();
     check_minimum_sizes();
+    check_percentage_heights();
     for (unsigned scale = 1; scale <= 2; ++scale)
         for (int fit = SB_FIT_FILL; fit <= SB_FIT_COVER; ++fit)
             for (int focused = 0; focused <= 1; ++focused)

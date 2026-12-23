@@ -75,6 +75,7 @@ typedef struct {
     bool border_box, overflow_wrap;
     /* 0 means auto/unconstrained, positive px or tagged ch, negative percent, INT_MIN zero. */
     int width, min_width, max_width, min_width_font;
+    /* 0 auto/none, INT_MIN zero px, positive px, -(1 + hundredths of a percent). */
     int height, min_height, max_height;
     bool clip_overflow, visible_overflow;
     int8_t object_x, object_y; /* percentage points from the default 50% */

@@ -901,6 +901,53 @@ static void z_index_values(sb_view *view) {
     assert(!sb_style_for_viewport(&doc, 400, 100) && n[1].style.z_index == INT_MAX);
     sb_release(&doc.arena);
 }
+static void percentage_heights(sb_view *view) {
+    sb_node n[6];
+    sb_document doc = {.nodes = n, .count = 6};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "span", 2); node(&n[4], "style", 0); node(&n[5], NULL, 4);
+    n[4].first = 5;
+    n[0].inline_css = "height:inherit;min-height:inherit;max-height:inherit";
+    n[1].inline_css = "height:50.5%;min-height:0%;max-height:1000%";
+    n[2].inline_css = n[3].inline_css = "height:inherit;min-height:inherit;max-height:inherit";
+    assert(!sb_style_document(&doc));
+    assert(!n[0].style.height && !n[0].style.min_height && !n[0].style.max_height);
+    for (int i = 1; i <= 3; ++i)
+        assert(n[i].style.height == -5051 && n[i].style.min_height == -1 &&
+               n[i].style.max_height == -100001);
+    n[1].inline_css = "height:-0%;min-height:-0.00%;max-height:-0.0000%";
+    assert(!sb_style_document(&doc) && n[1].style.height == -1 && n[1].style.min_height == -1 &&
+           n[1].style.max_height == -1 && n[2].style.height == -1);
+    n[1].inline_css = "height:0px;min-height:0%;max-height:0px";
+    assert(!sb_style_document(&doc) && n[1].style.height == INT_MIN && n[1].style.min_height == -1 &&
+           n[1].style.max_height == INT_MIN && n[2].style.height == INT_MIN && n[2].style.min_height == -1);
+    n[1].inline_css = "font-size:12px;height:2em;min-height:1em;max-height:3em";
+    n[2].inline_css = "font-size:20px;height:inherit;min-height:inherit;max-height:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.height == 24 && n[2].style.min_height == 12 &&
+           n[2].style.max_height == 36 && n[3].style.height == 24);
+    n[2].inline_css = "height:inherit;height:initial;min-height:inherit;min-height:unset;"
+                      "max-height:inherit;max-height:initial";
+    assert(!sb_style_document(&doc) && !n[2].style.height && !n[2].style.min_height &&
+           !n[2].style.max_height && !n[3].style.height);
+    n[2].inline_css = "height:+.01%;min-height:1.2300%;max-height:1000.00%";
+    assert(!sb_style_document(&doc) && n[2].style.height == -2 && n[2].style.min_height == -124 &&
+           n[2].style.max_height == -100001);
+    n[2].inline_css = "height:25%;height:-1%;height:1000.01%;height:1.234%;height:--1%;"
+                      "min-height:4px;min-height:-.01%;max-height:7px;max-height:1001%;"
+                      "max-height:auto";
+    assert(!sb_style_document(&doc) && n[2].style.height == -2501 &&
+           n[2].style.min_height == 4 && n[2].style.max_height == 7);
+    n[2].inline_css = "height:3% !important;height:4px;min-height:0%;min-height:auto;"
+                      "max-height:1%;max-height:none";
+    assert(!sb_style_document(&doc) && n[2].style.height == -301 &&
+           !n[2].style.min_height && !n[2].style.max_height);
+    n[2].inline_css = "";
+    n[5].text = "span{height:5% !important}@media (min-width:400px){span{height:7.25% !important}}";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[2].style.height == -501);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.height == -726);
+    sb_release(&doc.arena);
+}
 static void inset_values(sb_view *view) {
     sb_node n[6];
     sb_document doc = {.nodes = n, .count = 6};
@@ -1018,6 +1065,7 @@ int main(void) {
     minimum_sizes(&view);
     order_values(&view);
     z_index_values(&view);
+    percentage_heights(&view);
     inset_values(&view);
     flex_components(&view);
     doc.arena.view = &view;
@@ -1402,7 +1450,7 @@ int main(void) {
         assert(nodes[3].style.width == INT_MIN && nodes[3].style.height == INT_MIN &&
                nodes[3].style.max_height == 0 && !nodes[3].style.clip_overflow &&
                nodes[3].style.object_fit == SB_FIT_FILL);
-        assert(nodes[7].style.height == 25 && nodes[7].style.max_height == 30 &&
+        assert(nodes[7].style.height == -10001 && nodes[7].style.max_height == -1001 &&
                nodes[7].style.object_fit == SB_FIT_CONTAIN);
         assert(nodes[4].style.height == 0 && nodes[4].style.max_height == 0 &&
                !nodes[4].style.clip_overflow && nodes[4].style.object_fit == SB_FIT_FILL);

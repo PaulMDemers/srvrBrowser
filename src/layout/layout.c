@@ -88,6 +88,8 @@ typedef struct {
     int previous_class;
     bool join_pending, word_has_cjk;
     int padding_x, padding_y, padding_width, vertical_edges, forced_height, raw_height;
+    int height_basis; /* Containing block height for this box, -1 if indefinite. */
+    int child_height; /* Definite content height available to children, or -1. */
     size_t clip;
     positioned *absolute;
     float_context *floats;
@@ -220,17 +222,80 @@ static int width_bounds(sb_layout *l, const sb_style *s, int basis, int edges, b
     }
     return 0;
 }
-static int height_bounds(sb_layout *l, const sb_style *s, int edges, bounds *out) {
+/* The percentage basis is already zoomed. Round the physical edge,
+ * so a half pixel moves toward the greater coordinate even for right
+ * and bottom insets, whose values are subtracted from that coordinate. */
+static int scaled_inset(sb_layout *l, const sb_style *s, unsigned side, int basis, int *result) {
+    int value = s->inset[side];
+    if (s->inset_percent & (1u << side)) {
+        int64_t n = (int64_t)basis * value;
+        bool far = side == 1 || side == 2;
+        int64_t rounded = n >= 0 ? (n + (far ? 4999 : 5000)) / 10000
+                                 : (n - (far ? 5000 : 4999)) / 10000;
+        return signed_coordinate(l, rounded, result);
+    }
+    int64_t zoom = l->zoom ? l->zoom : 100;
+    int64_t magnitude = value < 0 ? -(int64_t)value : value;
+    int64_t scaled = (magnitude * zoom + 50) / 100;
+    if (value < 0) scaled = -scaled;
+    if (scaled < INT_MIN || scaled > INT_MAX) return error(l, "position offset overflow");
+    *result = (int)scaled;
+    return 0;
+}
+static bool percent_height(int value) {
+    return value < 0 && value != INT_MIN;
+}
+static bool has_height(int value, int basis) {
+    return value && (basis >= 0 || !percent_height(value));
+}
+/* Positions here use 1/20000px so a midpoint of two percentage
+ * offsets stays exact. Snap a tie toward the greater coordinate. */
+static int64_t snap_edge(int64_t value) {
+    return (value + (value >= 0 ? 10000 : -9999)) / 20000;
+}
+/* The containing height is already zoomed. Keep 0% distinct from a
+ * definite zero length until we know whether the percentage resolves. */
+static int resolved_height(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
+    if (!percent_height(value)) {
+        *out = value == INT_MIN ? 0 : sb_scaled(l, value);
+        return 0;
+    }
+    if (basis < 0 || value < -100001) return error(l, "invalid percentage height");
+    int64_t size = (int64_t)basis * (-value - 1);
+    if (s->position != SB_ABSOLUTE || !(s->inset_mask & 5u))
+        return signed_coordinate(l, (size + 5000) / 10000, out);
+
+    /* Snap the two physical edges separately. For example, 50% of 55px
+     * paints 28px at the top but 27px when anchored to the bottom.
+     * Integer margins move both edges equally and leave the span intact. */
+    int64_t start = 0, end = (int64_t)basis * 10000;
+    for (unsigned i = 0; i <= 2; i += 2) {
+        if (!(s->inset_mask & (1u << i))) continue;
+        int64_t inset = (int64_t)basis * s->inset[i];
+        if (!(s->inset_percent & (1u << i))) {
+            int px;
+            if (scaled_inset(l, s, i, basis, &px)) return -1;
+            inset = (int64_t)px * 10000;
+        }
+        if (i == 0) start = inset;
+        else end -= inset;
+    }
+    int64_t origin = 2 * start;
+    if ((s->inset_mask & 4u) && (!(s->inset_mask & 1u) || s->margin[0] == SB_MARGIN_AUTO)) {
+        if ((s->inset_mask & 1u) && s->margin[2] == SB_MARGIN_AUTO)
+            origin = start + end - size - (s->border_box ? 0 : (int64_t)edges * 10000);
+        else origin = 2 * (end - size);
+    }
+    return signed_coordinate(l, snap_edge(origin + 2 * size) - snap_edge(origin), out);
+}
+static int height_bounds(sb_layout *l, const sb_style *s, int basis, int edges, bounds *out) {
     *out = (bounds){0, INT_MAX};
-    if ((s->min_height < 0 && s->min_height != INT_MIN) ||
-        (s->max_height < 0 && s->max_height != INT_MIN))
-        return error(l, "invalid height constraint");
-    if (s->max_height) {
-        out->max = s->max_height == INT_MIN ? 0 : sb_scaled(l, s->max_height);
+    if (has_height(s->max_height, basis)) {
+        if (resolved_height(l, s, s->max_height, basis, edges, &out->max)) return -1;
         if (s->border_box) out->max = content_limit(out->max, edges);
     }
-    if (s->min_height > 0) {
-        out->min = sb_scaled(l, s->min_height);
+    if (has_height(s->min_height, basis)) {
+        if (resolved_height(l, s, s->min_height, basis, edges, &out->min)) return -1;
         if (s->border_box) out->min = content_limit(out->min, edges);
     }
     return 0;
@@ -1037,12 +1102,11 @@ static int ratio_size(sb_layout *l, int value, int numerator, int denominator, i
     *out = (int)result;
     return 0;
 }
-/* Width percentages resolve against the containing content width. Height
- * percentages are not part of this subset. */
-static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *w, int *h) {
+static int image_dimensions(sb_layout *l, const sb_node *n, int available, int height_basis,
+                            int *w, int *h) {
     const sb_style *s = &n->style;
     int padding[4], horizontal, vertical, width = s->width, height = s->height;
-    bool auto_w = width == 0, auto_h = height == 0;
+    bool auto_w = width == 0, auto_h = !has_height(height, height_basis);
     if (box_edges(l, s, available, padding, &horizontal, &vertical)) return -1;
     if (auto_w) *w = sb_scaled(l, n->image_width);
     else {
@@ -1051,15 +1115,14 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *
     }
     if (auto_h) *h = sb_scaled(l, n->image_height);
     else {
-        if (height < 0 && height != INT_MIN) return error(l, "invalid image height");
-        *h = height == INT_MIN ? 0 : sb_scaled(l, height);
+        if (resolved_height(l, s, height, height_basis, vertical, h)) return -1;
         if (s->border_box) *h = *h > vertical ? *h - vertical : 0;
     }
     if (!auto_w && auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
     if (auto_w && !auto_h && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
     bounds horizontal_limits, vertical_limits;
     if (width_bounds(l, s, available, horizontal, &horizontal_limits) ||
-        height_bounds(l, s, vertical, &vertical_limits)) return -1;
+        height_bounds(l, s, height_basis, vertical, &vertical_limits)) return -1;
     int used = constrained(*w, horizontal_limits);
     if (used != *w && auto_h && ratio_size(l, used, n->image_height, n->image_width, h)) return -1;
     *w = used;
@@ -1071,27 +1134,7 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *
     *h = used;
     return 0;
 }
-static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, block_geometry *, float_context *);
-/* The percentage basis is already zoomed. Round the physical edge,
- * so a half pixel moves toward the greater coordinate even for right
- * and bottom insets, whose values are subtracted from that coordinate. */
-static int scaled_inset(sb_layout *l, const sb_style *s, unsigned side, int basis, int *result) {
-    int value = s->inset[side];
-    if (s->inset_percent & (1u << side)) {
-        int64_t n = (int64_t)basis * value;
-        bool far = side == 1 || side == 2;
-        int64_t rounded = n >= 0 ? (n + (far ? 4999 : 5000)) / 10000
-                                 : (n - (far ? 5000 : 4999)) / 10000;
-        return signed_coordinate(l, rounded, result);
-    }
-    int64_t zoom = l->zoom ? l->zoom : 100;
-    int64_t magnitude = value < 0 ? -(int64_t)value : value;
-    int64_t scaled = (magnitude * zoom + 50) / 100;
-    if (value < 0) scaled = -scaled;
-    if (scaled < INT_MIN || scaled > INT_MAX) return error(l, "position offset overflow");
-    *result = (int)scaled;
-    return 0;
-}
+static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, int, block_geometry *, float_context *);
 static int translate_commands(sb_layout *l, size_t first, size_t after, int64_t dx, int64_t dy) {
     size_t i;
     for (i = first; i < after; ++i) {
@@ -1120,9 +1163,6 @@ static int record_layer(flow *f, const sb_style *style, size_t first) {
     layer->z = style->z_index; layer->next = f->layout->layers; f->layout->layers = layer;
     return 0;
 }
-static int resolve_content_height(flow *, const sb_style *, int, int *);
-static bool definite_height(const flow *, const sb_style *);
-
 /* An indefinite containing height makes a relative percentage on that
  * axis behave as auto. A length on the opposite side can then apply. */
 static int relative_offsets(sb_layout *l, const sb_style *s, size_t first, size_t after,
@@ -1144,11 +1184,7 @@ static int relative_offsets(sb_layout *l, const sb_style *s, size_t first, size_
     return translate_commands(l, first, after, dx, dy);
 }
 static int finish_relative(flow *f, const sb_style *style, size_t first) {
-    const sb_style *parent = &f->doc->nodes[f->block].style;
-    int height = -1;
-    if ((style->inset_percent & 5u) && definite_height(f, parent) &&
-        resolve_content_height(f, parent, 0, &height)) return -1;
-    if (relative_offsets(f->layout, style, first, f->layout->count, f->width, height)) return -1;
+    if (relative_offsets(f->layout, style, first, f->layout->count, f->width, f->child_height)) return -1;
     return record_layer(f, style, first);
 }
 /* Numeric z-index also creates a layer on static flex and grid items. */
@@ -1186,6 +1222,9 @@ static int avoid_floats(flow *f, const sb_style *s, int *x, int *width, int *y) 
 }
 
 static int fit_auto_width(flow *, size_t, int, int, int *);
+static bool stretches_between_insets(const sb_node *node) {
+    return !node->style.height && (node->style.inset_mask & 5u) == 5u && strcmp(node->tag, "img");
+}
 static int positioned_block(flow *f, size_t node, int x, int width, const char *marker_label, int gutter) {
     const sb_style *s = &f->doc->nodes[node].style;
     bool absolute = s->position == SB_ABSOLUTE;
@@ -1217,11 +1256,11 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     int forced = -1;
     if ((s->fit_content_width || (absolute && !s->width && (s->inset_mask & 10u) != 10u)) &&
         fit_auto_width(f, node, width, percentage_basis, &forced)) return -1;
-    bool stretch = absolute && !s->height && (s->inset_mask & 5u) == 5u &&
-                   strcmp(f->doc->nodes[node].tag, "img");
-    if (!stretch && block(f->layout, f->doc, node, x, width, initial_y, &bottom,
-                          marker_label, gutter, percentage_basis, forced, -1, &box,
-                          isolate ? NULL : f->floats)) return -1;
+    bool defer = absolute && (percent_height(s->height) || percent_height(s->min_height) ||
+        percent_height(s->max_height) || stretches_between_insets(&f->doc->nodes[node]));
+    if (!defer && block(f->layout, f->doc, node, x, width, initial_y, &bottom,
+                        marker_label, gutter, percentage_basis, f->child_height, forced, -1, &box,
+                        isolate ? NULL : f->floats)) return -1;
     if (!absolute) {
         f->y = bottom;
         return s->position == SB_RELATIVE ? finish_relative(f, s, first) : 0;
@@ -1233,7 +1272,7 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     p->layer = f->layout->layers;
     p->style = s; p->static_x = static_x; p->static_y = f->y;
     p->next = f->absolute; f->absolute = p;
-    if (!stretch) p->box = box;
+    if (!defer) p->box = box;
     else {
         /* Reserve paint order now. Layout the subtree just once, after
          * later in-flow siblings have contributed to the parent's height. */
@@ -1248,14 +1287,17 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     return 0;
 }
 
-static int stretch_positioned(flow *f, positioned *p, int64_t available) {
+static int layout_positioned(flow *f, positioned *p, int containing_height, int64_t available) {
     const pending_height *h = p->pending;
-    int padding[4], horizontal, vertical, height, bottom;
-    if (box_edges(f->layout, p->style, f->padding_width, padding, &horizontal, &vertical) ||
-        nonnegative_size(f->layout, available - vertical, &height)) return -1;
+    int height = -1, bottom;
+    if (stretches_between_insets(&f->doc->nodes[h->node])) {
+        int padding[4], horizontal, vertical;
+        if (box_edges(f->layout, p->style, f->padding_width, padding, &horizontal, &vertical) ||
+            nonnegative_size(f->layout, available - vertical, &height)) return -1;
+    }
     p->layer->first = f->layout->count;
     if (block(f->layout, f->doc, h->node, f->padding_x, h->width, f->padding_y,
-              &bottom, h->marker, h->gutter, f->padding_width, h->forced_width,
+              &bottom, h->marker, h->gutter, f->padding_width, containing_height, h->forced_width,
               height, &p->box, NULL)) return -1;
     p->layer->after = f->layout->count;
     return 0;
@@ -1274,7 +1316,7 @@ static int place_float(flow *f, size_t node) {
     if (!s->width && strcmp(n->tag, "img") && fit_auto_width(f, node, f->width, f->width, &forced)) return -1;
     size_t first = f->layout->count;
     if (block(f->layout, f->doc, node, f->x, f->width, f->y, &bottom, NULL, 0,
-              f->width, forced, -1, &box, NULL)) return -1;
+              f->width, f->child_height, forced, -1, &box, NULL)) return -1;
     int margins[4];
     if (box_margins(f->layout, s, f->width, margins)) return -1;
     int ml = margins[3], mr = margins[1];
@@ -1447,7 +1489,7 @@ static int children(flow *f, size_t node) {
                     int iw, ih, padding[4], horizontal, vertical, bw, bh, outer_width, outer_height;
                     int margin[4];
                     fragment *p;
-                    if (flush_word(f) || image_dimensions(f->layout, n, f->width, &iw, &ih)) return -1;
+                    if (flush_word(f) || image_dimensions(f->layout, n, f->width, f->child_height, &iw, &ih)) return -1;
                     if (box_margins(f->layout, &n->style, f->width, margin)) return -1;
                     if (box_edges(f->layout, &n->style, f->width, padding, &horizontal, &vertical) ||
                         add(f->layout, iw, horizontal, &bw) ||
@@ -1757,22 +1799,25 @@ enum { CONTENT_BASIS = -2 };
 /* Grid tracks and definite flex bases can assign a content height before
  * child layout. Use the same size for alignment and final box geometry. */
 static int resolve_content_height(flow *f, const sb_style *style, int natural, int *out) {
+    if (f->child_height >= 0) {
+        *out = f->child_height;
+        return 0;
+    }
     sb_layout *l = f->layout;
     int height = natural, edges = f->vertical_edges;
     if (f->forced_height >= 0) height = f->forced_height;
-    else if (style->height && f->forced_height != CONTENT_BASIS) {
-        if (style->height < 0 && style->height != INT_MIN) return error(l, "invalid block height");
-        height = style->height == INT_MIN ? 0 : sb_scaled(l, style->height);
+    else if (has_height(style->height, f->height_basis) && f->forced_height != CONTENT_BASIS) {
+        if (resolved_height(l, style, style->height, f->height_basis, edges, &height)) return -1;
         if (style->border_box) height = height > edges ? height - edges : 0;
     }
     bounds limits;
-    if (height_bounds(l, style, edges, &limits)) return -1;
+    if (height_bounds(l, style, f->height_basis, edges, &limits)) return -1;
     f->raw_height = height;
     *out = constrained(height, limits);
     return 0;
 }
 static bool definite_height(const flow *f, const sb_style *s) {
-    return f->forced_height >= 0 || (s->height && f->forced_height != CONTENT_BASIS);
+    return f->forced_height >= 0 || (has_height(s->height, f->height_basis) && f->forced_height != CONTENT_BASIS);
 }
 
 /* A cyclic flex gap contributes zero. Grid resolves its cyclic row gap
@@ -1783,11 +1828,8 @@ static int resolve_gaps(flow *f, const sb_style *s) {
         if (signed_coordinate(f->layout, (int64_t)f->width * s->gap / 100, &f->column_gap)) return -1;
     } else f->column_gap = sb_scaled(f->layout, s->gap);
     if (!s->row_gap_percent) f->row_gap = sb_scaled(f->layout, s->row_gap);
-    else if (definite_height(f, s)) {
-        int height;
-        if (resolve_content_height(f, s, 0, &height) ||
-            signed_coordinate(f->layout, (int64_t)height * s->row_gap / 100, &f->row_gap)) return -1;
-    }
+    else if (f->child_height >= 0 &&
+             signed_coordinate(f->layout, (int64_t)f->child_height * s->row_gap / 100, &f->row_gap)) return -1;
     return 0;
 }
 static int stretch_row_item(sb_layout *l, const block_geometry *box, int delta) {
@@ -2023,13 +2065,14 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
         if (reverse) offset = (int64_t)f->width - offset - available;
         if (signed_coordinate(f->layout, (int64_t)f->x + (offset > 0 ? offset : 0), &x)) return -1;
         if (block(f->layout, f->doc, i, x, available, f->y, &item->bottom,
-                  NULL, 0, f->width, base, -1, &item->box, NULL)) return -1;
+                  NULL, 0, f->width, f->child_height, base, -1, &item->box, NULL)) return -1;
         item->after = f->layout->count;
         if (offset < 0 && translate_commands(f->layout, item->first, item->after, offset, 0)) return -1;
         item->align = item_alignment(style, &n->style);
         item->auto_top = n->style.margin[0] == SB_MARGIN_AUTO; item->auto_bottom = n->style.margin[2] == SB_MARGIN_AUTO;
         item->stretch = item->align == SB_ITEM_STRETCH && !item->auto_top && !item->auto_bottom &&
-                        !n->style.height && !n->style.max_height && before == f->layout->layers;
+                        !has_height(n->style.height, f->child_height) &&
+                        !has_height(n->style.max_height, f->child_height) && before == f->layout->layers;
         if (finish_item(f, &n->style, item->first)) return -1;
         if (style->wrap_reverse) {
             if (item->align == SB_ITEM_FLEX_END) item->align = SB_ITEM_START;
@@ -2165,7 +2208,8 @@ static int finish_grid_row(flow *f, const sb_style *style, size_t row_index,
         int value = -(int)style->grid_rows[row_index];
         if (add(f->layout, top, sb_scaled(f->layout, value), end)) return -1;
     } else *end = natural_bottom;
-    if (definite_height(f, style) || style->max_height || style->min_height > 0 ||
+    if (f->child_height >= 0 || has_height(style->max_height, f->height_basis) ||
+        has_height(style->min_height, f->height_basis) ||
         (style->row_gap_percent && style->row_gap)) {
         grid_row *row = sb_alloc(&f->layout->arena, sizeof *row + count * sizeof *items);
         if (!row) return -1;
@@ -2184,7 +2228,7 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
     int height;
     if (resolve_content_height(f, style, natural, &height)) return -1;
     int spare = height - natural, late_gap = 0;
-    if (style->row_gap_percent && !definite_height(f, style) && count > 1) {
+    if (style->row_gap_percent && f->child_height < 0 && count > 1) {
         if (signed_coordinate(f->layout, (int64_t)height * style->row_gap / 100, &late_gap)) return -1;
         if (late_gap && count - 1 > (size_t)(INT_MAX - natural) / (unsigned)late_gap)
             return error(f->layout, "grid row gaps too large");
@@ -2332,7 +2376,7 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
 
 static int flex_columns(flow *f, const sb_node *container) {
     const sb_style *style = &container->style;
-    bool definite = definite_height(f, style);
+    bool definite = f->child_height >= 0;
     int height, natural = 0, across = 0;
     if (resolve_content_height(f, style, 0, &height)) return -1;
     int limit = height;
@@ -2368,16 +2412,17 @@ static int flex_columns(flow *f, const sb_node *container) {
         }
         item->first = f->layout->count;
         if (block(f->layout, f->doc, i, f->x, f->width, f->y, &item->bottom,
-                  NULL, 0, f->width, forced, base, &item->box, NULL)) return -1;
+                  NULL, 0, f->width, f->child_height, forced, base, &item->box, NULL)) return -1;
         item->after = f->layout->count;
         if (finish_item(f, s, item->first)) return -1;
         bounds limits;
-        if (height_bounds(f->layout, s, edge, &limits)) return -1;
+        if (height_bounds(f->layout, s, f->child_height, edge, &limits)) return -1;
         int inner = item->box.height - edge;
         if (!s->min_height && !s->clip_overflow) {
             limits.min = item->box.natural_height;
-            if (s->height) {
-                int specified = s->height == INT_MIN ? 0 : sb_scaled(f->layout, s->height);
+            if (has_height(s->height, f->child_height)) {
+                int specified;
+                if (resolved_height(f->layout, s, s->height, f->child_height, edge, &specified)) return -1;
                 if (s->border_box) specified = content_limit(specified, edge);
                 if (limits.min > specified) limits.min = specified;
             }
@@ -2396,7 +2441,7 @@ static int flex_columns(flow *f, const sb_node *container) {
         if (signed_coordinate(f->layout, (int64_t)item->bottom - f->y, &advance) ||
             box_margins(f->layout, s, f->width, margins) ||
             nonnegative_size(f->layout, (int64_t)item->box.width + margins[1] + margins[3], &outer)) return -1;
-        if (!line || (style->flex_wrap && (definite || style->max_height) &&
+        if (!line || (style->flex_wrap && (definite || has_height(style->max_height, f->height_basis)) &&
                       line->fixed + gap + advance > limit)) {
             flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
             if (!next) return -1;
@@ -2496,9 +2541,9 @@ static int grid_children(flow *f, size_t node) {
         if (box_margins(f->layout, &n->style, track_width[col], margins)) return -1;
         sb_item_align align = item_alignment(style, &n->style);
         bool auto_top = n->style.margin[0] == SB_MARGIN_AUTO, auto_bottom = n->style.margin[2] == SB_MARGIN_AUTO;
-        if (row_index < style->grid_row_count && !n->style.height &&
-            align == SB_ITEM_STRETCH && !auto_top && !auto_bottom) {
-            int track_height = sb_scaled(f->layout, -(int)style->grid_rows[row_index]);
+        int track_height = row_index < style->grid_row_count ?
+            sb_scaled(f->layout, -(int)style->grid_rows[row_index]) : -1;
+        if (track_height >= 0 && !n->style.height && align == SB_ITEM_STRETCH && !auto_top && !auto_bottom) {
             int edge, horizontal, padding[4];
             if (box_edges(f->layout, &n->style, track_width[col], padding, &horizontal, &edge) ||
                 nonnegative_size(f->layout, (int64_t)track_height - edge - margins[0] - margins[2],
@@ -2512,7 +2557,7 @@ static int grid_children(flow *f, size_t node) {
             fit_auto_width(f, i, track_width[col], track_width[col], &forced_width)) return -1;
         before = f->layout->layers; first = f->layout->count;
         if (block(f->layout, f->doc, i, track_x[col], track_width[col], row_y, &bottom,
-                  NULL, 0, track_width[col], forced_width, forced_height, &row[col].box, NULL)) return -1;
+                  NULL, 0, track_width[col], track_height, forced_width, forced_height, &row[col].box, NULL)) return -1;
         /* Block sizing already resolves auto margins within this track.
          * Otherwise align the entire margin box, then apply relative offsets. */
         if (!auto_margin && (justify == SB_ITEM_CENTER || justify == SB_ITEM_END ||
@@ -2529,8 +2574,8 @@ static int grid_children(flow *f, size_t node) {
         row[col].bottom = bottom; row[col].first = first; row[col].after = f->layout->count;
         row[col].align = align; row[col].auto_top = auto_top; row[col].auto_bottom = auto_bottom;
         row[col].stretch = align == SB_ITEM_STRETCH && !auto_top && !auto_bottom &&
-                           !n->style.height && !n->style.max_height && !descendant_layer &&
-                           n->style.position == SB_STATIC;
+                           !has_height(n->style.height, track_height) && !has_height(n->style.max_height, track_height) &&
+                           !descendant_layer && n->style.position == SB_STATIC;
         if (bottom > row_bottom) row_bottom = bottom;
         ++col;
     }
@@ -2549,7 +2594,7 @@ static int grid_children(flow *f, size_t node) {
 }
 static int block(sb_layout *l, const sb_document *doc, size_t node,
                  int x, int width, int y, int *bottom, const char *marker_label, int gutter,
-                 int percentage_basis, int forced_content_width, int forced_content_height,
+                 int percentage_basis, int height_basis, int forced_content_width, int forced_content_height,
                  block_geometry *geometry, float_context *inherited) {
     const sb_style *style = &doc->nodes[node].style;
     int padding[4], horizontal, vertical, padding_width, padding_height, border = sb_scaled(l, style->border);
@@ -2575,7 +2620,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (box_margins(l, style, percentage_basis, margins)) return -1;
     ml = margins[3]; mr = margins[1]; mt = margins[0]; mb = margins[2];
     if (replaced) {
-        if (image_dimensions(l, &doc->nodes[node], percentage_basis, &image_width, &image_height)) return -1;
+        if (image_dimensions(l, &doc->nodes[node], percentage_basis, height_basis, &image_width, &image_height)) return -1;
         inner_width = image_width;
     } else if (forced_content_width >= 0) {
         inner_width = forced_content_width;
@@ -2662,6 +2707,12 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         }
     }
     f.block = node; f.clip = clip; f.vertical_edges = vertical; f.forced_height = forced_content_height;
+    /* In-flow descendants resolve percentages only against a definite
+     * content height. A minimum alone cannot make this box definite. */
+    f.height_basis = height_basis;
+    f.child_height = -1;
+    if (!replaced && definite_height(&f, style) &&
+        resolve_content_height(&f, style, 0, &f.child_height)) return -1;
     /* Keep the structural box for positioning and stacking even when
      * its children paint outside. Inline flow still clips by default. */
     l->commands[clip].overflow_visible = !style->clip_overflow &&
@@ -2723,6 +2774,9 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     int natural_height = f.y > inner_y ? f.y - inner_y : 0;
     content_height = natural_height;
     if (!replaced && resolve_content_height(&f, style, content_height, &content_height)) return -1;
+    /* Constraining the block height does not clip overflowing line boxes. */
+    if (!style->clip_overflow && natural_height > content_height)
+        l->commands[clip].overflow_visible = true;
     {
         positioned *p;
         int containing_height;
@@ -2737,7 +2791,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
                 ((ps->inset_mask & 4u) && scaled_inset(l, ps, 2, containing_height, &bottom_offset)) ||
                 ((ps->inset_mask & 8u) && scaled_inset(l, ps, 3, f.padding_width, &left))) return -1;
             int64_t available = (int64_t)containing_height - top - bottom_offset - mt - mb;
-            if (p->pending && stretch_positioned(&f, p, available)) return -1;
+            if (p->pending && layout_positioned(&f, p, containing_height, available)) return -1;
             int64_t dest_x = (int64_t)p->static_x + ml, dest_y = p->static_y;
             if (item_layout) {
                 /* Auto grid lines on a positioned grid use its padding edges.
@@ -2984,7 +3038,7 @@ int sb_build_layout(sb_layout *layout, const sb_document *doc) {
         !layout->arena.view->measure) return layout && layout->arena.view ?
             error(layout, "invalid layout arguments") : -1;
     if (doc->nodes[0].style.display != SB_NONE &&
-        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, NULL, NULL)) return -1;
+        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, -1, NULL, NULL)) return -1;
     layout->height = bottom > 0 ? bottom : 0;
     /* Hidden boxes still participate in baseline alignment, line breaks and
      * positioning. Keep clip pairs and layer indices intact for descendants
