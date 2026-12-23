@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Only audited, self-contained rel=match pairs. See docs/implementation-plan.md
+/* Only audited rel=match pairs that render without external resources. See docs/implementation-plan.md
  * for the pin, unsupported features and how to run without baseline checking. */
 enum { WIDTH = 800, HEIGHT = 600 };
 typedef enum { PASS, FAIL, SKIP } result;
@@ -16,6 +16,8 @@ static void grid_alignment(const pair *p, const uint32_t *reference, int height)
 static void flex_items(const pair *p, const uint32_t *reference, int height);
 static void aligned_rows(const pair *p, const uint32_t *reference, int height);
 static void decorated_rows(const pair *p, const uint32_t *reference, int height);
+static void float_areas(const pair *p, const uint32_t *reference, int height);
+static void float_alignment(const pair *p, const uint32_t *reference, int height);
 struct pair {
     const char *test, *reference;
     result baseline;
@@ -45,6 +47,63 @@ struct pair {
     {"css/css-flexbox/flexbox_align-content-" name ".html", \
      "css/css-flexbox/flexbox_align-content-" name "-ref.html", PASS, NULL, flex_items, 0, 0, 320, 96}
 static const pair cases[] = {
+    {"css/css-flexbox/flexbox_flow-column-reverse-wrap-reverse.html",
+     "css/css-flexbox/flexbox_flow-column-reverse-wrap-reverse-ref.html",
+     PASS, NULL, float_areas, 28672, 0, 0, 0},
+    {"css/css-flexbox/flexbox_flow-column-reverse-wrap.html",
+     "css/css-flexbox/flexbox_flow-column-reverse-wrap-ref.html",
+     PASS, NULL, float_areas, 28672, 0, 0, 0},
+    {"css/css-flexbox/flexbox_flow-column-wrap-reverse.html",
+     "css/css-flexbox/flexbox_flow-column-wrap-reverse-ref.html",
+     PASS, NULL, float_areas, 29696, 0, 0, 0},
+    {"css/css-flexbox/flexbox_flow-column-wrap.html",
+     "css/css-flexbox/flexbox_flow-column-wrap-ref.html",
+     PASS, NULL, float_areas, 29696, 0, 0, 0},
+    {"css/css-flexbox/flex-align-content-center.html",
+     "css/css-flexbox/reference/flex-align-content-center-ref.html",
+     PASS, NULL, float_alignment, 0, 0, 128, 96},
+    {"css/css-flexbox/flex-align-content-end.html",
+     "css/css-flexbox/reference/flex-align-content-end-ref.html",
+     PASS, NULL, float_alignment, 0, 0, 128, 224},
+    {"css/css-flexbox/flex-align-content-space-around.html",
+     "css/css-flexbox/reference/flex-align-content-space-around-ref.html",
+     PASS, NULL, float_alignment, 0, 0, 128, 224},
+    {"css/css-flexbox/flex-align-content-space-between.html",
+     "css/css-flexbox/reference/flex-align-content-space-between-ref.html",
+     PASS, NULL, float_alignment, 0, 0, 128, 224},
+    {"css/css-flexbox/flex-align-content-start.html",
+     "css/css-flexbox/reference/flex-align-content-start-ref.html",
+     PASS, NULL, float_alignment, 0, 0, 128, 224},
+    {"css/CSS2/floats/float-avoids-float-with-margin-001.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-ref.html",
+     PASS, NULL, float_areas, 500, 400, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-002.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-002-ref.html",
+     PASS, NULL, float_areas, 800, 400, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-003.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-003-ref.html",
+     PASS, NULL, float_areas, 600, 400, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-004.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-004-ref.html",
+     PASS, NULL, float_areas, 500, 400, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-005.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-004-ref.html",
+     PASS, NULL, float_areas, 500, 400, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-006.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-006-ref.html",
+     PASS, NULL, float_areas, 800, 400, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-007.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-007-ref.html",
+     PASS, NULL, float_areas, 500, 500, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-008.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-008-ref.html",
+     PASS, NULL, float_areas, 1000, 500, 0, 0},
+    {"css/CSS2/floats/float-avoids-float-with-margin-012.html",
+     "css/CSS2/floats/float-avoids-float-with-margin-012-ref.html",
+     PASS, NULL, float_areas, 800, 600, 0, 0},
+    {"css/CSS2/floats/float-no-content-beside-001.html",
+     "css/CSS2/floats/float-no-content-beside-001-ref.html",
+     PASS, NULL, float_areas, 2988, 0, 0, 0},
     /* CSS Color 4 uses two 12em by 6em blocks against a 12em square.
      * Check the actual colored area as well as equality: ignoring em
      * dimensions on both pages must not produce a passing blank result. */
@@ -330,6 +389,30 @@ static void decorated_rows(const pair *p, const uint32_t *reference, int height)
     if (lines != p->height)
         fprintf(stderr, "%s expected %d decoration lines, found %d\n", p->test, p->height, lines);
     assert(lines == p->height);
+}
+
+/* Exact blue and green areas for boxes, gutters and borders. */
+static void float_areas(const pair *p, const uint32_t *reference, int height) {
+    unsigned blue = 0, green = 0, ink = 0;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        blue += reference[i] == 0x0000ff;
+        green += reference[i] == 0x008000;
+        ink += reference[i] == 0;
+    }
+    assert(blue == p->left && green == p->right);
+    if (!green) assert(ink > 0);
+}
+
+/* Four 8em by 2em green labels cut out of a 20em red background.
+ * Allow the white glyph coverage to vary with the font atlas. */
+static void float_alignment(const pair *p, const uint32_t *reference, int height) {
+    int red = 0, green = 0;
+    for (int i = 0; i < WIDTH * height; ++i) {
+        red += reference[i] == 0xff0000;
+        green += reference[i] == 0x008000;
+    }
+    int area = 4 * p->width * 32;
+    assert(red == 320 * p->height - area && green > area * 3 / 4 && green < area);
 }
 
 static result compare(const char *root, const pair *p) {

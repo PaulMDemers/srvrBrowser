@@ -75,7 +75,7 @@ static int reverse_gap(const char *directory) {
     return errors;
 }
 
-static int vertical(const char *directory, const char *name) {
+static int annotated(const char *directory, const char *name, int width) {
     char html[32768];
     size_t length = read_fixture(directory, name, html, sizeof html);
     struct expected { int w, h, x, y; } expected[72];
@@ -91,7 +91,7 @@ static int vertical(const char *directory, const char *name) {
     }
     assert(count == sizeof expected / sizeof expected[0]);
     sb_view *v = sb_view_create(measure, NULL, NULL);
-    assert(v && !sb_view_load_html(v, html, length) && !sb_view_layout(v, 240));
+    assert(v && !sb_view_load_html(v, html, length) && !sb_view_layout(v, width));
     size_t found = 0;
     int errors = 0;
     for (size_t i = 0; i < v->doc.count; ++i) {
@@ -129,9 +129,13 @@ static int vertical(const char *directory, const char *name) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     int errors = reverse_gap(argv[1]);
-    const char *names[] = {"align-content-vert-001a.html", "align-content-vert-001b.html",
-                           "align-content-vert-002.html"};
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) errors += vertical(argv[1], names[i]);
+    const struct { const char *name; int width; } fixtures[] = {
+        {"align-content-vert-001a.html", 240}, {"align-content-vert-001b.html", 240},
+        {"align-content-vert-002.html", 240}, {"align-content-horiz-001a.html", 800},
+        {"align-content-horiz-001b.html", 800}, {"align-content-horiz-002.html", 800}
+    };
+    for (size_t i = 0; i < sizeof fixtures / sizeof fixtures[0]; ++i)
+        errors += annotated(argv[1], fixtures[i].name, fixtures[i].width);
     if (errors) fprintf(stderr, "%d geometry mismatches total\n", errors);
     else puts("WPT flex geometry passed");
     return errors ? 1 : 0;
