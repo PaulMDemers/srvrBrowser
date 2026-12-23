@@ -413,6 +413,65 @@ static uint32_t composite(uint32_t src, uint32_t dst, unsigned transparency) {
     return rgb;
 }
 
+/* Opaque sRGB stops, in hundredths of a physical pixel. Sampling at
+ * pixel centers also gives coincident stops a sharp transition at 2x. */
+static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, int64_t t) {
+    if (t < stops[0]) return g->colors[0];
+    for (int i = 1; i < g->count; ++i) {
+        if (t >= stops[i]) continue;
+        int64_t span = stops[i] - stops[i - 1], at = t - stops[i - 1];
+        uint32_t a = g->colors[i - 1], b = g->colors[i], rgb = 0;
+        if (a == b) return a;
+        for (int shift = 0; shift < 24; shift += 8) {
+            int64_t from = (a >> shift) & 255, to = (b >> shift) & 255;
+            rgb |= (uint32_t)((from * (span - at) + to * at + span / 2) / span) << shift;
+        }
+        return rgb;
+    }
+    return g->colors[g->count - 1];
+}
+
+static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
+                          const sb_gradient *g, int64_t origin, int64_t length, int zoom) {
+    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
+    if (!r.w || !r.h || length <= 0 || !g->count || g->count > SB_GRADIENT_STOPS) return;
+    int64_t scale = desk_canvas_scale(canvas), stops[SB_GRADIENT_STOPS];
+    int64_t period = length * scale;
+    /* The parser supplies both endpoints. Fix decreasing positions before
+     * spacing each run of omitted interior stops between its neighbors. */
+    int previous = 0;
+    for (int i = 0; i < g->count; ++i) {
+        int pos = g->positions[i];
+        if (pos == INT16_MIN) continue;
+        int64_t stop = pos < 0 ? period * (-1 - pos) : scale * pos * (zoom ? zoom : 100);
+        stops[i] = i && stop < stops[previous] ? stops[previous] : stop;
+        int steps = i - previous;
+        for (int j = 1; j < steps; ++j)
+            stops[previous + j] = stops[previous] +
+                ((stops[i] - stops[previous]) * j + steps / 2) / steps;
+        previous = i;
+    }
+    int64_t at = ((g->vertical ? r.y : r.x) - origin * scale) % period;
+    if (at < 0) at += period;
+    uint32_t *first = canvas->pixels + (size_t)r.y * canvas->stride + r.x;
+    if (g->vertical) {
+        for (int y = 0; y < r.h; ++y) {
+            uint32_t color = gradient_color(g, stops, at * 100 + 50);
+            uint32_t *row = first + (size_t)y * canvas->stride;
+            for (int x = 0; x < r.w; ++x) row[x] = color;
+            if (++at == period) at = 0;
+        }
+    } else {
+        for (int x = 0; x < r.w; ++x) {
+            first[x] = gradient_color(g, stops, at * 100 + 50);
+            if (++at == period) at = 0;
+        }
+        for (int y = 1; y < r.h; ++y)
+            memcpy(first + (size_t)y * canvas->stride, first, (size_t)r.w * sizeof(*first));
+    }
+    canvas->pixel_writes += (uint64_t)r.w * r.h;
+}
+
 static void fill_visible(struct desk_canvas *canvas, struct desk_rect visible,
                          const sb_command *cmd) {
     if (!cmd->transparency) {
@@ -469,11 +528,18 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
         goto done;
     }
     uint32_t background = 0xffffff;
+    const sb_gradient *canvas_gradient = NULL;
     if (v->layout.canvas_source && v->layout.canvas_source <= v->doc.count) {
         const sb_style *style = &v->doc.nodes[v->layout.canvas_source - 1].style;
-        background = composite(style->background, background, style->background_transparency);
+        if (style->gradient.count) canvas_gradient = &style->gradient;
+        else if (style->has_background)
+            background = composite(style->background, background, style->background_transparency);
     }
-    desk_fill(canvas, frame, background);
+    if (canvas_gradient)
+        fill_gradient(canvas, canvas->clip, canvas_gradient,
+                      canvas_gradient->vertical ? (int64_t)frame.y - scroll_y : frame.x,
+                      canvas_gradient->vertical ? frame.h : frame.w, v->layout.zoom);
+    else desk_fill(canvas, frame, background);
     for (size_t i = 0; i < v->layout.count; i++) {
         const sb_command *cmd = sb_paint_at(&v->layout, i);
         if (budget && paint_charge(budget, SB_PAINT_COMMAND)) { result = -1; break; }
@@ -503,8 +569,17 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
             clips[depth++] = canvas->clip;
             canvas->clip = visible;
         } else if (cmd->op == SB_FILL) {
-            if (visible.w)
-                fill_visible(canvas, visible, cmd);
+            if (!visible.w || !visible.h) continue;
+            if (cmd->gradient_fill && cmd->node < v->doc.count) {
+                const sb_gradient *g = &v->doc.nodes[cmd->node].style.gradient;
+                int64_t origin = (g->vertical ? y : x) + cmd->gradient.origin;
+                int64_t length = (int64_t)(g->vertical ? r.h : r.w) + cmd->gradient.extra;
+                if (length > 0) {
+                    fill_gradient(canvas, visible, g, origin, length, v->layout.zoom);
+                    continue;
+                }
+            }
+            fill_visible(canvas, visible, cmd);
         } else if (cmd->op == SB_IMAGE && visible.w > 0 && visible.h > 0 &&
                    cmd->node < v->doc.count) {
             draw_image(canvas, &v->doc.nodes[cmd->node], r, visible,

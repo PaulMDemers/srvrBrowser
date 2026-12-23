@@ -1,7 +1,52 @@
 #include <srvr_browser/srvrui.h>
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void distribution_checks(void) {
+    static const char *const mode[] = {"start", "end", "center", "space-between", "space-around", "space-evenly"};
+    static const int left[][3] = {{3,18,33}, {63,78,93}, {33,48,63},
+                                  {3,48,93}, {13,48,83}, {18,48,78}};
+    static const uint32_t colors[] = {0xaa0000, 0x00aa00, 0x0000aa};
+    static const char *const hrefs[] = {"one", "two", "three"};
+    enum { WIDTH = 110, HEIGHT = 20 };
+    for (int grid = 0; grid < 2; ++grid) for (size_t m = 0; m < 6; ++m) {
+        char html[1024];
+        int n = snprintf(html, sizeof html,
+            "<style>body{background:white}main{display:%s;width:100px;height:10px;padding:3px;"
+            "gap:5px;justify-content:%s;background:#eeeeee;%s}"
+            "a{display:block;width:10px;height:10px}#a{background:#aa0000}"
+            "#b{background:#00aa00}#c{background:#0000aa}</style>"
+            "<main><a id=a href=one></a><a id=b href=two></a><a id=c href=three></a></main>",
+            grid ? "grid" : "flex", mode[m], grid ? "grid-template-columns:10px 10px 10px" : "");
+        assert(n > 0 && (size_t)n < sizeof html);
+        sb_view *v = sb_srvrui_create(NULL);
+        assert(v && !sb_view_load_html(v, html, (size_t)n) && !sb_view_layout(v, WIDTH));
+        for (int scale = 1; scale <= 2; ++scale) {
+            int stride = WIDTH * scale;
+            uint32_t *pixels = calloc((size_t)stride * HEIGHT * scale, sizeof(*pixels));
+            struct desk_canvas canvas;
+            assert(pixels && !desk_canvas_init_scaled(&canvas, pixels, WIDTH, HEIGHT, stride, scale));
+            assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
+            for (int y = 0; y < HEIGHT; ++y) for (int x = 0; x < WIDTH; ++x) {
+                uint32_t color = x < 106 && y < 16 ? 0xeeeeee : 0xffffff;
+                const char *href = NULL;
+                for (int i = 0; i < 3; ++i)
+                    if (x >= left[m][i] && x < left[m][i] + 10 && y >= 3 && y < 13) {
+                        color = colors[i]; href = hrefs[i];
+                    }
+                for (int dy = 0; dy < scale; ++dy) for (int dx = 0; dx < scale; ++dx)
+                    assert(pixels[(y * scale + dy) * stride + x * scale + dx] == color);
+                size_t hit = sb_view_link_at(v, x, y);
+                if (href) assert(hit && !strcmp(sb_view_link_href(v, hit), href));
+                else assert(!hit);
+            }
+            free(pixels);
+        }
+        sb_view_destroy(v);
+    }
+}
 
 /* A 145px content box loses 9px to the gap and 4px to the right border.
  * The remaining 132px splits into 88px and 44px. The first column holds
@@ -59,6 +104,7 @@ static void check(sb_view *view, int zoom, int scale) {
 }
 
 int main(void) {
+    distribution_checks();
     sb_view *view = sb_srvrui_create(NULL);
     assert(view && !sb_view_load_html(view, page, sizeof(page) - 1));
     for (int zoom = 1; zoom <= 2; ++zoom)

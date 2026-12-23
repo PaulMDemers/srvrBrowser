@@ -348,6 +348,115 @@ static void paragraph_alignment(sb_view *view) {
            n[5].style.text_align == SB_ALIGN_CENTER && n[4].style.text_align_last == SB_ALIGN_RIGHT);
     sb_release(&doc.arena);
 }
+static void justify_content(sb_view *view) {
+    static const struct { const char *value; sb_justify expected; } cases[] = {
+        {"normal", SB_JUSTIFY_START}, {"stretch", SB_JUSTIFY_START},
+        {"start", SB_JUSTIFY_START}, {"flex-start", SB_JUSTIFY_START},
+        {"left", SB_JUSTIFY_START}, {"initial", SB_JUSTIFY_START},
+        {"unset", SB_JUSTIFY_START}, {"end", SB_JUSTIFY_END},
+        {"flex-end", SB_JUSTIFY_END}, {"right", SB_JUSTIFY_END},
+        {"center", SB_JUSTIFY_CENTER}, {"space-between", SB_JUSTIFY_BETWEEN},
+        {"space-around", SB_JUSTIFY_AROUND}, {"space-evenly", SB_JUSTIFY_EVENLY}
+    };
+    sb_node n[5];
+    sb_document doc = {.nodes = n, .count = 5};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "div", 1);
+    node(&n[3], "style", 0); node(&n[4], NULL, 3); n[3].first = 4;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        char declaration[100];
+        snprintf(declaration, sizeof declaration, "justify-content:%s", cases[i].value);
+        n[1].inline_css = declaration;
+        assert(!sb_style_document(&doc));
+        assert(n[1].style.justify_content == cases[i].expected &&
+               n[2].style.justify_content == SB_JUSTIFY_START);
+    }
+    n[1].inline_css = "justify-content:space-around";
+    n[2].inline_css = "justify-content:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_AROUND);
+    n[2].inline_css = "justify-content:inherit; justify-content:unset";
+    assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_START);
+    n[2].inline_css = "justify-content:center !important; justify-content:end;"
+                      "justify-content:safe center !important; justify-content:space-around center !important";
+    assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_CENTER);
+    n[4].text = "div {justify-content:space-between !important}";
+    n[2].inline_css = "justify-content:space-evenly; justify-content:unsafe end";
+    assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_BETWEEN);
+    sb_release(&doc.arena);
+}
+static void gradient_styles(sb_view *view) {
+    sb_node n[5];
+    sb_document doc = {.nodes = n, .count = 5};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "div", 1);
+    node(&n[3], "style", 0); node(&n[4], NULL, 3); n[3].first = 4;
+    n[1].inline_css = "background-color:red; background-clip:padding-box;"
+                      "background-image:linear-gradient(to right, rgb(255, 0, 0) 0%, "
+                      "#00ff00 20px, blue 20px, white)";
+    assert(!sb_style_document(&doc));
+    assert(n[1].style.has_background && n[1].style.background == 0xff0000 &&
+           n[1].style.background_clip == SB_BACKGROUND_PADDING && n[1].style.gradient.count == 4 &&
+           !n[1].style.gradient.vertical && n[1].style.gradient.colors[0] == 0xff0000 &&
+           n[1].style.gradient.colors[1] == 0x00ff00 && n[1].style.gradient.colors[2] == 0x0000ff &&
+           n[1].style.gradient.colors[3] == 0xffffff && n[1].style.gradient.positions[0] == -1 &&
+           n[1].style.gradient.positions[1] == 20 && n[1].style.gradient.positions[2] == 20 &&
+           n[1].style.gradient.positions[3] == -101 && n[2].style.gradient.count == 0);
+    n[2].inline_css = "background:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 4 &&
+           n[2].style.gradient.colors[1] == 0x00ff00 && n[2].style.background == 0xff0000 &&
+           n[2].style.background_clip == SB_BACKGROUND_PADDING);
+    n[2].inline_css = "background-image:inherit; background-color:blue";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 4 &&
+           n[2].style.background == 0x0000ff);
+    n[2].inline_css = "background-image:inherit; background:linear-gradient(red, blue);";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 2 &&
+           n[2].style.gradient.vertical && n[2].style.gradient.positions[0] == -1 &&
+           n[2].style.gradient.positions[1] == -101 && !n[2].style.has_background &&
+           n[2].style.background_clip == SB_BACKGROUND_BORDER);
+    n[2].inline_css = "background:linear-gradient(to bottom, red 0px, blue 32767px); background:green";
+    assert(!sb_style_document(&doc) && !n[2].style.gradient.count && n[2].style.background == 0x008000);
+    n[2].inline_css = "background-image:linear-gradient(red,blue) !important; background:green;"
+                      "background-image:none";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 2 &&
+           n[2].style.background == 0x008000);
+    n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:none;"
+                      "background-image:linear-gradient(red, rgba(1,2,3,.5), blue);"
+                      "background:linear-gradient(red 101%,blue);";
+    assert(!sb_style_document(&doc) && !n[2].style.gradient.count);
+    n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:unset;"
+                      "background-image:linear-gradient(to left,red,blue);"
+                      "background-image:linear-gradient(red 32768px,blue);"
+                      "background-image:linear-gradient(red,rgba(0,0,0,.5));";
+    assert(!sb_style_document(&doc) && !n[2].style.gradient.count);
+    n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:initial;"
+                      "background-image:linear-gradient(red,red,red,red,red,red,red,red,red,red,red,red,red);";
+    assert(!sb_style_document(&doc) && !n[2].style.gradient.count);
+    n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:0";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 2);
+    n[2].inline_css = "background-image:linear-gradient(red 0%,red 10%,red 20%,red 30%,"
+                      "red 40%,red 50%,blue 50%,blue 60%,blue 70%,blue 80%,blue 90%,blue 100%)";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 12 &&
+           n[2].style.gradient.positions[5] == -51 && n[2].style.gradient.positions[6] == -51 &&
+           n[2].style.gradient.positions[11] == -101);
+    n[2].inline_css = "background-image:linear-gradient(red, gold, green, blue);"
+                      "background-image:linear-gradient(red, currentcolor, blue);"
+                      "background-image:linear-gradient(red, transparent, blue)";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 4 &&
+           n[2].style.gradient.colors[1] == 0xffd700 && n[2].style.gradient.positions[0] == -1 &&
+           n[2].style.gradient.positions[1] == INT16_MIN &&
+           n[2].style.gradient.positions[2] == INT16_MIN && n[2].style.gradient.positions[3] == -101);
+    n[2].inline_css = "background:red; background-clip:content-box;"
+                      "background-image:linear-gradient(red,blue); background:initial";
+    assert(!sb_style_document(&doc) && !n[2].style.has_background && !n[2].style.gradient.count &&
+           n[2].style.background_clip == SB_BACKGROUND_BORDER);
+    n[2].inline_css = "background:red; background-clip:padding-box;"
+                      "background-image:linear-gradient(red,blue); background:unset";
+    assert(!sb_style_document(&doc) && !n[2].style.has_background && !n[2].style.gradient.count &&
+           n[2].style.background_clip == SB_BACKGROUND_BORDER);
+    n[2].inline_css = "background-image:linear-gradient(red,blue) !important; background:initial";
+    assert(!sb_style_document(&doc) && !n[2].style.has_background && n[2].style.gradient.count == 2);
+    sb_release(&doc.arena);
+}
 
 int main(void) {
     sb_view view = {0};
@@ -359,6 +468,8 @@ int main(void) {
     whitespace_modes(&view);
     decoration_modes(&view);
     paragraph_alignment(&view);
+    justify_content(&view);
+    gradient_styles(&view);
     doc.arena.view = &view;
     doc.nodes = n;
     doc.count = 9;

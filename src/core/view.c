@@ -168,13 +168,13 @@ static int prepare_layout(sb_layout *layout, const sb_document *doc) {
      * visible body background when the root background is transparent. */
     layout->canvas_source = 0;
     if (doc->count && doc->nodes[0].style.display != SB_NONE) {
-        if (doc->nodes[0].style.has_background) {
+        if (sb_paints_background(&doc->nodes[0].style)) {
             layout->canvas_source = 1;
         } else {
             for (size_t i = doc->nodes[0].first; i; i = doc->nodes[i].next) {
                 const sb_node *n = &doc->nodes[i];
                 if (n->tag && !strcmp(n->tag, "body")) {
-                    if (n->style.display != SB_NONE && n->style.has_background)
+                    if (n->style.display != SB_NONE && sb_paints_background(&n->style))
                         layout->canvas_source = i + 1;
                     break;
                 }

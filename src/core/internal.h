@@ -14,13 +14,25 @@ typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER } sb_fit;
 typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
 typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT, SB_ALIGN_AUTO } sb_text_align;
+typedef enum {
+    SB_JUSTIFY_START, SB_JUSTIFY_END, SB_JUSTIFY_CENTER,
+    SB_JUSTIFY_BETWEEN, SB_JUSTIFY_AROUND, SB_JUSTIFY_EVENLY
+} sb_justify;
 enum { SB_GRID_COLUMNS = 8 };
+enum { SB_GRADIENT_STOPS = 12 };
+typedef struct {
+    uint32_t colors[SB_GRADIENT_STOPS];
+    int16_t positions[SB_GRADIENT_STOPS]; /* CSS px, -1 minus the percentage, or INT16_MIN if omitted. */
+    uint8_t count;
+    bool vertical;
+} sb_gradient;
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
 enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
     bool flex_row, flex_auto_basis, grid;
+    sb_justify justify_content;
     uint8_t grid_count, grid_row_count;
     int16_t grid_columns[SB_GRID_COLUMNS]; /* positive fr, negative fixed CSS px */
     int16_t grid_rows[SB_GRID_COLUMNS]; /* negative fixed CSS px */
@@ -34,6 +46,7 @@ typedef struct {
     bool text_indent_percent;
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
+    sb_gradient gradient;
     uint32_t decoration_color, decoration_colors[3]; /* Originating underline, overline, strike colors. */
     uint8_t decoration_line, decorations; /* Own lines and those propagated through this box. */
     bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
@@ -56,6 +69,10 @@ typedef struct {
     unsigned inset_mask; /* bit set for a specified length, clear for auto */
     int z_index;
 } sb_style;
+
+static inline bool sb_paints_background(const sb_style *style) {
+    return style->has_background || style->gradient.count;
+}
 
 enum { SB_FIELD_CAPACITY = 1025 };
 typedef struct {
@@ -146,9 +163,15 @@ typedef struct {
     sb_op op;
     int x, y, w, h; /* logical document coordinates, text uses top-of-line */
     uint32_t color;
-    union { int font_size; int clip_inset; }; /* text font size or clip-to-border top */
+    union {
+        int font_size;
+        int clip_inset;
+        /* Padding-box gradient geometry relative to the clipped fill. */
+        struct { int origin, extra; } gradient;
+    };
     bool fully_clipped; /* text outside all visible pixels of the document */
     uint8_t transparency; /* SB_FILL only. Zero paints an opaque rectangle. */
+    bool gradient_fill; /* Read the gradient from the command's owning node. */
     const char *text;
     size_t node, link;
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */

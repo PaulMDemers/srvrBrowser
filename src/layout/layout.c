@@ -208,13 +208,28 @@ static int emit_rect(sb_layout *l, sb_op op, int x, int y, int w, int h,
 static int emit_background(sb_layout *l, const sb_style *style, size_t node,
                            int x, int y, int w, int h) {
     if (emit_rect(l, SB_FILL, x, y, w, h, style->background, node)) return -1;
-    l->commands[l->count - 1].transparency = style->background_transparency;
+    sb_command *fill = &l->commands[l->count - 1];
+    fill->gradient_fill = style->gradient.count != 0;
+    fill->transparency = style->has_background ? style->background_transparency : 255;
     return 0;
 }
 /* Restrict just the background, never the clip used for descendants and
  * interaction. Both boxes and the insets have already been bounds checked. */
-static void clip_background(sb_command *fill, sb_background_clip clip, int border,
+static void clip_background(sb_command *fill, const sb_style *style, int border,
                             int x, int y, int width, int height) {
+    sb_background_clip clip = style->background_clip;
+    if (fill->gradient_fill) {
+        /* Keep the sizing area independent of background-clip. Relative
+         * geometry follows later translations and cross-axis stretching. */
+        if (clip == SB_BACKGROUND_BORDER) {
+            fill->gradient.origin = border;
+            fill->gradient.extra = -2 * border;
+        } else if (clip == SB_BACKGROUND_CONTENT) {
+            bool vertical = style->gradient.vertical;
+            fill->gradient.origin = (vertical ? fill->y - y : fill->x - x) + border;
+            fill->gradient.extra = (vertical ? fill->h - height : fill->w - width) - 2 * border;
+        }
+    }
     if (clip == SB_BACKGROUND_CONTENT) {
         fill->x = x; fill->y = y; fill->w = width; fill->h = height;
     } else if (clip == SB_BACKGROUND_PADDING) {
@@ -269,7 +284,7 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
         signed_coordinate(f->layout, (int64_t)top + height, &edge)) return -1;
     while (parent != f->block && parent != 0) {
         const sb_node *a = &f->doc->nodes[parent];
-        if (a->tag && a->style.display == SB_INLINE && a->style.has_background &&
+        if (a->tag && a->style.display == SB_INLINE && sb_paints_background(&a->style) &&
             f->layout->canvas_source != parent + 1 && !(p->image && parent == p->node)) {
             if (count == sizeof ancestors / sizeof ancestors[0])
                 return error(f->layout, "layout depth limit exceeded");
@@ -289,11 +304,11 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
             signed_coordinate(f->layout, (int64_t)top + p->image->top, &by) ||
             signed_coordinate(f->layout, (int64_t)bx + p->image->edge_x, &ix) ||
             signed_coordinate(f->layout, (int64_t)by + p->image->edge_y, &iy)) return -1;
-        if (n->style.has_background && f->layout->canvas_source != p->node + 1) {
+        if (sb_paints_background(&n->style) && f->layout->canvas_source != p->node + 1) {
             size_t fill = f->layout->count;
             if (emit_background(f->layout, &n->style, p->node,
                                 bx, by, p->image->box_width, p->image->box_height)) return -1;
-            clip_background(&f->layout->commands[fill], n->style.background_clip, b,
+            clip_background(&f->layout->commands[fill], &n->style, b,
                             ix, iy, p->image->width, p->image->height);
         }
         if (b) {
@@ -1261,6 +1276,24 @@ static int flex_proportion(int amount, uint64_t prefix, uint64_t total) {
     if (remainder >= total / 2 + total % 2) ++quotient;
     return (int)quotient;
 }
+/* Cumulative offsets distribute rounding error without changing the total. */
+static int justify_offset(sb_justify value, int spare, size_t count, size_t index) {
+    uint64_t n = count, i = index;
+    if (!spare || !count) return 0;
+    switch (value) {
+    case SB_JUSTIFY_END: return spare;
+    case SB_JUSTIFY_CENTER: return spare / 2;
+    case SB_JUSTIFY_BETWEEN:
+        return count > 1 ? flex_proportion(spare, i, n - 1) : 0;
+    case SB_JUSTIFY_AROUND:
+        if (count == 1) return spare / 2;
+        return flex_proportion(spare, 2 * i + 1, 2 * n);
+    case SB_JUSTIFY_EVENLY:
+        if (count == 1) return spare / 2;
+        return flex_proportion(spare, i + 1, n + 1);
+    default: return 0;
+    }
+}
 static int flex_item_sizes(flow *f, const sb_node *n, int *extra, int *base) {
     const sb_style *s = &n->style;
     int edge, vertical, padding[4], margins, cap;
@@ -1331,7 +1364,7 @@ static int flex_children(flow *f, size_t node) {
     size_t i, count = 0, placed = 0;
     uint64_t weight = 0, fixed = 0, prefix = 0;
     int gap = sb_scaled(f->layout, container->style.gap), remaining, x = f->x, row_bottom = f->y;
-    int allocated_before = 0;
+    int allocated_before = 0, align_before = 0, spare;
     flex_item *head = NULL, **tail = &head, *item;
     if (container->style.gap < 0) return error(f->layout, "invalid flex gap");
     if (container->tag && (!strcmp(container->tag, "ul") || !strcmp(container->tag, "ol"))) return 0;
@@ -1361,6 +1394,8 @@ static int flex_children(flow *f, size_t node) {
         return error(f->layout, "flex row too large");
     if (count > 1) fixed += (uint64_t)gap * (count - 1);
     remaining = fixed >= (uint64_t)f->width ? 0 : f->width - (int)fixed;
+    if (count > (UINT64_MAX - 1) / 2) return error(f->layout, "flex row too large");
+    spare = weight ? 0 : remaining;
     for (i = container->first; i; i = f->doc->nodes[i].next) {
         const sb_node *n = &f->doc->nodes[i];
         int extra, base, available, bottom, part = -1;
@@ -1368,6 +1403,9 @@ static int flex_children(flow *f, size_t node) {
         sb_layer *before;
         if (!n->tag || n->style.display == SB_NONE) continue;
         if (placed && add(f->layout, x, gap, &x)) return -1;
+        int align = justify_offset(container->style.justify_content, spare, count, placed);
+        if (add(f->layout, x, align - align_before, &x)) return -1;
+        align_before = align;
         ++placed;
         if (flex_item_sizes(f, n, &extra, &base)) return -1;
         if (n->style.flex) {
@@ -1425,7 +1463,8 @@ static int grid_children(flow *f, size_t node) {
     size_t i, columns = style->grid_count ? style->grid_count : 1, col = 0, row_index = 0;
     uint64_t total_fr = 0, prefix = 0;
     int track_width[SB_GRID_COLUMNS], track_x[SB_GRID_COLUMNS];
-    int column_gap, row_gap, remaining, previous = 0, row_y = f->y, row_bottom = f->y, end = f->y;
+    int column_gap, row_gap, remaining, previous = 0, align_before = 0;
+    int row_y = f->y, row_bottom = f->y, end = f->y;
     int64_t fixed = 0;
     bool have_row = false;
     flex_item row[SB_GRID_COLUMNS] = {{0}};
@@ -1460,9 +1499,14 @@ static int grid_children(flow *f, size_t node) {
             allocated = flex_proportion(remaining, prefix, total_fr);
             track_width[i] = allocated - previous; previous = allocated;
         }
-        if (!i) track_x[i] = f->x;
+        int align = justify_offset(style->justify_content, total_fr ? 0 : remaining, columns, i);
+        if (!i) {
+            if (add(f->layout, f->x, align, &track_x[i])) return -1;
+        }
         else if (add(f->layout, track_x[i - 1], track_width[i - 1], &track_x[i]) ||
-                 add(f->layout, track_x[i], column_gap, &track_x[i])) return -1;
+                 add(f->layout, track_x[i], column_gap, &track_x[i]) ||
+                 add(f->layout, track_x[i], align - align_before, &track_x[i])) return -1;
+        align_before = align;
     }
     for (i = container->first; i; i = f->doc->nodes[i].next) {
         const sb_node *n = &f->doc->nodes[i];
@@ -1559,7 +1603,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         add(l, box_x, outer_width, &specified) ||
         add(l, box_x, border, &inner_x) || add(l, inner_x, padding[3], &inner_x) ||
         add(l, box_y, border, &inner_y) || add(l, inner_y, padding[0], &inner_y)) return -1;
-    if (style->has_background && l->canvas_source != node + 1) {
+    if (sb_paints_background(style) && l->canvas_source != node + 1) {
         fill = l->count;
         if (emit_background(l, style, node, box_x, box_y, outer_width, 0)) return -1;
     }
@@ -1698,7 +1742,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     } else l->commands[clip].h = content_height;
     if (fill != SIZE_MAX) {
         l->commands[fill].h = end - box_y;
-        clip_background(&l->commands[fill], style->background_clip, border,
+        clip_background(&l->commands[fill], style, border,
                         inner_x, inner_y, inner_width, content_height);
     }
     if (finish_border(l, border_first, outer_width, end - box_y, border)) return -1;

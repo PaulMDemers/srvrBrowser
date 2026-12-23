@@ -364,6 +364,64 @@ static void bitwise_indent_paint(void) {
     sb_view_destroy(v);
 }
 
+/* Prefixed literals and bitwise selection change the first flex item's
+ * width, moving the middle item as space-between redistributes free space. */
+static void prefixed_flex_paint(void) {
+    static const char html[] =
+        "<style>body{margin:0}.row{display:flex;justify-content:space-between;"
+        "width:160px;height:24px}.item{height:24px;background:#aabbcc}"
+        ".narrow{width:20px}.wide{width:40px}"
+        ".mid{width:20px;height:24px;background:#226688}"
+        ".end{width:20px;height:24px;background:#994411}</style>"
+        "<div class=row><div id=report class='item narrow'>0</div>"
+        "<div class=mid></div><div class=end></div></div>";
+    static const char before[] =
+        "<style>body{margin:0}.row{display:flex;width:160px;height:24px}"
+        ".item{width:20px;height:24px;background:#aabbcc}"
+        ".mid{margin-left:50px;width:20px;height:24px;background:#226688}"
+        ".end{margin-left:50px;width:20px;height:24px;background:#994411}</style>"
+        "<div class=row><div class=item>0</div><div class=mid></div>"
+        "<div class=end></div></div>";
+    static const char after[] =
+        "<style>body{margin:0}.row{display:flex;width:160px;height:24px}"
+        ".item{width:40px;height:24px;background:#aabbcc}"
+        ".mid{margin-left:40px;width:20px;height:24px;background:#226688}"
+        ".end{margin-left:40px;width:20px;height:24px;background:#994411}</style>"
+        "<div class=row><div class=item>4</div><div class=mid></div>"
+        "<div class=end></div></div>";
+    static const char script[] =
+        "function update(){let flags=0x20 | 0b10;"
+        "let report=document.getElementById('report');"
+        "if(flags & 0o2){report.textContent=''+(flags >> 0b11);"
+        "report.className='item wide';}}";
+    struct desk_rect frame = {3, 5, 180, 145};
+    sb_view *view = page(html, frame.w), *reference_view = page(before, frame.w);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(strstr(sb_view_text(view), "0"));
+    paint(view, frame, pixels);
+    paint(reference_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 2) * WIDTH + frame.x + 75] == 0x226688);
+    sb_view_destroy(reference_view);
+
+    assert(sb_script_realm_call(realm, "update", 6, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    assert(strstr(sb_view_text(view), "4"));
+    reference_view = page(after, frame.w);
+    paint(view, frame, pixels);
+    paint(reference_view, frame, reference);
+    assert(!memcmp(pixels, reference, sizeof pixels));
+    assert(pixels[(frame.y + 2) * WIDTH + frame.x + 75] != 0x226688);
+    assert(pixels[(frame.y + 2) * WIDTH + frame.x + 95] == 0x226688);
+    sb_view_destroy(reference_view);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(int argc, char **argv) {
     int cancel_mode = argc > 1 && !strcmp(argv[1], "--cancel");
     int local_mode = cancel_mode || (argc > 1 && !strcmp(argv[1], "--local"));
@@ -523,6 +581,7 @@ int main(int argc, char **argv) {
     loop_whitespace_paint();
     power_decoration_paint();
     bitwise_indent_paint();
+    prefixed_flex_paint();
     puts("script DOM offscreen paint passed");
     return 0;
 }

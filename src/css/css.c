@@ -10,6 +10,7 @@ typedef enum { COLOR_EXPLICIT, COLOR_CURRENT, COLOR_INHERIT } color_kind;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
+    sb_gradient *gradient;
     int16_t tracks[SB_GRID_COLUMNS];
     struct decl *next;
 } decl;
@@ -49,6 +50,7 @@ typedef struct {
 enum {
     COLOR,
     BACKGROUND,
+    BACKGROUND_IMAGE,
     BACKGROUND_CLIP,
     DISPLAY,
     ROW_GAP,
@@ -56,6 +58,7 @@ enum {
     GRID_COLUMNS,
     GRID_ROWS,
     FLEX,
+    JUSTIFY_CONTENT,
     PADDING_TOP,
     PADDING_RIGHT,
     PADDING_BOTTOM,
@@ -563,6 +566,20 @@ static int rgb_value(const char *s, int allow_transparency, int *out) {
 }
 
 static int value(int prop, const char *s, int *out) {
+    if (prop == JUSTIFY_CONTENT) {
+        if (eq_ascii(s, "normal") || eq_ascii(s, "stretch") || eq_ascii(s, "start") ||
+            eq_ascii(s, "flex-start") || eq_ascii(s, "left") || eq_ascii(s, "initial") ||
+            eq_ascii(s, "unset")) *out = SB_JUSTIFY_START;
+        else if (eq_ascii(s, "end") || eq_ascii(s, "flex-end") || eq_ascii(s, "right"))
+            *out = SB_JUSTIFY_END;
+        else if (eq_ascii(s, "center")) *out = SB_JUSTIFY_CENTER;
+        else if (eq_ascii(s, "space-between")) *out = SB_JUSTIFY_BETWEEN;
+        else if (eq_ascii(s, "space-around")) *out = SB_JUSTIFY_AROUND;
+        else if (eq_ascii(s, "space-evenly")) *out = SB_JUSTIFY_EVENLY;
+        else if (eq_ascii(s, "inherit")) *out = -1;
+        else return 0;
+        return 1;
+    }
     if (prop == TEXT_INDENT) return indent_value(s, out);
     if (prop == TEXT_ALIGN_LAST) {
         if (eq_ascii(s, "auto") || eq_ascii(s, "initial")) *out = SB_ALIGN_AUTO;
@@ -594,7 +611,7 @@ static int value(int prop, const char *s, int *out) {
                      {"purple", 0x800080}, {"fuchsia", 0xff00ff}, {"green", 0x008000},
                      {"lime", 0x00ff00},   {"olive", 0x808000},   {"yellow", 0xffff00},
                      {"navy", 0x000080},   {"blue", 0x0000ff},    {"teal", 0x008080},
-                     {"aqua", 0x00ffff},   {"orange", 0xffa500}};
+                     {"aqua", 0x00ffff},   {"orange", 0xffa500},  {"gold", 0xffd700}};
         for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i) {
             if (eq_ascii(s, named[i].name)) {
                 *out = named[i].rgb;
@@ -823,6 +840,7 @@ static int property(const char *s) {
         int prop;
     } names[] = {{"color", COLOR},
                  {"background-color", BACKGROUND},
+                 {"background-image", BACKGROUND_IMAGE},
                  {"background", BACKGROUND_SHORTHAND},
                  {"background-clip", BACKGROUND_CLIP},
                  {"display", DISPLAY},
@@ -832,6 +850,7 @@ static int property(const char *s) {
                  {"grid-template-columns", GRID_COLUMNS},
                  {"grid-template-rows", GRID_ROWS},
                  {"flex", FLEX},
+                 {"justify-content", JUSTIFY_CONTENT},
                  {"padding", PADDING_SHORTHAND},
                  {"padding-top", PADDING_TOP},
                  {"padding-right", PADDING_RIGHT},
@@ -876,6 +895,74 @@ static int property(const char *s) {
             return names[i].prop;
     return -1;
 }
+/* A bounded, single-layer subset with opaque stops. */
+static int gradient_value(const char *s, sb_gradient *out) {
+    char storage[2048];
+    size_t length = strlen(s);
+    const char *prefix = s;
+    if (length >= sizeof storage || !css_word(&prefix, "linear-gradient") || *prefix++ != '(' ||
+        length < 2 || s[length - 1] != ')') return 0;
+    size_t inner = (size_t)(s + length - 1 - prefix);
+    if (inner >= sizeof storage) return 0;
+    memcpy(storage, prefix, inner);
+    storage[inner] = 0;
+    sb_gradient gradient = {.vertical = true};
+    char *part = storage;
+    bool first_part = true;
+    for (;;) {
+        char *end = delimiter(part, ",");
+        char delimiter_char = *end;
+        *end = 0;
+        char *stop = trim(part);
+        const char *direction = stop;
+        if (first_part && css_word(&direction, "to") && ws(*direction)) {
+            while (ws(*direction)) ++direction;
+            if (eq_ascii(direction, "right")) gradient.vertical = false;
+            else if (!eq_ascii(direction, "bottom")) return 0;
+            if (!delimiter_char) return 0;
+        } else {
+            if (gradient.count == SB_GRADIENT_STOPS) return 0;
+            char *cursor = stop;
+            int depth = 0;
+            while (*cursor && (!ws(*cursor) || depth)) {
+                if (*cursor == '(') ++depth;
+                else if (*cursor == ')') {
+                    if (!depth) return 0;
+                    --depth;
+                }
+                ++cursor;
+            }
+            if (depth) return 0;
+            char *position = cursor;
+            if (*cursor) { *cursor++ = 0; position = trim(cursor); }
+            int color, raw;
+            if (!value(COLOR, stop, &color)) return 0;
+            gradient.colors[gradient.count] = (uint32_t)color;
+            if (!*position)
+                gradient.positions[gradient.count] = INT16_MIN;
+            else {
+                if (!length_value(position, 1, &raw)) return 0;
+                if (raw < 0) {
+                    int percentage = raw == INT_MIN ? 0 : -raw;
+                    if (percentage > 100) return 0;
+                    gradient.positions[gradient.count] = (int16_t)(-1 - percentage);
+                } else gradient.positions[gradient.count] = (int16_t)raw;
+            }
+            ++gradient.count;
+        }
+        first_part = false;
+        if (!delimiter_char) break;
+        part = end + 1;
+    }
+    if (gradient.count < 2) return 0;
+    for (int i = 0; i < gradient.count; ++i) {
+        if (gradient.positions[i] != INT16_MIN) continue;
+        if (i == 0) gradient.positions[i] = -1;
+        else if (i == gradient.count - 1) gradient.positions[i] = -101;
+    }
+    *out = gradient;
+    return 1;
+}
 static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp,
                                 const int16_t *tracks, color_kind kind) {
     decl **slot = first;
@@ -904,14 +991,47 @@ static int set_color_declaration(sb_arena *a, decl **first, int p, int n, int im
                                  color_kind kind) {
     return set_declaration_kind(a, first, p, n, imp, NULL, kind);
 }
-/* The supported background shorthand is a single color or inherit. */
+/* Image payloads live in the scratch arena and are copied to the winning style. */
+static int set_image_declaration(sb_arena *a, decl **first, int inherit, int imp,
+                                 const sb_gradient *gradient) {
+    decl *d = *first;
+    while (d && d->prop != BACKGROUND_IMAGE) d = d->next;
+    if (d && d->important > imp) return 0;
+    sb_gradient *copy = gradient && d ? d->gradient : NULL;
+    if (gradient) {
+        if (!copy) {
+            copy = sb_alloc(a, sizeof *copy);
+            if (!copy) return -1;
+        }
+    }
+    if (set_declaration(a, first, BACKGROUND_IMAGE, inherit ? -1 : 0, imp, NULL)) return -1;
+    for (d = *first; d->prop != BACKGROUND_IMAGE; d = d->next) {}
+    if (gradient) *copy = *gradient;
+    d->gradient = copy;
+    return 0;
+}
+static int image_declaration(sb_arena *a, decl **first, const char *v, int imp) {
+    sb_gradient gradient;
+    if (eq_ascii(v, "inherit")) return set_image_declaration(a, first, 1, imp, NULL);
+    if (eq_ascii(v, "none") || eq_ascii(v, "initial") || eq_ascii(v, "unset"))
+        return set_image_declaration(a, first, 0, imp, NULL);
+    if (!gradient_value(v, &gradient)) return 0;
+    return set_image_declaration(a, first, 0, imp, &gradient);
+}
+/* The supported background shorthand is one color, one gradient, or inherit. */
 static int background_shorthand(sb_arena *a, decl **first, const char *v, int imp) {
     int color = 0, clip = SB_BACKGROUND_BORDER;
     color_kind kind = COLOR_EXPLICIT;
+    int inherit = 0;
+    sb_gradient gradient, *image = NULL;
     if (eq_ascii(v, "currentcolor")) kind = COLOR_CURRENT;
-    else if (eq_ascii(v, "inherit")) { kind = COLOR_INHERIT; clip = -1; }
+    else if (eq_ascii(v, "inherit")) { kind = COLOR_INHERIT; clip = -1; inherit = 1; }
+    else if (eq_ascii(v, "none") || eq_ascii(v, "initial") || eq_ascii(v, "unset"))
+        color = paint_color_value(0, 255);
+    else if (gradient_value(v, &gradient)) { color = paint_color_value(0, 255); image = &gradient; }
     else if (!value(BACKGROUND, v, &color)) return 0;
     if (set_color_declaration(a, first, BACKGROUND, color, imp, kind) ||
+        set_image_declaration(a, first, inherit, imp, image) ||
         set_declaration(a, first, BACKGROUND_CLIP, clip, imp, NULL))
         return -1;
     return 0;
@@ -1170,6 +1290,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             }
             if (p == BACKGROUND_SHORTHAND && background_shorthand(a, &first, v, imp))
                 *failed = 1;
+            else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
+                *failed = 1;
             else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == BORDER_SHORTHAND ||
                  p == DECORATION_SHORTHAND ||
                  p == OBJECT_POSITION ||
@@ -1192,6 +1314,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_INHERIT))
                     *failed = 1;
             } else if (p >= 0 && p < PROPERTIES && p != GRID_COLUMNS && p != GRID_ROWS &&
+                     p != BACKGROUND_IMAGE &&
                      value(p, v, &n) && set_declaration(a, &first, p, n, imp, NULL))
                 *failed = 1;
             if (*failed)
@@ -1654,7 +1777,8 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
                  sb_text_align parent_align, sb_text_align parent_align_last,
-                 sb_background_clip parent_background_clip,
+                 sb_background_clip parent_background_clip, sb_justify parent_justify,
+                 const sb_gradient *parent_gradient,
                  int *line_raw, int *indent_raw, int *border_width, int *border_solid, sb_view *view,
                  sb_style_budget *budget) {
     for (; d; d = d->next) {
@@ -1681,6 +1805,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->background_transparency = (uint8_t)((uint32_t)d->value >> 24);
             s->has_background = s->background_transparency != 255;
             break;
+        case BACKGROUND_IMAGE:
+            if (d->value < 0 && parent_gradient) s->gradient = *parent_gradient;
+            else if (d->gradient) s->gradient = *d->gradient;
+            else memset(&s->gradient, 0, sizeof s->gradient);
+            break;
         case BACKGROUND_CLIP:
             s->background_clip = d->value < 0 ? parent_background_clip : (sb_background_clip)d->value;
             break;
@@ -1706,6 +1835,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case FLEX:
             s->flex = d->value & ~FLEX_AUTO_BASIS;
             s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
+            break;
+        case JUSTIFY_CONTENT:
+            s->justify_content = d->value < 0 ? parent_justify : (sb_justify)d->value;
             break;
         case PADDING_TOP:
         case PADDING_RIGHT:
@@ -1918,6 +2050,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         sb_text_align parent_align_last = i ? doc->nodes[n->parent].style.text_align_last : SB_ALIGN_AUTO;
         sb_background_clip parent_background_clip =
             i ? doc->nodes[n->parent].style.background_clip : SB_BACKGROUND_BORDER;
+        sb_justify parent_justify = i ? doc->nodes[n->parent].style.justify_content : SB_JUSTIFY_START;
         memset(s, 0, sizeof(*s));
         s->display = SB_INLINE;
         s->font_size = 16;
@@ -1986,7 +2119,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
                                      parent_font, root_font, parent_color, parent_space, parent_wrap, parent_align,
-                                     parent_align_last, parent_background_clip,
+                                     parent_align_last, parent_background_clip, parent_justify,
+                                     i ? &doc->nodes[n->parent].style.gradient : NULL,
                                      &line_raw, &indent_raw, &border_width, &border_solid, view, budget))
                     goto done;
             }
@@ -2002,6 +2136,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                     goto done;
                 if (apply(s, ranks, d, INT_MAX, &order, parent_font, root_font, parent_color,
                           parent_space, parent_wrap, parent_align, parent_align_last, parent_background_clip,
+                          parent_justify, i ? &doc->nodes[n->parent].style.gradient : NULL,
                           &line_raw, &indent_raw, &border_width, &border_solid,
                           view, budget))
                     goto done;

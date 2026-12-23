@@ -152,6 +152,35 @@ static void border_pixels(void) {
     border_case(flex, geometry, sizeof(geometry) / sizeof(geometry[0]), 2, 3);
 }
 
+/* A body image propagates to the canvas. The decreasing third stop
+ * clamps to the preceding 50% stop before interpolation. */
+static void gradient_canvas(void) {
+    sb_view *v = load("<style>body{background:linear-gradient(to right,red,red 50%,"
+                      "blue 10%,blue)}div{height:20px;background:#00000080}</style>"
+                      "<div></div>");
+    uint32_t pixels[48 * 64];
+    struct desk_canvas canvas;
+    assert(!desk_canvas_init(&canvas, pixels, 48, 64, 48));
+    assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 48; ++x) {
+            uint32_t expected = x < 24 ? 0xff0000 : 0x0000ff;
+            if (y < 20) expected &= 0x7f7f7f;
+            assert(pixels[y * 48 + x] == expected);
+        }
+    sb_view_destroy(v);
+
+    /* Root background wins. Scroll to the last row of a tile and check
+     * that the next row starts a fresh tile, even with a partial clip. */
+    v = load("<style>html{background:linear-gradient(red,red 50%,blue 50%,blue)}"
+             "body{background:green}</style><body></body>");
+    struct desk_rect frame = canvas.clip;
+    desk_clip(&canvas, (struct desk_rect){2, 0, 40, 3});
+    assert(!sb_srvrui_paint(v, &canvas, frame, 63));
+    assert(pixels[2] == 0x0000ff && pixels[50] == 0xff0000 && pixels[0] == 0x7f0000);
+    sb_view_destroy(v);
+}
+
 int main(void) {
     sb_view *a = load(translucent), *b = load(opaque);
     compare(a, b, 1, 0, 0, 1);
@@ -173,6 +202,7 @@ int main(void) {
                 "<body><div></div></body>");
     canvas_case("<style>html{background:transparent}body{background:rgba(255,0,0,.5)}</style>"
                 "<body><div style='height:20px'></div></body>");
+    gradient_canvas();
     border_pixels();
     puts("Alpha paint tests passed");
     return 0;

@@ -32,6 +32,58 @@ static const sb_command *link_text(const sb_view *v, size_t link) {
     assert(!"missing link text");
     return NULL;
 }
+static void justify_checks(void) {
+    const char *values[] = {"start", "end", "center", "space-between", "space-around", "space-evenly"};
+    const int positions[][3] = {{0,15,30}, {60,75,90}, {30,45,60},
+                                {0,45,90}, {10,45,80}, {15,45,75}};
+    for (size_t k = 0; k < sizeof(values) / sizeof(values[0]); ++k) {
+        char html[768];
+        snprintf(html, sizeof html, "<div style='display:grid;width:100px;grid-template-columns:10px 10px 10px;"
+                 "gap:5px;justify-content:%s'><div id=a style='background:#aa0000'><a id=link href='#x'>A</a></div>"
+                 "<div hidden></div><div id=b style='background:#00aa00'>B</div>"
+                 "<div id=c style='background:#0000aa'>C</div></div>", values[k]);
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 150));
+        assert(fill(v, by_id(v, "a"), 0xaa0000)->x == positions[k][0]);
+        assert(fill(v, by_id(v, "b"), 0x00aa00)->x == positions[k][1]);
+        assert(fill(v, by_id(v, "c"), 0x0000aa)->x == positions[k][2]);
+        const sb_command *link = link_text(v, by_id(v, "link"));
+        assert(sb_view_link_at(v, link->x, link->y) == by_id(v, "link"));
+        if (k == 4) {
+            assert(!sb_view_set_zoom(v, 150));
+            assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 15);
+            assert(fill(v, by_id(v, "b"), 0x00aa00)->x == 68);
+            assert(fill(v, by_id(v, "c"), 0x0000aa)->x == 120);
+            link = link_text(v, by_id(v, "link"));
+            assert(sb_view_link_at(v, link->x, link->y) == by_id(v, "link"));
+        }
+        sb_view_destroy(v);
+    }
+    const char *single[] = {"space-between", "space-around", "space-evenly"};
+    for (size_t k = 0; k < 3; ++k) {
+        char html[256];
+        snprintf(html, sizeof html, "<div style='display:grid;width:100px;grid-template-columns:10px;"
+                 "justify-content:%s'><div id=a style='background:#aa0000'>A</div></div>", single[k]);
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 150));
+        assert(fill(v, by_id(v, "a"), 0xaa0000)->x == (k ? 45 : 0));
+        sb_view_destroy(v);
+    }
+    const char *growth = "<div style='display:grid;width:100px;grid-template-columns:10px 1fr;"
+                         "justify-content:end'><div id=a style='background:#aa0000'>A</div>"
+                         "<div id=b style='background:#00aa00'>B</div></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, growth, strlen(growth)) && !sb_view_layout(v, 150));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 0 && fill(v, by_id(v, "b"), 0x00aa00)->x == 10);
+    sb_view_destroy(v);
+    const char *overflow = "<div style='display:grid;width:20px;grid-template-columns:15px 15px;"
+                           "gap:5px;justify-content:end'><div id=a style='background:#aa0000'>A</div>"
+                           "<div id=b style='background:#00aa00'>B</div></div>";
+    v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, overflow, strlen(overflow)) && !sb_view_layout(v, 100));
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 0 && fill(v, by_id(v, "b"), 0x00aa00)->x == 20);
+    sb_view_destroy(v);
+}
 static void asymmetric_padding_check(void) {
     const char *html = "<div style='display:grid;grid-template-columns:1fr;"
         "grid-template-rows:40px;padding:2px 5px 7px 11px;border:1px solid #000000'>"
@@ -52,6 +104,7 @@ static void asymmetric_padding_check(void) {
     sb_view_destroy(v);
 }
 int main(void) {
+    justify_checks();
     asymmetric_padding_check();
     const char *html = "<style>#grid{display:grid;grid-template-columns:1fr 2fr;gap:5px 10px;"
                        "padding:10px;border:2px solid #010101}"
