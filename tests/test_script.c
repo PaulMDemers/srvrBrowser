@@ -369,6 +369,45 @@ static void computed_properties(void) {
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
 }
 
+static void object_shorthand(void) {
+    number("let a=3; let o={a}; o.a;", 3);
+    number("let a=3,b=4; let o={a,b}; o.a*10+o.b;", 34);
+    number("let a=3; let o={a,a:4}; o.a;", 4);
+    number("let a=3; let o={a:4,a}; o.a;", 3);
+    number("let a=3; let o={first:1,a,last:2,}; o.first*100+o.a*10+o.last;", 132);
+    number("let a=2; {let a=7; let o={a}; o.a;}", 7);
+    number("let k='x'; let o={[k]:7}; o.x;", 7);
+    number("let o={[0]:3,[true]:4,[null]:5}; o['0']*100+o['true']*10+o['null'];", 345);
+    number("let o={['🌙']:7,['a\\0b']:8}; o['🌙']*10+o['a\\0b'];", 78);
+    number("let a=3; let o={a,['a']:4}; o.a;", 4);
+    number("let a=3; let o={['a']:4,a}; o.a;", 3);
+    number("let n=0; let o={[(n=1,'x')]:(n=n*10+2),y:(n=n*10+3)}; n;", 123);
+    number("let n=0; let o={[n++]:n,[n++]:n}; o[0]*10+o[1];", 12);
+    number("let o={}; let k='x'; let p={[k]:(o.x=5),o}; p.x+p.o.x;", 10);
+    (void)run("let o={missing};", SB_SCRIPT_REFERENCE);
+    (void)run("let o={x}; let x=1;", SB_SCRIPT_REFERENCE);
+    (void)run("let o={x=1};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={[1,2]:3};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={['x']};", SB_SCRIPT_SYNTAX);
+    (void)run("let o={['__proto__']:1};", SB_SCRIPT_TYPE);
+    sb_script_options opts = sb_script_defaults(); sb_script_result result;
+    const char *pressure = "let root={['🌙']:17}; let i=0; while(i<300)"
+        "{{let k='x'; let o={[k]:i,k}; i++;}} root['🌙'];";
+    opts.memory_bytes = 24576;
+    assert(sb_script_run(pressure, strlen(pressure), &opts, &result) == SB_SCRIPT_OK &&
+           result.kind == SB_SCRIPT_NUMBER && result.number == 17);
+    sb_script_result_dispose(&result);
+    const char *program = "let n=0; function bad(){let o={[{}]:(n=1)};} function read(){return n;}";
+    sb_script_realm *realm = NULL;
+    assert(sb_script_realm_create(program, strlen(program), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_call(realm, "bad", 3, &result) == SB_SCRIPT_TYPE);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_call(realm, "read", 4, &result) == SB_SCRIPT_OK && result.number == 0);
+    sb_script_result_dispose(&result);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+}
+
 static void computed_updates(void) {
     number("let o={x:4}; o['x']+=3; o['x']*=2; o.x;", 14);
     number("let o={x:2}; o['x'] **= 3; o.x;", 8);
@@ -974,7 +1013,7 @@ static void objects(void) {
     number("let a={n:0}; function f(x){return x;} f(a).n=8; a.n;", 8);
     number("let x=0; let a={first:(x=x+1),second:(x=x+1)}; a.first*10+a.second;", 12);
     kind("function f(){let x={a:1}; return x;} f();", SB_SCRIPT_OBJECT);
-    const char *bad[] = {"let x={a};", "let x={'a':1};", "let x={[a]:1};",
+    const char *bad[] = {"let x={'a':1};",
                          "let x={if:1};", "let x={__proto__:1};", "let x={a:1,,};",
                          "let x={a 1};", "let x={a:};"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
@@ -1303,6 +1342,7 @@ int main(void) {
     control_flow();
     short_circuit();
     logical_assignments();
+    object_shorthand();
     computed_updates();
     computed_properties();
     declaration_lists();

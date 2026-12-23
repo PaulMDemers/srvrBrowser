@@ -57,6 +57,21 @@ for (const op of ['+=','-=','*=','/=','%=','**=','&=','|=','^=','<<=','>>=','>>>
     }
 }
 programs.push(
+    'let a=3; let o={a}; o.a;', 'let a=3,b=4; let o={a,b}; o.a*10+o.b;',
+    'let a=3; let o={a,a:4}; o.a;', 'let a=3; let o={a:4,a}; o.a;',
+    'let a=3; let o={first:1,a,last:2,}; o.first*100+o.a*10+o.last;',
+    'let a=2; {let a=7; let o={a}; o.a;}',
+    "let k='x'; let o={[k]:7}; o.x;",
+    "let o={[0]:3,[true]:4,[null]:5}; o['0']*100+o['true']*10+o['null'];",
+    "let o={['🌙']:7,['a\\0b']:8}; o['🌙']*10+o['a\\0b'];",
+    "let a=3; let o={a,['a']:4}; o.a;", "let a=3; let o={['a']:4,a}; o.a;",
+    "let n=0; let o={[(n=1,'x')]:(n=n*10+2),y:(n=n*10+3)}; n;",
+    'let n=0; let o={[n++]:n,[n++]:n}; o[0]*10+o[1];',
+    "let o={}; let k='x'; let p={[k]:(o.x=5),o}; p.x+p.o.x;",
+    'let o={missing};', 'let o={x}; let x=1;', 'let o={x=1};',
+    'let o={[1,2]:3};', "let o={['x']};",
+);
+programs.push(
     "let o={x:'4'}; let old=o['x']++; old*10+o.x;",
     "let o={x:4}; let value=++o['x']; value*10+o.x;",
     "let o={x:4}; let old=o['x']--; old*10+o.x;",

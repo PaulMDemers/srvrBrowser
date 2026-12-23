@@ -15,8 +15,8 @@ static bool emit(program *p, instruction code) {
     switch (code.op) {
         case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
         case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: case READ_COMPUTED: case UPDATE_COMPUTED: inputs = 2; outputs = 1; break;
-        case STORE_COMPUTED: inputs = 3; outputs = 1; break;
-        case UNARY: case VALUE_ONLY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
+        case STORE_COMPUTED: case DEFINE_COMPUTED: inputs = 3; outputs = 1; break;
+        case UNARY: case VALUE_ONLY: case NORMALIZE_COMPUTED_KEY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
         case READ_COMPUTED_KEEP: inputs = 2; outputs = 3; break;
         case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: case SHORT_COMPUTED_ASSIGN: inputs = 1; break;
@@ -71,13 +71,29 @@ static bool object_literal(program *p, size_t depth) {
     if (!emit(p, (instruction){.op = NEW_OBJECT, .offset = p->current.offset}) || !next(p))
         return false;
     while (p->current.kind != JS_RBRACE) {
-        if (!property_name(p)) return syntax(p, "expected supported property name");
-        js_token key = p->current;
-        if (!next(p)) return false;
-        if (p->current.kind != JS_COLON) return syntax(p, "expected colon");
-        if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
-            !emit(p, (instruction){.op = DEFINE_PROPERTY, .offset = key.offset,
-                                   .name = {.length = key.length}})) return false;
+        if (p->current.kind == JS_LBRACKET) {
+            size_t offset = p->current.offset;
+            if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+            if (p->current.kind != JS_RBRACKET) return syntax(p, "expected closing bracket");
+            if (!emit(p, (instruction){.op = NORMALIZE_COMPUTED_KEY, .offset = offset}) || !next(p)) return false;
+            if (p->current.kind != JS_COLON) return syntax(p, "expected colon");
+            if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1) ||
+                !emit(p, (instruction){.op = DEFINE_COMPUTED, .offset = offset})) return false;
+        } else {
+            if (!property_name(p)) return syntax(p, "expected supported property name");
+            js_token key = p->current;
+            if (!next(p)) return false;
+            if (p->current.kind == JS_COLON) {
+                if (!next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+            } else {
+                if (p->current.kind != JS_COMMA && p->current.kind != JS_RBRACE)
+                    return syntax(p, "expected colon or shorthand property");
+                if (!emit(p, (instruction){.op = READ_NAME, .offset = key.offset,
+                                           .name = {.length = key.length, .scope = p->scope}})) return false;
+            }
+            if (!emit(p, (instruction){.op = DEFINE_PROPERTY, .offset = key.offset,
+                                       .name = {.length = key.length}})) return false;
+        }
         if (p->current.kind != JS_COMMA) break;
         if (!next(p)) return false;
     }

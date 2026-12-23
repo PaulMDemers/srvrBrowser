@@ -126,11 +126,7 @@ static bool lookup_computed(program *p, js_string *key, size_t offset, js_value 
     return true;
 }
 
-static bool computed_key(program *p, size_t offset, js_value base, js_value key, js_value *converted) {
-    if (base.kind == SB_SCRIPT_NULL || base.kind == SB_SCRIPT_UNDEFINED)
-        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected plain object");
-    if (base.kind != SB_SCRIPT_OBJECT || base.object->host_id)
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+bool js_normalize_computed_key(program *p, size_t offset, js_value key, js_value *converted) {
     if (!js_property_key(p, key, offset, converted)) return false;
     static const char proto[] = "__proto__";
     js_string *s = converted->string;
@@ -143,6 +139,14 @@ static bool computed_key(program *p, size_t offset, js_value base, js_value key,
         }
     }
     return true;
+}
+
+static bool computed_key(program *p, size_t offset, js_value base, js_value key, js_value *converted) {
+    if (base.kind == SB_SCRIPT_NULL || base.kind == SB_SCRIPT_UNDEFINED)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected plain object");
+    if (base.kind != SB_SCRIPT_OBJECT || base.object->host_id)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+    return js_normalize_computed_key(p, offset, key, converted);
 }
 
 bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js_value *out) {

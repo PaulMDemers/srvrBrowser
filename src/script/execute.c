@@ -250,6 +250,21 @@ static bool execute(program *p) {
                 if (!js_new_object(p, code->offset, &stack[f->top])) return false;
                 ++f->top;
                 break;
+            case NORMALIZE_COMPUTED_KEY: {
+                js_value key;
+                if (!js_normalize_computed_key(p, code->offset, stack[f->top - 1], &key)) return false;
+                js_release(p, stack[f->top - 1]);
+                stack[f->top - 1] = key;
+                break;
+            }
+            case DEFINE_COMPUTED: {
+                if (!js_write_computed(p, code->offset, stack[f->top - 3], stack[f->top - 2],
+                                       stack[f->top - 1])) return false;
+                js_release(p, stack[f->top - 2]);
+                js_release(p, stack[f->top - 1]);
+                f->top -= 2;
+                break;
+            }
             case READ_COMPUTED_KEEP:
                 if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], &stack[f->top]))
                     return false;
