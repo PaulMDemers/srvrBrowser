@@ -10,6 +10,7 @@ enum { WIDTH = 800, HEIGHT = 600 };
 typedef enum { PASS, FAIL, SKIP } result;
 typedef struct pair pair;
 static void solid_blocks(const pair *p, const uint32_t *reference, int height);
+static void green_square_with_ink(const pair *p, const uint32_t *reference, int height);
 static void wrapped_rows(const pair *p, const uint32_t *reference, int height);
 static void gradient_ramp(const pair *p, const uint32_t *reference, int height);
 static void grid_alignment(const pair *p, const uint32_t *reference, int height);
@@ -49,7 +50,21 @@ struct pair {
 #define FLEX_LINES(name) \
     {"css/css-flexbox/flexbox_align-content-" name ".html", \
      "css/css-flexbox/flexbox_align-content-" name "-ref.html", PASS, NULL, flex_items, 0, 0, 320, 96}
+#define FLEX_SIZING(name) \
+    {"css/css-flexbox/" name ".html", "css/reference/ref-filled-green-100px-square.xht", \
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    FLEX_SIZING("flex-basis-001"),
+    FLEX_SIZING("flex-basis-002"),
+    FLEX_SIZING("flex-basis-005"),
+    FLEX_SIZING("flex-basis-006"),
+    FLEX_SIZING("flex-basis-007"),
+    FLEX_SIZING("flex-basis-008"),
+    FLEX_SIZING("flex-grow-002"),
+    FLEX_SIZING("flex-shrink-001"),
+    FLEX_SIZING("flex-shrink-003"),
+    FLEX_SIZING("flex-shrink-004"),
+    FLEX_SIZING("flex-shrink-005"),
     {"css/css-flexbox/flex-order.html", "css/css-flexbox/flex-order-ref.html",
      PASS, NULL, order_stripes, 0x00ff00, 0xff0000, 100, 100},
     {"css/css-flexbox/flexible-order.html", "css/css-flexbox/reference/flexible-order-ref.html",
@@ -221,8 +236,9 @@ static const pair cases[] = {
      "css/css-text/text-align/reference/text-align-last-wins-001-ref.html",
      PASS, NULL, aligned_rows, 0x000000, 0xffffff, 300, 2},
     {"css/mediaqueries/mq-invalid-media-type-001.html", "css/reference/ref-filled-green-100px-square.xht",
-     SKIP, "XHTML reference requires XML and CDATA", NULL, 0, 0, 0, 0}
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 };
+#undef FLEX_SIZING
 #undef FLEX_LINES
 #undef FLEX_ITEMS
 #undef FLEX_GREEN
@@ -241,7 +257,11 @@ static sb_view *load(const char *root, const char *path, int skip) {
     fclose(fp);
     if (skip) return NULL;
     sb_view *v = sb_srvrui_create(NULL);
-    assert(v && !sb_view_load_html(v, bytes, length) && !sb_view_layout(v, WIDTH));
+    size_t path_length = strlen(path);
+    int xhtml = (path_length >= 4 && !strcmp(path + path_length - 4, ".xht")) ||
+                (path_length >= 6 && !strcmp(path + path_length - 6, ".xhtml"));
+    assert(v && !(xhtml ? sb_view_load_xhtml(v, bytes, length) :
+                           sb_view_load_html(v, bytes, length)) && !sb_view_layout(v, WIDTH));
     return v;
 }
 
@@ -264,6 +284,14 @@ static void solid_blocks(const pair *p, const uint32_t *reference, int height) {
         }
     }
     assert(colored == p->width * p->height);
+}
+
+static void green_square_with_ink(const pair *p, const uint32_t *reference, int height) {
+    int ink = 0;
+    solid_blocks(p, reference, height);
+    for (int i = 0; i < WIDTH * height; ++i)
+        if (reference[i] == 0x000000) ++ink;
+    assert(ink > 0);
 }
 
 /* The references position three 8em boxes in two or three columns.
