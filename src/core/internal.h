@@ -83,7 +83,8 @@ typedef struct {
     int border;
     uint32_t border_color;
     sb_position position;
-    int inset[4]; /* top, right, bottom, left in signed CSS px */
+    int inset[4]; /* top, right, bottom, left in signed CSS px or hundredths of a percent */
+    uint8_t inset_percent; /* Percentage bits use the same side order as inset_mask. */
     unsigned inset_mask; /* bit set for a specified length, clear for auto */
     int z_index;
     bool z_index_set;

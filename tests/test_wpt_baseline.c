@@ -73,6 +73,12 @@ struct pair {
     {"css/CSS2/zindex/z-index-" number ".xht", "css/CSS2/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    {"css/CSS2/positioning/left-offset-percentage-002.xht",
+     "css/CSS2/positioning/left-offset-percentage-002-ref.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
+    {"css/CSS2/positioning/top-offset-percentage-002.xht",
+     "css/CSS2/positioning/left-offset-percentage-002-ref.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     WPT_ZINDEX("001"), WPT_ZINDEX("002"), WPT_ZINDEX("003"),
     WPT_ZINDEX("004"), WPT_ZINDEX("005"), WPT_ZINDEX("006"),
     WPT_ZINDEX("007"), WPT_ZINDEX("008"), WPT_ZINDEX("009"),

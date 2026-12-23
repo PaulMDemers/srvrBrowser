@@ -1072,7 +1072,18 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int *
     return 0;
 }
 static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, block_geometry *, float_context *);
-static int scaled_inset(sb_layout *l, int value, int *result) {
+/* The percentage basis is already zoomed. Round the physical edge,
+ * so a half pixel moves toward the greater coordinate even for right
+ * and bottom insets, whose values are subtracted from that coordinate. */
+static int scaled_inset(sb_layout *l, const sb_style *s, unsigned side, int basis, int *result) {
+    int value = s->inset[side];
+    if (s->inset_percent & (1u << side)) {
+        int64_t n = (int64_t)basis * value;
+        bool far = side == 1 || side == 2;
+        int64_t rounded = n >= 0 ? (n + (far ? 4999 : 5000)) / 10000
+                                 : (n - (far ? 5000 : 4999)) / 10000;
+        return signed_coordinate(l, rounded, result);
+    }
     int64_t zoom = l->zoom ? l->zoom : 100;
     int64_t magnitude = value < 0 ? -(int64_t)value : value;
     int64_t scaled = (magnitude * zoom + 50) / 100;
@@ -1109,24 +1120,35 @@ static int record_layer(flow *f, const sb_style *style, size_t first) {
     layer->z = style->z_index; layer->next = f->layout->layers; f->layout->layers = layer;
     return 0;
 }
-static int finish_relative(flow *f, const sb_style *style, size_t first) {
-    int value;
+static int resolve_content_height(flow *, const sb_style *, int, int *);
+static bool definite_height(const flow *, const sb_style *);
+
+/* An indefinite containing height makes a relative percentage on that
+ * axis behave as auto. A length on the opposite side can then apply. */
+static int relative_offsets(sb_layout *l, const sb_style *s, size_t first, size_t after,
+                            int width, int height) {
+    unsigned mask = s->inset_mask;
+    if (height < 0) mask &= ~(s->inset_percent & 5u);
     int64_t dx = 0, dy = 0;
-    if (style->inset_mask & 8u) {
-        if (scaled_inset(f->layout, style->inset[3], &value)) return -1;
-        dx = value;
-    } else if (style->inset_mask & 2u) {
-        if (scaled_inset(f->layout, style->inset[1], &value)) return -1;
-        dx = -(int64_t)value;
+    int value;
+    if (mask & 10u) {
+        unsigned side = mask & 8u ? 3 : 1;
+        if (scaled_inset(l, s, side, width, &value)) return -1;
+        dx = side == 3 ? value : -(int64_t)value;
     }
-    if (style->inset_mask & 1u) {
-        if (scaled_inset(f->layout, style->inset[0], &value)) return -1;
-        dy = value;
-    } else if (style->inset_mask & 4u) {
-        if (scaled_inset(f->layout, style->inset[2], &value)) return -1;
-        dy = -(int64_t)value;
+    if (mask & 5u) {
+        unsigned side = mask & 1u ? 0 : 2;
+        if (scaled_inset(l, s, side, height, &value)) return -1;
+        dy = side == 0 ? value : -(int64_t)value;
     }
-    if (translate_commands(f->layout, first, f->layout->count, dx, dy)) return -1;
+    return translate_commands(l, first, after, dx, dy);
+}
+static int finish_relative(flow *f, const sb_style *style, size_t first) {
+    const sb_style *parent = &f->doc->nodes[f->block].style;
+    int height = -1;
+    if ((style->inset_percent & 5u) && definite_height(f, parent) &&
+        resolve_content_height(f, parent, 0, &height)) return -1;
+    if (relative_offsets(f->layout, style, first, f->layout->count, f->width, height)) return -1;
     return record_layer(f, style, first);
 }
 /* Numeric z-index also creates a layer on static flex and grid items. */
@@ -1180,8 +1202,8 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
             signed_coordinate(f->layout, (int64_t)cleared - mt, &initial_y)) return -1;
     }
     if (absolute) {
-        if ((s->inset_mask & 2u) && scaled_inset(f->layout, s->inset[1], &right)) return -1;
-        if ((s->inset_mask & 8u) && scaled_inset(f->layout, s->inset[3], &left)) return -1;
+        if ((s->inset_mask & 2u) && scaled_inset(f->layout, s, 1, f->padding_width, &right)) return -1;
+        if ((s->inset_mask & 8u) && scaled_inset(f->layout, s, 3, f->padding_width, &left)) return -1;
         x = f->padding_x; width = percentage_basis = f->padding_width; initial_y = f->padding_y;
         if (!s->width && (s->inset_mask & 10u) == 10u) {
             int64_t available = (int64_t)width - left - right;
@@ -1556,10 +1578,23 @@ static int64_t centered_offset(int64_t spare) {
 /* Re-solve automatic margins after min/max constraints. A lone auto
  * start margin can absorb a deficit on either axis. With two auto
  * margins, inline overflow in LTR instead goes to the right margin. */
-static int64_t inset_margin(int start, int end, int64_t spare, bool vertical) {
-    if (start != SB_MARGIN_AUTO) return 0;
-    if (end != SB_MARGIN_AUTO) return spare;
-    return vertical || spare > 0 ? centered_offset(spare) : 0;
+static int64_t inset_margin(const sb_style *s, bool vertical, int basis,
+                            int near_edge, int far_edge, int64_t spare) {
+    unsigned start = vertical ? 0 : 3, end = vertical ? 2 : 1;
+    if (s->margin[start] != SB_MARGIN_AUTO) return 0;
+    if (s->margin[end] != SB_MARGIN_AUTO) return spare;
+    if (!vertical && spare <= 0) return 0;
+    int64_t offset = centered_offset(spare);
+    /* An odd span puts the center on a tie. Restore the fractional
+     * parts of percentage edges before deciding which way to snap. */
+    if (spare % 2 && s->inset_percent) {
+        int64_t a = (s->inset_percent & (1u << start)) ?
+            (int64_t)basis * s->inset[start] - (int64_t)near_edge * 10000 : 0;
+        int64_t b = (s->inset_percent & (1u << end)) ?
+            (int64_t)basis * s->inset[end] - (int64_t)far_edge * 10000 : 0;
+        if (a < b) --offset;
+    }
+    return offset;
 }
 /* Cumulative offsets distribute rounding error without changing the total. */
 static int justify_offset(sb_justify value, int spare, size_t count, size_t index) {
@@ -2109,9 +2144,17 @@ typedef struct grid_row grid_row;
 struct grid_row {
     grid_row *previous;
     size_t count;
-    int end;
+    int top, end;
     flex_item items[];
 };
+/* Relative grid items use their individual grid areas. Wait until
+ * implicit rows have received their share of any extra height. */
+static int align_grid_item(flow *f, flex_item *item, int top, int end) {
+    const sb_style *s = &f->doc->nodes[item->node].style;
+    if (align_row_item(f, item, end)) return -1;
+    if (s->position != SB_RELATIVE) return 0;
+    return relative_offsets(f->layout, s, item->first, item->after, item->base, end - top);
+}
 
 /* A fixed row keeps its specified height even if content overflows it. */
 static int finish_grid_row(flow *f, const sb_style *style, size_t row_index,
@@ -2126,12 +2169,12 @@ static int finish_grid_row(flow *f, const sb_style *style, size_t row_index,
         (style->row_gap_percent && style->row_gap)) {
         grid_row *row = sb_alloc(&f->layout->arena, sizeof *row + count * sizeof *items);
         if (!row) return -1;
-        row->end = *end; row->count = count; row->previous = *pending;
+        row->top = top; row->end = *end; row->count = count; row->previous = *pending;
         memcpy(row->items, items, count * sizeof *items);
         *pending = row;
     } else {
         for (i = 0; i < count; ++i)
-            if (align_row_item(f, &items[i], *end)) return -1;
+            if (align_grid_item(f, &items[i], top, *end)) return -1;
     }
     return 0;
 }
@@ -2160,7 +2203,7 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
         int64_t shift = (int64_t)offset + (int64_t)index * late_gap;
         for (size_t i = 0; i < row->count; ++i) {
             flex_item *item = &row->items[i];
-            if (align_row_item(f, item, end) ||
+            if (align_grid_item(f, item, row->top, end) ||
                 (shift && translate_commands(f->layout, item->first, item->after, 0, shift))) return -1;
         }
     }
@@ -2480,7 +2523,9 @@ static int grid_children(flow *f, size_t node) {
             if (dx && translate_commands(f->layout, first, f->layout->count, dx, 0)) return -1;
         }
         descendant_layer = before != f->layout->layers;
-        if (finish_item(f, &n->style, first)) return -1;
+        if ((n->style.position == SB_RELATIVE || n->style.z_index_set) &&
+            record_layer(f, &n->style, first)) return -1;
+        row[col].node = i; row[col].base = track_width[col];
         row[col].bottom = bottom; row[col].first = first; row[col].after = f->layout->count;
         row[col].align = align; row[col].auto_top = auto_top; row[col].auto_bottom = auto_bottom;
         row[col].stretch = align == SB_ITEM_STRETCH && !auto_top && !auto_bottom &&
@@ -2687,10 +2732,10 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             int top = 0, right = 0, bottom_offset = 0, left = 0;
             if (box_margins(l, ps, f.padding_width, margins)) return -1;
             int ml = margins[3], mr = margins[1], mt = margins[0], mb = margins[2];
-            if (((ps->inset_mask & 1u) && scaled_inset(l, ps->inset[0], &top)) ||
-                ((ps->inset_mask & 2u) && scaled_inset(l, ps->inset[1], &right)) ||
-                ((ps->inset_mask & 4u) && scaled_inset(l, ps->inset[2], &bottom_offset)) ||
-                ((ps->inset_mask & 8u) && scaled_inset(l, ps->inset[3], &left))) return -1;
+            if (((ps->inset_mask & 1u) && scaled_inset(l, ps, 0, containing_height, &top)) ||
+                ((ps->inset_mask & 2u) && scaled_inset(l, ps, 1, f.padding_width, &right)) ||
+                ((ps->inset_mask & 4u) && scaled_inset(l, ps, 2, containing_height, &bottom_offset)) ||
+                ((ps->inset_mask & 8u) && scaled_inset(l, ps, 3, f.padding_width, &left))) return -1;
             int64_t available = (int64_t)containing_height - top - bottom_offset - mt - mb;
             if (p->pending && stretch_positioned(&f, p, available)) return -1;
             int64_t dest_x = (int64_t)p->static_x + ml, dest_y = p->static_y;
@@ -2719,14 +2764,14 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
                 dest_x = (int64_t)f.padding_x + left + ml;
                 if (ps->inset_mask & 2u) {
                     int64_t spare = (int64_t)f.padding_width - left - right - p->box.width - ml - mr;
-                    dest_x += inset_margin(ps->margin[3], ps->margin[1], spare, false);
+                    dest_x += inset_margin(ps, false, f.padding_width, left, right, spare);
                 }
             } else if (ps->inset_mask & 2u)
                 dest_x = (int64_t)f.padding_x + f.padding_width - right - mr - p->box.width;
             if (ps->inset_mask & 1u) {
                 dest_y = (int64_t)f.padding_y + top + mt;
                 if (ps->inset_mask & 4u)
-                    dest_y += inset_margin(ps->margin[0], ps->margin[2], available - p->box.height, true);
+                    dest_y += inset_margin(ps, true, containing_height, top, bottom_offset, available - p->box.height);
             } else if (ps->inset_mask & 4u)
                 dest_y = (int64_t)f.padding_y + containing_height - bottom_offset - mb - p->box.height;
             else dest_y += mt;

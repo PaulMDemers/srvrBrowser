@@ -901,6 +901,56 @@ static void z_index_values(sb_view *view) {
     assert(!sb_style_for_viewport(&doc, 400, 100) && n[1].style.z_index == INT_MAX);
     sb_release(&doc.arena);
 }
+static void inset_values(sb_view *view) {
+    sb_node n[6];
+    sb_document doc = {.nodes = n, .count = 6};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "span", 2); node(&n[4], "style", 0); node(&n[5], NULL, 4);
+    n[4].first = 5;
+    n[0].inline_css = "inset:inherit";
+    n[1].inline_css = "font-size:12px;inset:12.5% auto -3.25% 2em";
+    n[2].inline_css = "font-size:20px;inset:inherit";
+    n[3].inline_css = "inset:inherit";
+    assert(!sb_style_document(&doc));
+    assert(!n[0].style.inset_mask && n[1].style.inset_mask == 13 && n[1].style.inset_percent == 5 &&
+           n[1].style.inset[0] == 1250 && n[1].style.inset[2] == -325 && n[1].style.inset[3] == 24);
+    for (int i = 2; i <= 3; ++i)
+        assert(n[i].style.inset_mask == 13 && n[i].style.inset_percent == 5 &&
+               n[i].style.inset[0] == 1250 && n[i].style.inset[2] == -325 && n[i].style.inset[3] == 24);
+    n[2].inline_css = "inset:inherit;top:initial;right:0%;bottom:unset;left:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.inset_mask == 10 && n[2].style.inset_percent == 2 &&
+           !n[2].style.inset[1] && n[2].style.inset[3] == 24);
+    n[2].inline_css = "inset:1000% -1000% +.01% -0%";
+    assert(!sb_style_document(&doc) && n[2].style.inset_mask == 15 && n[2].style.inset_percent == 15 &&
+           n[2].style.inset[0] == 100000 && n[2].style.inset[1] == -100000 &&
+           n[2].style.inset[2] == 1 && !n[2].style.inset[3]);
+    n[2].inline_css = "inset:1px 2% 3px;top:4% !important;"
+                      "inset:5px 6% 7px bogus !important; inset:1px 2px 3px 4px 5px !important;"
+                      "inset:inherit 1px !important;top:1000.01% !important;"
+                      "top:1.234% !important;top:-+2% !important;right:--1% !important";
+    assert(!sb_style_document(&doc) && n[2].style.inset_mask == 15 && n[2].style.inset_percent == 11 &&
+           n[2].style.inset[0] == 400 && n[2].style.inset[1] == 200 &&
+           n[2].style.inset[2] == 3 && n[2].style.inset[3] == 200);
+    n[2].inline_css = "inset:10%;left:auto;right:initial;bottom:unset";
+    assert(!sb_style_document(&doc) && n[2].style.inset_mask == 1 && n[2].style.inset_percent == 1 &&
+           n[2].style.inset[0] == 1000);
+    n[2].inline_css = "inset:3% auto";
+    assert(!sb_style_document(&doc) && n[2].style.inset_mask == 5 && n[2].style.inset_percent == 5 &&
+           n[2].style.inset[0] == 300 && n[2].style.inset[2] == 300);
+    n[2].inline_css = "inset:1.2300%";
+    assert(!sb_style_document(&doc) && n[2].style.inset_percent == 15 && n[2].style.inset[0] == 123);
+    n[2].inline_css = "inset:auto;top:2.54cm;right:0%";
+    assert(!sb_style_document(&doc) && n[2].style.inset_mask == 3 && n[2].style.inset_percent == 2 &&
+           n[2].style.inset[0] == 96 && !n[2].style.inset[1]);
+    n[2].inline_css = "";
+    n[5].text = "span{inset:1% !important}@media (min-width:400px){span{left:-2.5% !important}}";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[2].style.inset_percent == 15 &&
+           n[2].style.inset[3] == 100);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[2].style.inset_percent == 15 &&
+           n[2].style.inset[3] == -250);
+    sb_release(&doc.arena);
+}
 static void flex_components(sb_view *view) {
     sb_node n[5];
     sb_document doc = {.nodes = n, .count = 5};
@@ -968,6 +1018,7 @@ int main(void) {
     minimum_sizes(&view);
     order_values(&view);
     z_index_values(&view);
+    inset_values(&view);
     flex_components(&view);
     doc.arena.view = &view;
     doc.nodes = n;
@@ -1435,7 +1486,7 @@ int main(void) {
         assert(!sb_style_document(&positioned) && !nodes[1].style.z_index_set && !nodes[1].style.z_index);
         nodes[0].inline_css = "font-size:20px";
         nodes[1].inline_css = "position:relative;top:1.5em;right:-.5rem;bottom:0em;left:21em;"
-                              "font-size:12px;top:-+2em;right:++1rem;left:3%;color:pink;background:lightblue";
+                              "font-size:12px;top:-+2em;right:++1rem;left:1001%;color:pink;background:lightblue";
         assert(sb_style_document(&positioned) == 0 && nodes[1].style.inset_mask == 15 &&
                nodes[1].style.inset[0] == 18 && nodes[1].style.inset[1] == -10 &&
                nodes[1].style.inset[2] == 0 && nodes[1].style.inset[3] == 252 &&

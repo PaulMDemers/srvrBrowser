@@ -144,6 +144,7 @@ enum {
     BACKGROUND_SHORTHAND,
     MARGIN_SHORTHAND,
     PADDING_SHORTHAND,
+    INSET_SHORTHAND,
     BORDER_SHORTHAND,
     DECORATION_SHORTHAND,
     PLACE_ITEMS,
@@ -310,6 +311,36 @@ static int percent_value(const char *s, int sign, int *out) {
     value = value == INT_MIN ? 0 : -value;
     *out = BOX_PERCENT + BOX_PERCENT_OFFSET + sign * value;
     return 1;
+}
+/* Insets retain signed hundredths of a percent until layout. This tag is
+ * distinct from auto/inherit, absolute lengths, and relative font units. */
+enum { INSET_PERCENT_TAG = 0x41000000, INSET_PERCENT_OFFSET = 100000 };
+static int inset_percent_value(const char *s, int sign, int *out) {
+    int whole = 0, fraction = 0, places = 0, digits = 0;
+    while (*s >= '0' && *s <= '9') {
+        int d = *s++ - '0';
+        if (whole > (1000 - d) / 10) return 0;
+        whole = whole * 10 + d;
+        digits = 1;
+    }
+    if (*s == '.') {
+        ++s;
+        if (*s < '0' || *s > '9') return 0;
+        while (*s >= '0' && *s <= '9') {
+            int d = *s++ - '0';
+            if (places < 2) { fraction = fraction * 10 + d; ++places; }
+            else if (d) return 0;
+            digits = 1;
+        }
+    }
+    if (!digits || s[0] != '%' || s[1]) return 0;
+    if (places == 1) fraction *= 10;
+    if (whole == 1000 && fraction) return 0;
+    *out = INSET_PERCENT_TAG + INSET_PERCENT_OFFSET + sign * (whole * 100 + fraction);
+    return 1;
+}
+static int inset_percent_tagged(int value) {
+    return value >= INSET_PERCENT_TAG && value <= INSET_PERCENT_TAG + 2 * INSET_PERCENT_OFFSET;
 }
 static int border_width_value(const char *s, int *out) {
     if (eq_ascii(s, "thin")) *out = 1;
@@ -947,13 +978,17 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop >= INSET_TOP && prop <= INSET_LEFT) {
-        if (eq_ascii(s, "auto")) { *out = INT_MIN; return 1; }
+        if (eq_ascii(s, "auto") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
+            *out = INT_MIN; return 1;
+        }
+        if (eq_ascii(s, "inherit")) { *out = INT_MIN + 1; return 1; }
         int sign = 1, n = 0;
         if (*s == '+' || *s == '-') {
             if (*s == '-') sign = -1;
             ++s;
             if (*s == '+' || *s == '-') return 0;
         }
+        if (inset_percent_value(s, sign, out)) return 1;
         if (relative_value(s, 0, &n) &&
             ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
             *out = n * sign;
@@ -1093,6 +1128,7 @@ static int property(const char *s) {
                  {"position", POSITION},
                  {"float", FLOAT},
                  {"clear", CLEAR},
+                 {"inset", INSET_SHORTHAND},
                  {"top", INSET_TOP},
                  {"right", INSET_RIGHT},
                  {"bottom", INSET_BOTTOM},
@@ -1440,11 +1476,12 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
             return -1;
         return 0;
     }
-    if (p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND) {
-        int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP : PADDING_TOP;
+    if (p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND) {
+        int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP :
+                             p == PADDING_SHORTHAND ? PADDING_TOP : INSET_TOP;
         if (!count || count > 4)
             return 0;
-        if (p == MARGIN_SHORTHAND && count > 1)
+        if ((p == MARGIN_SHORTHAND || p == INSET_SHORTHAND) && count > 1)
             for (int i = 0; i < count; ++i)
                 if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
                     eq_ascii(tokens[i], "unset")) return 0;
@@ -1601,7 +1638,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
-            else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == BORDER_SHORTHAND ||
+            else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND || p == BORDER_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
                  p == FLEX_FLOW || p == FLEX_SHORTHAND ||
                  p == OBJECT_POSITION ||
@@ -2824,12 +2861,17 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case INSET_BOTTOM:
         case INSET_LEFT: {
             unsigned side = (unsigned)(d->prop - INSET_TOP);
+            unsigned bit = 1u << side;
+            s->inset_percent &= ~bit;
             if (d->value == INT_MIN) {
-                s->inset_mask &= ~(1u << side);
+                s->inset_mask &= ~bit;
                 s->inset[side] = 0;
             } else {
-                s->inset_mask |= 1u << side;
-                s->inset[side] = d->value;
+                s->inset_mask |= bit;
+                if (inset_percent_tagged(d->value)) {
+                    s->inset_percent |= bit;
+                    s->inset[side] = d->value - INSET_PERCENT_TAG - INSET_PERCENT_OFFSET;
+                } else s->inset[side] = d->value;
             }
             break;
         }
@@ -3229,10 +3271,20 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 } else if (margin != SB_MARGIN_AUTO && !(s->margin_percent & (1u << side)))
                     s->margin[side] = margin < 0 ? -box_relative(-margin, s->font_size, box_root, 0)
                                                  : box_relative(margin, s->font_size, box_root, 0);
-                if (s->inset_mask & (1u << side)) {
+                unsigned inset_bit = 1u << side;
+                if (s->inset_mask & inset_bit) {
                     int raw = s->inset[side];
-                    s->inset[side] = raw < 0 ? -box_relative(-raw, s->font_size, box_root, 0)
-                                             : box_relative(raw, s->font_size, box_root, 0);
+                    if (raw == INT_MIN + 1 && !(s->inset_percent & inset_bit)) {
+                        if (parent && (parent->inset_mask & inset_bit)) {
+                            s->inset[side] = parent->inset[side];
+                            if (parent->inset_percent & inset_bit) s->inset_percent |= inset_bit;
+                        } else {
+                            s->inset_mask &= ~inset_bit;
+                            s->inset[side] = 0;
+                        }
+                    } else if (!(s->inset_percent & inset_bit))
+                        s->inset[side] = raw < 0 ? -box_relative(-raw, s->font_size, box_root, 0)
+                                                 : box_relative(raw, s->font_size, box_root, 0);
                 }
             }
             if (s->position == SB_ABSOLUTE) s->float_side = SB_FLOAT_NONE;
