@@ -58,7 +58,10 @@ enum {
     GRID_COLUMNS,
     GRID_ROWS,
     FLEX,
+    FLEX_DIRECTION,
+    FLEX_WRAP,
     JUSTIFY_CONTENT,
+    ALIGN_CONTENT,
     ALIGN_ITEMS,
     ALIGN_SELF,
     JUSTIFY_ITEMS,
@@ -106,10 +109,13 @@ enum {
     DECORATION_SHORTHAND,
     PLACE_ITEMS,
     PLACE_SELF,
+    PLACE_CONTENT,
+    FLEX_FLOW,
     OBJECT_POSITION,
     GAP_SHORTHAND
 };
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, FLEX_AUTO_BASIS = 1 << 16 };
+enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SPACE_NORMAL, SPACE_PRE, SPACE_NOWRAP, SPACE_PRE_LINE, SPACE_INHERIT };
 /* Parse the legacy blink token for validity without scheduling blinking. */
@@ -579,10 +585,12 @@ static int value(int prop, const char *s, int *out) {
             *out = self ? SB_ITEM_AUTO : SB_ITEM_STRETCH;
         else if (eq_ascii(s, "inherit")) *out = -1;
         else if (eq_ascii(s, "normal") || eq_ascii(s, "stretch")) *out = SB_ITEM_STRETCH;
-        else if (eq_ascii(s, "start") || eq_ascii(s, "flex-start") || eq_ascii(s, "self-start") ||
+        else if (eq_ascii(s, "flex-start")) *out = SB_ITEM_FLEX_START;
+        else if (eq_ascii(s, "flex-end")) *out = SB_ITEM_FLEX_END;
+        else if (eq_ascii(s, "start") || eq_ascii(s, "self-start") ||
                  (justify && eq_ascii(s, "left")))
             *out = SB_ITEM_START;
-        else if (eq_ascii(s, "end") || eq_ascii(s, "flex-end") || eq_ascii(s, "self-end") ||
+        else if (eq_ascii(s, "end") || eq_ascii(s, "self-end") ||
                  (justify && eq_ascii(s, "right")))
             *out = SB_ITEM_END;
         else if (eq_ascii(s, "center")) *out = SB_ITEM_CENTER;
@@ -590,11 +598,25 @@ static int value(int prop, const char *s, int *out) {
         else return 0;
         return 1;
     }
-    if (prop == JUSTIFY_CONTENT) {
-        if (eq_ascii(s, "normal") || eq_ascii(s, "stretch") || eq_ascii(s, "start") ||
-            eq_ascii(s, "flex-start") || eq_ascii(s, "left") || eq_ascii(s, "initial") ||
-            eq_ascii(s, "unset")) *out = SB_JUSTIFY_START;
-        else if (eq_ascii(s, "end") || eq_ascii(s, "flex-end") || eq_ascii(s, "right"))
+    if (prop == FLEX_DIRECTION || prop == FLEX_WRAP) {
+        if (eq_ascii(s, "inherit")) *out = -1;
+        else if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) *out = 0;
+        else if (prop == FLEX_DIRECTION && eq_ascii(s, "row")) *out = 0;
+        else if (prop == FLEX_DIRECTION && eq_ascii(s, "row-reverse")) *out = 1;
+        else if (prop == FLEX_WRAP && eq_ascii(s, "nowrap")) *out = FLOW_NOWRAP;
+        else if (prop == FLEX_WRAP && eq_ascii(s, "wrap")) *out = FLOW_WRAP;
+        else if (prop == FLEX_WRAP && eq_ascii(s, "wrap-reverse")) *out = FLOW_WRAP_REVERSE;
+        else return 0;
+        return 1;
+    }
+    if (prop == JUSTIFY_CONTENT || prop == ALIGN_CONTENT) {
+        if (eq_ascii(s, "normal") || eq_ascii(s, "stretch") || eq_ascii(s, "initial") ||
+            eq_ascii(s, "unset")) *out = SB_JUSTIFY_STRETCH;
+        else if (eq_ascii(s, "flex-start")) *out = SB_JUSTIFY_FLEX_START;
+        else if (eq_ascii(s, "flex-end")) *out = SB_JUSTIFY_FLEX_END;
+        else if (eq_ascii(s, "start") || (prop == JUSTIFY_CONTENT && eq_ascii(s, "left")))
+            *out = SB_JUSTIFY_START;
+        else if (eq_ascii(s, "end") || (prop == JUSTIFY_CONTENT && eq_ascii(s, "right")))
             *out = SB_JUSTIFY_END;
         else if (eq_ascii(s, "center")) *out = SB_JUSTIFY_CENTER;
         else if (eq_ascii(s, "space-between")) *out = SB_JUSTIFY_BETWEEN;
@@ -881,13 +903,18 @@ static int property(const char *s) {
                  {"grid-template-columns", GRID_COLUMNS},
                  {"grid-template-rows", GRID_ROWS},
                  {"flex", FLEX},
+                 {"flex-direction", FLEX_DIRECTION},
+                 {"flex-wrap", FLEX_WRAP},
+                 {"flex-flow", FLEX_FLOW},
                  {"justify-content", JUSTIFY_CONTENT},
+                 {"align-content", ALIGN_CONTENT},
                  {"align-items", ALIGN_ITEMS},
                  {"align-self", ALIGN_SELF},
                  {"justify-items", JUSTIFY_ITEMS},
                  {"justify-self", JUSTIFY_SELF},
                  {"place-items", PLACE_ITEMS},
                  {"place-self", PLACE_SELF},
+                 {"place-content", PLACE_CONTENT},
                  {"padding", PADDING_SHORTHAND},
                  {"padding-top", PADDING_TOP},
                  {"padding-right", PADDING_RIGHT},
@@ -937,13 +964,14 @@ static int gradient_value(const char *s, sb_gradient *out) {
     char storage[2048];
     size_t length = strlen(s);
     const char *prefix = s;
-    if (length >= sizeof storage || !css_word(&prefix, "linear-gradient") || *prefix++ != '(' ||
+    bool repeating = css_word(&prefix, "repeating-linear-gradient");
+    if (length >= sizeof storage || (!repeating && !css_word(&prefix, "linear-gradient")) || *prefix++ != '(' ||
         length < 2 || s[length - 1] != ')') return 0;
     size_t inner = (size_t)(s + length - 1 - prefix);
     if (inner >= sizeof storage) return 0;
     memcpy(storage, prefix, inner);
     storage[inner] = 0;
-    sb_gradient gradient = {.vertical = true};
+    sb_gradient gradient = {.vertical = true, .repeating = repeating};
     char *part = storage;
     bool first_part = true;
     for (;;) {
@@ -1094,9 +1122,32 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         if (*v)
             *v++ = 0;
     }
-    if (p == PLACE_ITEMS || p == PLACE_SELF) {
-        int align = p == PLACE_ITEMS ? ALIGN_ITEMS : ALIGN_SELF;
-        int justify = p == PLACE_ITEMS ? JUSTIFY_ITEMS : JUSTIFY_SELF;
+    if (p == FLEX_FLOW) {
+        int direction = 0, wrap = FLOW_NOWRAP, have_direction = 0, have_wrap = 0;
+        if (count < 1 || count > 2) return 0;
+        if (count == 1 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
+                           eq_ascii(tokens[0], "unset"))) {
+            if (!value(FLEX_DIRECTION, tokens[0], &direction) ||
+                !value(FLEX_WRAP, tokens[0], &wrap)) return 0;
+        } else {
+            for (int i = 0; i < count; ++i) {
+                int n;
+                if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
+                    eq_ascii(tokens[i], "unset")) return 0;
+                if (!have_direction && value(FLEX_DIRECTION, tokens[i], &n)) {
+                    direction = n; have_direction = 1;
+                } else if (!have_wrap && value(FLEX_WRAP, tokens[i], &n)) {
+                    wrap = n; have_wrap = 1;
+                } else return 0;
+            }
+        }
+        if (set_declaration(a, first, FLEX_DIRECTION, direction, imp, NULL) ||
+            set_declaration(a, first, FLEX_WRAP, wrap, imp, NULL)) return -1;
+        return 0;
+    }
+    if (p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT) {
+        int align = p == PLACE_ITEMS ? ALIGN_ITEMS : p == PLACE_SELF ? ALIGN_SELF : ALIGN_CONTENT;
+        int justify = p == PLACE_ITEMS ? JUSTIFY_ITEMS : p == PLACE_SELF ? JUSTIFY_SELF : JUSTIFY_CONTENT;
         if (count < 1 || count > 2) return 0;
         if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
                            eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
@@ -1343,7 +1394,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
             else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == BORDER_SHORTHAND ||
-                 p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF ||
+                 p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
+                 p == FLEX_FLOW ||
                  p == OBJECT_POSITION ||
                  p == GAP_SHORTHAND) &&
                 shorthand(a, &first, p, v, imp))
@@ -1885,9 +1937,24 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->flex = d->value & ~FLEX_AUTO_BASIS;
             s->flex_auto_basis = (d->value & FLEX_AUTO_BASIS) != 0;
             break;
+        case FLEX_DIRECTION:
+            s->flex_reverse = d->value < 0 ? (parent && parent->flex_reverse) : d->value != 0;
+            break;
+        case FLEX_WRAP: {
+            int wrap = d->value < 0 ? (parent && parent->flex_wrap
+                                           ? (parent->wrap_reverse ? FLOW_WRAP_REVERSE : FLOW_WRAP)
+                                           : FLOW_NOWRAP) : d->value;
+            s->flex_wrap = wrap != FLOW_NOWRAP;
+            s->wrap_reverse = wrap == FLOW_WRAP_REVERSE;
+            break;
+        }
         case JUSTIFY_CONTENT:
-            s->justify_content = d->value < 0 ? (parent ? parent->justify_content : SB_JUSTIFY_START)
+            s->justify_content = d->value < 0 ? (parent ? parent->justify_content : SB_JUSTIFY_STRETCH)
                                              : (sb_justify)d->value;
+            break;
+        case ALIGN_CONTENT:
+            s->align_content = d->value < 0 ? (parent ? parent->align_content : SB_JUSTIFY_STRETCH)
+                                           : (sb_justify)d->value;
             break;
         case ALIGN_ITEMS:
             s->align_items = d->value < 0 ? (parent ? parent->align_items : SB_ITEM_STRETCH)
@@ -2117,6 +2184,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         memset(s, 0, sizeof(*s));
         s->display = SB_INLINE;
         s->font_size = 16;
+        s->justify_content = s->align_content = SB_JUSTIFY_STRETCH;
         s->align_self = SB_ITEM_AUTO;
         s->justify_self = SB_ITEM_AUTO;
         s->text_align_last = SB_ALIGN_AUTO;

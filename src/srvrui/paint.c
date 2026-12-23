@@ -415,7 +415,28 @@ static uint32_t composite(uint32_t src, uint32_t dst, unsigned transparency) {
 
 /* Opaque sRGB stops, in hundredths of a physical pixel. Sampling at
  * pixel centers also gives coincident stops a sharp transition at 2x. */
+static uint32_t gradient_average(const sb_gradient *g, const int64_t *stops, int64_t cycle) {
+    uint32_t result = 0;
+    int64_t denominator = cycle ? 2 * cycle : 2 * (g->count - 1);
+    for (int shift = 0; shift < 24; shift += 8) {
+        int64_t sum = 0;
+        for (int i = 1; i < g->count; ++i) {
+            int64_t weight = cycle ? stops[i] - stops[i - 1] : 1;
+            sum += weight * (((g->colors[i - 1] >> shift) & 255) + ((g->colors[i] >> shift) & 255));
+        }
+        result |= (uint32_t)((sum + denominator / 2) / denominator) << shift;
+    }
+    return result;
+}
 static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, int64_t t) {
+    if (g->count == 1) return g->colors[0];
+    if (g->repeating) {
+        int64_t cycle = stops[g->count - 1] - stops[0];
+        if (cycle < 100) return gradient_average(g, stops, cycle);
+        int64_t offset = (t - stops[0]) % cycle;
+        if (offset < 0) offset += cycle;
+        t = stops[0] + offset;
+    }
     if (t < stops[0]) return g->colors[0];
     for (int i = 1; i < g->count; ++i) {
         if (t >= stops[i]) continue;

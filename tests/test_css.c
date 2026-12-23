@@ -350,11 +350,11 @@ static void paragraph_alignment(sb_view *view) {
 }
 static void justify_content(sb_view *view) {
     static const struct { const char *value; sb_justify expected; } cases[] = {
-        {"normal", SB_JUSTIFY_START}, {"stretch", SB_JUSTIFY_START},
-        {"start", SB_JUSTIFY_START}, {"flex-start", SB_JUSTIFY_START},
-        {"left", SB_JUSTIFY_START}, {"initial", SB_JUSTIFY_START},
-        {"unset", SB_JUSTIFY_START}, {"end", SB_JUSTIFY_END},
-        {"flex-end", SB_JUSTIFY_END}, {"right", SB_JUSTIFY_END},
+        {"normal", SB_JUSTIFY_STRETCH}, {"stretch", SB_JUSTIFY_STRETCH},
+        {"start", SB_JUSTIFY_START}, {"flex-start", SB_JUSTIFY_FLEX_START},
+        {"left", SB_JUSTIFY_START}, {"initial", SB_JUSTIFY_STRETCH},
+        {"unset", SB_JUSTIFY_STRETCH}, {"end", SB_JUSTIFY_END},
+        {"flex-end", SB_JUSTIFY_FLEX_END}, {"right", SB_JUSTIFY_END},
         {"center", SB_JUSTIFY_CENTER}, {"space-between", SB_JUSTIFY_BETWEEN},
         {"space-around", SB_JUSTIFY_AROUND}, {"space-evenly", SB_JUSTIFY_EVENLY}
     };
@@ -369,19 +369,49 @@ static void justify_content(sb_view *view) {
         n[1].inline_css = declaration;
         assert(!sb_style_document(&doc));
         assert(n[1].style.justify_content == cases[i].expected &&
-               n[2].style.justify_content == SB_JUSTIFY_START);
+               n[2].style.justify_content == SB_JUSTIFY_STRETCH);
     }
     n[1].inline_css = "justify-content:space-around";
     n[2].inline_css = "justify-content:inherit";
     assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_AROUND);
     n[2].inline_css = "justify-content:inherit; justify-content:unset";
-    assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_START);
+    assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_STRETCH);
     n[2].inline_css = "justify-content:center !important; justify-content:end;"
                       "justify-content:safe center !important; justify-content:space-around center !important";
     assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_CENTER);
     n[4].text = "div {justify-content:space-between !important}";
     n[2].inline_css = "justify-content:space-evenly; justify-content:unsafe end";
     assert(!sb_style_document(&doc) && n[2].style.justify_content == SB_JUSTIFY_BETWEEN);
+    n[4].text = "";
+    n[1].inline_css = "flex-direction:row-reverse; flex-wrap:wrap-reverse;"
+                      "align-content:space-around; justify-content:flex-end";
+    n[2].inline_css = "flex-flow:inherit; place-content:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.flex_reverse && n[2].style.flex_wrap &&
+           n[2].style.wrap_reverse && n[2].style.align_content == SB_JUSTIFY_AROUND &&
+           n[2].style.justify_content == SB_JUSTIFY_FLEX_END);
+    n[2].inline_css = "flex-flow:wrap row-reverse; place-content:center space-between";
+    assert(!sb_style_document(&doc) && n[2].style.flex_reverse && n[2].style.flex_wrap &&
+           !n[2].style.wrap_reverse && n[2].style.align_content == SB_JUSTIFY_CENTER &&
+           n[2].style.justify_content == SB_JUSTIFY_BETWEEN);
+    n[2].inline_css = "flex-flow:wrap-reverse; place-content:flex-start";
+    assert(!sb_style_document(&doc) && !n[2].style.flex_reverse && n[2].style.flex_wrap &&
+           n[2].style.wrap_reverse && n[2].style.align_content == SB_JUSTIFY_FLEX_START &&
+           n[2].style.justify_content == SB_JUSTIFY_FLEX_START);
+    n[2].inline_css = "flex-direction:row-reverse !important; flex-flow:wrap;"
+                      "align-content:end !important; place-content:center right";
+    assert(!sb_style_document(&doc) && n[2].style.flex_reverse && n[2].style.flex_wrap &&
+           n[2].style.align_content == SB_JUSTIFY_END && n[2].style.justify_content == SB_JUSTIFY_END);
+    n[2].inline_css = "flex-flow:row-reverse wrap; flex-flow:row column; flex-flow:wrap inherit;"
+                      "place-content:space-around center; place-content:left center;"
+                      "place-content:center unsafe; align-content:safe end";
+    assert(!sb_style_document(&doc) && n[2].style.flex_reverse && n[2].style.flex_wrap &&
+           !n[2].style.wrap_reverse && n[2].style.align_content == SB_JUSTIFY_AROUND &&
+           n[2].style.justify_content == SB_JUSTIFY_CENTER);
+    n[2].inline_css = "flex-flow:row-reverse wrap-reverse; flex-flow:unset;"
+                      "place-content:space-evenly; place-content:initial";
+    assert(!sb_style_document(&doc) && !n[2].style.flex_reverse && !n[2].style.flex_wrap &&
+           !n[2].style.wrap_reverse && n[2].style.align_content == SB_JUSTIFY_STRETCH &&
+           n[2].style.justify_content == SB_JUSTIFY_STRETCH);
     sb_release(&doc.arena);
 }
 static void gradient_styles(sb_view *view) {
@@ -455,13 +485,21 @@ static void gradient_styles(sb_view *view) {
            n[2].style.background_clip == SB_BACKGROUND_BORDER);
     n[2].inline_css = "background-image:linear-gradient(red,blue) !important; background:initial";
     assert(!sb_style_document(&doc) && !n[2].style.has_background && n[2].style.gradient.count == 2);
+    n[2].inline_css = "background:repeating-linear-gradient(to bottom, red 0, red 20px, "
+                      "green 20px, green 40px); background-image:repeating-linear-gradient(red)";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.repeating && n[2].style.gradient.vertical &&
+           n[2].style.gradient.count == 4 && n[2].style.gradient.positions[0] == 0 &&
+           n[2].style.gradient.positions[2] == 20 && n[2].style.gradient.positions[3] == 40);
+    n[2].inline_css = "background-image:repeating-linear-gradient(red, blue);"
+                      "background-image:linear-gradient(red, blue)";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.count == 2 && !n[2].style.gradient.repeating);
     sb_release(&doc.arena);
 }
 static void item_alignment(sb_view *view) {
     static const struct { const char *value; sb_item_align expected; } cases[] = {
         {"normal", SB_ITEM_STRETCH}, {"stretch", SB_ITEM_STRETCH},
-        {"start", SB_ITEM_START}, {"flex-start", SB_ITEM_START}, {"self-start", SB_ITEM_START},
-        {"end", SB_ITEM_END}, {"flex-end", SB_ITEM_END}, {"self-end", SB_ITEM_END},
+        {"start", SB_ITEM_START}, {"flex-start", SB_ITEM_FLEX_START}, {"self-start", SB_ITEM_START},
+        {"end", SB_ITEM_END}, {"flex-end", SB_ITEM_FLEX_END}, {"self-end", SB_ITEM_END},
         {"center", SB_ITEM_CENTER}
     };
     sb_node n[5];
@@ -495,7 +533,7 @@ static void item_alignment(sb_view *view) {
     n[4].text = "div {align-items:center !important; align-self:flex-start !important}";
     n[2].inline_css = "align-items:end; align-self:unsafe center; align-self:baseline";
     assert(!sb_style_document(&doc) && n[2].style.align_items == SB_ITEM_CENTER &&
-           n[2].style.align_self == SB_ITEM_START);
+           n[2].style.align_self == SB_ITEM_FLEX_START);
     n[4].text = "";
     n[0].inline_css = "place-items:end start; place-self:center end";
     n[1].inline_css = "place-items:inherit; place-self:inherit";

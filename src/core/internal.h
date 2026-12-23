@@ -16,10 +16,12 @@ typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
 typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT, SB_ALIGN_AUTO } sb_text_align;
 typedef enum {
     SB_JUSTIFY_START, SB_JUSTIFY_END, SB_JUSTIFY_CENTER,
-    SB_JUSTIFY_BETWEEN, SB_JUSTIFY_AROUND, SB_JUSTIFY_EVENLY
+    SB_JUSTIFY_BETWEEN, SB_JUSTIFY_AROUND, SB_JUSTIFY_EVENLY,
+    SB_JUSTIFY_FLEX_START, SB_JUSTIFY_FLEX_END, SB_JUSTIFY_STRETCH
 } sb_justify;
 typedef enum {
-    SB_ITEM_STRETCH, SB_ITEM_START, SB_ITEM_END, SB_ITEM_CENTER, SB_ITEM_AUTO
+    SB_ITEM_STRETCH, SB_ITEM_START, SB_ITEM_END, SB_ITEM_CENTER, SB_ITEM_AUTO,
+    SB_ITEM_FLEX_START, SB_ITEM_FLEX_END
 } sb_item_align;
 enum { SB_GRID_COLUMNS = 8 };
 enum { SB_GRADIENT_STOPS = 12 };
@@ -27,7 +29,7 @@ typedef struct {
     uint32_t colors[SB_GRADIENT_STOPS];
     int16_t positions[SB_GRADIENT_STOPS]; /* CSS px, -1 minus the percentage, or INT16_MIN if omitted. */
     uint8_t count;
-    bool vertical;
+    bool vertical, repeating;
 } sb_gradient;
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
@@ -35,7 +37,8 @@ enum { SB_WIDTH_CH = 0x40000000 };
 typedef struct {
     sb_display display;
     bool flex_row, flex_auto_basis, grid;
-    sb_justify justify_content;
+    bool flex_reverse, flex_wrap, wrap_reverse;
+    sb_justify justify_content, align_content;
     sb_item_align align_items, align_self;
     sb_item_align justify_items, justify_self;
     uint8_t grid_count, grid_row_count;

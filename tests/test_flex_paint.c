@@ -48,6 +48,55 @@ static void distribution_checks(void) {
     }
 }
 
+static void reverse_wrap_pixels(void) {
+    static const uint32_t colors[] = {0xaa0000, 0x00aa00, 0x0000aa, 0xaaaa00};
+    static const char *const hrefs[] = {"one", "two", "three", "four"};
+    for (int reverse = 0; reverse < 2; ++reverse) for (int cross_reverse = 0; cross_reverse < 2; ++cross_reverse) {
+        char html[1024];
+        int n = snprintf(html, sizeof html,
+            "<style>body{background:white}main{display:flex;width:55px;height:93px;padding:3px;gap:5px;"
+            "background:#eeeeee;flex-direction:%s;flex-wrap:%s;align-content:space-between}"
+            "a{display:block;width:20px;height:20px}#a{background:#aa0000}#b{background:#00aa00}"
+            "#c{background:#0000aa}#d{background:#aaaa00}</style>"
+            "<main><a id=a href=one></a><a id=b href=two></a>"
+            "<a id=c href=three></a><a id=d href=four></a></main>",
+            reverse ? "row-reverse" : "row", cross_reverse ? "wrap-reverse" : "wrap");
+        assert(n > 0 && (size_t)n < sizeof html);
+        sb_view *v = sb_srvrui_create(NULL);
+        assert(v && !sb_view_load_html(v, html, (size_t)n));
+        for (int zoom = 1; zoom <= 2; ++zoom) {
+            int width = 70 * zoom, height = 105 * zoom, scroll = 4 * zoom;
+            assert(!sb_view_set_zoom(v, zoom * 100) && !sb_view_layout(v, width));
+            for (int scale = 1; scale <= 2; ++scale) {
+                int stride = width * scale;
+                uint32_t *pixels = calloc((size_t)stride * height * scale, sizeof(*pixels));
+                struct desk_canvas canvas;
+                assert(pixels && !desk_canvas_init_scaled(&canvas, pixels, width, height, stride, scale));
+                assert(!sb_srvrui_paint(v, &canvas, canvas.clip, scroll));
+                for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+                    int dx = x / zoom, dy = (y + scroll) / zoom;
+                    uint32_t color = dx < 61 && dy < 99 ? 0xeeeeee : 0xffffff;
+                    const char *href = NULL;
+                    for (int i = 0; i < 4; ++i) {
+                        int left = 3 + (reverse ? (i % 2 ? 10 : 35) : (i % 2 ? 25 : 0));
+                        int top = 3 + ((i / 2 == cross_reverse) ? 0 : 73);
+                        if (dx >= left && dx < left + 20 && dy >= top && dy < top + 20) {
+                            color = colors[i]; href = hrefs[i];
+                        }
+                    }
+                    for (int sy = 0; sy < scale; ++sy) for (int sx = 0; sx < scale; ++sx)
+                        assert(pixels[(y * scale + sy) * stride + x * scale + sx] == color);
+                    size_t hit = sb_view_link_at(v, x, y + scroll);
+                    if (href) assert(hit && !strcmp(sb_view_link_href(v, hit), href));
+                    else assert(!hit);
+                }
+                free(pixels);
+            }
+        }
+        sb_view_destroy(v);
+    }
+}
+
 static void cross_alignment_pixels(void) {
     static const uint32_t colors[] = {0xaa0000, 0x00aa00, 0x0000aa, 0xaaaa00};
     static const char *const hrefs[] = {"one", "two", "three", "four"};
@@ -168,6 +217,7 @@ static void check(sb_view *view, int zoom, int scale) {
 
 int main(void) {
     distribution_checks();
+    reverse_wrap_pixels();
     cross_alignment_pixels();
     sb_view *view = sb_srvrui_create(NULL);
     assert(view && !sb_view_load_html(view, page, sizeof(page) - 1));

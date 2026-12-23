@@ -181,6 +181,31 @@ static void gradient_canvas(void) {
     sb_view_destroy(v);
 }
 
+static void repeating_gradient(void) {
+    const char *vertical = "<style>div{width:30px;height:60px;"
+        "background:repeating-linear-gradient(to bottom,red 0,red 10px,blue 10px,blue 20px)}"
+        "</style><div></div>";
+    const sample vertical_points[] = {{0,0,0xff0000}, {0,9,0xff0000}, {0,10,0x0000ff},
+        {0,19,0x0000ff}, {0,20,0xff0000}, {0,39,0x0000ff}, {0,40,0xff0000}};
+    border_case(vertical, vertical_points, sizeof vertical_points / sizeof vertical_points[0], 1, 0);
+    border_case(vertical, vertical_points, sizeof vertical_points / sizeof vertical_points[0], 2, 3);
+    const char *horizontal = "<style>div{width:40px;height:10px;"
+        "background:repeating-linear-gradient(to right,red 10px,red 20px,blue 20px,blue 30px)}"
+        "</style><div></div>";
+    const sample horizontal_points[] = {{0,0,0x0000ff}, {9,0,0x0000ff}, {10,0,0xff0000},
+        {19,0,0xff0000}, {20,0,0x0000ff}, {29,0,0x0000ff}, {30,0,0xff0000}};
+    border_case(horizontal, horizontal_points, sizeof horizontal_points / sizeof horizontal_points[0], 2, 0);
+    const char *degenerate = "<style>div{width:20px;height:10px;"
+        "background:repeating-linear-gradient(red 5px,white 5px,blue 5px)}</style><div></div>";
+    const sample degenerate_points[] = {{0,0,0xbf80bf}, {10,5,0xbf80bf}};
+    border_case(degenerate, degenerate_points, sizeof degenerate_points / sizeof degenerate_points[0], 1, 0);
+    const char *subpixel = "<style>div{width:40px;height:10px;"
+        "background:repeating-linear-gradient(to right,red 0%,blue 1%,white 1%)}"
+        "</style><div></div>";
+    const sample subpixel_points[] = {{0,0,0x800080}, {10,5,0x800080}};
+    border_case(subpixel, subpixel_points, sizeof subpixel_points / sizeof subpixel_points[0], 1, 0);
+}
+
 int main(void) {
     sb_view *a = load(translucent), *b = load(opaque);
     compare(a, b, 1, 0, 0, 1);
@@ -203,6 +228,7 @@ int main(void) {
     canvas_case("<style>html{background:transparent}body{background:rgba(255,0,0,.5)}</style>"
                 "<body><div style='height:20px'></div></body>");
     gradient_canvas();
+    repeating_gradient();
     border_pixels();
     puts("Alpha paint tests passed");
     return 0;

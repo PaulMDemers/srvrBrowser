@@ -69,6 +69,29 @@ static void cross_alignment_checks(void) {
     assert(fill(v, by_id(v, "d"), 0xaaaa00)->h == 80);
     sb_view_destroy(v);
 }
+/* A grid track can supply a definite height to a child without an
+ * explicit height. Its own lines must use that height for alignment. */
+static void nested_lines(void) {
+    const char *html =
+        "<style>main{display:grid;grid-template-rows:100px 100px;row-gap:5px}"
+        "section{display:flex;flex-flow:wrap-reverse row;place-content:flex-start end}"
+        "article{display:grid;grid-template-rows:20px;place-content:center;grid-template-columns:40px}"
+        "a{width:40px;height:20px;background:blue}</style>"
+        "<main><section><a id=a href=a>A</a><a id=b href=b>B</a></section>"
+        "<article><a id=c href=c>C</a></article></main>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 60));
+    const sb_command *a = fill(v, by_id(v, "a"), 0xff), *b = fill(v, by_id(v, "b"), 0xff);
+    const sb_command *c = fill(v, by_id(v, "c"), 0xff);
+    assert(a->x == 20 && a->y == 80 && b->x == 20 && b->y == 60);
+    assert(c->x == 10 && c->y == 145 && sb_view_height(v) == 205);
+    assert(sb_view_link_at(v, a->x, a->y) == by_id(v, "a"));
+    assert(sb_view_link_at(v, c->x, c->y) == by_id(v, "c"));
+    assert(!sb_view_layout(v, 90));
+    a = fill(v, by_id(v, "a"), 0xff); b = fill(v, by_id(v, "b"), 0xff);
+    assert(a->x == 10 && b->x == 50 && a->y == 80 && b->y == 80);
+    sb_view_destroy(v);
+}
 static void auto_width_checks(void) {
     const char *html = "<style>main{display:grid;place-items:center;grid-template-columns:80px;"
                        "grid-template-rows:repeat(4,60px)}p{background:blue;padding:2px}"
@@ -166,6 +189,48 @@ static void justify_checks(void) {
     assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 0 && fill(v, by_id(v, "b"), 0x00aa00)->x == 20);
     sb_view_destroy(v);
 }
+static void align_content_checks(void) {
+    static const struct { const char *value; int first, second; } fixed[] = {
+        {"start", 0, 30}, {"end", 60, 90}, {"center", 30, 60},
+        {"space-between", 0, 90}, {"space-around", 15, 75},
+        {"space-evenly", 20, 70}, {"stretch", 0, 30}
+    };
+    for (size_t i = 0; i < sizeof fixed / sizeof fixed[0]; ++i) {
+        char html[512];
+        snprintf(html, sizeof html,
+                 "<div style='display:grid;width:50px;height:120px;grid-template-columns:50px;"
+                 "grid-template-rows:20px 30px;row-gap:10px;align-content:%s'>"
+                 "<div id=a style='background:#aa0000'></div>"
+                 "<div id=b style='background:#00aa00'></div></div>", fixed[i].value);
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+        for (int zoom = 1; zoom <= 2; ++zoom) {
+            assert(!sb_view_set_zoom(v, zoom * 100));
+            const sb_command *a = fill(v, by_id(v, "a"), 0xaa0000);
+            const sb_command *b = fill(v, by_id(v, "b"), 0x00aa00);
+            assert(a->y == fixed[i].first * zoom && b->y == fixed[i].second * zoom &&
+                   a->h == 20 * zoom && b->h == 30 * zoom);
+        }
+        sb_view_destroy(v);
+    }
+    static const struct { const char *value; int first, second, height; } automatic[] = {
+        {"stretch", 0, 60, 50}, {"space-between", 0, 90, 20}, {"center", 30, 60, 20}
+    };
+    for (size_t i = 0; i < sizeof automatic / sizeof automatic[0]; ++i) {
+        char html[512];
+        snprintf(html, sizeof html,
+                 "<div style='display:grid;width:50px;height:110px;grid-template-columns:50px;"
+                 "row-gap:10px;align-content:%s'><div id=a style='background:#aa0000'>A</div>"
+                 "<div id=b style='background:#00aa00'>B</div></div>", automatic[i].value);
+        sb_view *v = sb_view_create(measure, NULL, NULL);
+        assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 100));
+        const sb_command *a = fill(v, by_id(v, "a"), 0xaa0000);
+        const sb_command *b = fill(v, by_id(v, "b"), 0x00aa00);
+        assert(a->y == automatic[i].first && b->y == automatic[i].second &&
+               a->h == automatic[i].height && b->h == automatic[i].height);
+        sb_view_destroy(v);
+    }
+}
 static void asymmetric_padding_check(void) {
     const char *html = "<div style='display:grid;grid-template-columns:1fr;"
         "grid-template-rows:40px;padding:2px 5px 7px 11px;border:1px solid #000000'>"
@@ -187,9 +252,11 @@ static void asymmetric_padding_check(void) {
 }
 int main(void) {
     cross_alignment_checks();
+    nested_lines();
     auto_width_checks();
     place_checks();
     justify_checks();
+    align_content_checks();
     asymmetric_padding_check();
     const char *html = "<style>#grid{display:grid;grid-template-columns:1fr 2fr;gap:5px 10px;"
                        "padding:10px;border:2px solid #010101}"
