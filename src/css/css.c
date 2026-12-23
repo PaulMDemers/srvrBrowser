@@ -19,7 +19,7 @@ typedef struct decl {
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
 enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
-    TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_FIRST_CHILD, TERM_LAST_CHILD,
+    TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
@@ -1857,7 +1857,8 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED},
                     {"is", TERM_IS}, {"where", TERM_WHERE}, {"not", TERM_NOT},
                     {"has", TERM_HAS},
-                    {"root", TERM_ROOT}, {"first-child", TERM_FIRST_CHILD},
+                    {"root", TERM_ROOT}, {"scope", TERM_SCOPE},
+                    {"first-child", TERM_FIRST_CHILD},
                     {"last-child", TERM_LAST_CHILD}, {"only-child", TERM_ONLY_CHILD},
                     {"empty", TERM_EMPTY}, {"first-of-type", TERM_FIRST_OF_TYPE},
                     {"last-of-type", TERM_LAST_OF_TYPE}, {"only-of-type", TERM_ONLY_OF_TYPE},
@@ -2045,6 +2046,30 @@ static char *prelude_end(char *s) {
     }
     return s;
 }
+/* Ordinary selector lists are unforgiving in both stylesheets and DOM calls. */
+static int parse_group(sb_arena *a, char *prelude, selector selectors[SELECTOR_LIST]) {
+    int selector_count = 0, valid = 1;
+    char *start = prelude;
+    for (;;) {
+        char *end = delimiter(start, ",");
+        if (selector_count == SELECTOR_LIST)
+            return sb_fail(a->view, "CSS selector limit exceeded");
+        int remaining = SELECTOR_TERMS;
+        int parsed = parse_selector(a, start, (size_t)(end - start), &selectors[selector_count],
+                                    0, &remaining, false);
+        if (parsed == -2) return -1;
+        if (parsed < 0)
+            return sb_fail(a->view, "CSS selector complexity exceeded");
+        if (!parsed)
+            valid = 0;
+        ++selector_count;
+        if (!*end)
+            break;
+        start = end + 1;
+    }
+    return valid ? selector_count : 0;
+}
+
 static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, size_t *count,
                        int width, int zoom) {
     enum { MEDIA_DEPTH = 16 };
@@ -2105,26 +2130,9 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         }
         *close = 0;
         selector selectors[SELECTOR_LIST];
-        int selector_count = 0, valid = 1;
-        char *start = prelude;
-        for (;;) {
-            char *end = delimiter(start, ",");
-            if (selector_count == SELECTOR_LIST)
-                return sb_fail(doc->arena.view, "CSS selector limit exceeded");
-            int remaining = SELECTOR_TERMS;
-            int parsed = parse_selector(a, start, (size_t)(end - start), &selectors[selector_count],
-                                        0, &remaining, false);
-            if (parsed == -2) return -1;
-            if (parsed < 0)
-                return sb_fail(doc->arena.view, "CSS selector complexity exceeded");
-            if (!parsed)
-                valid = 0;
-            ++selector_count;
-            if (!*end)
-                break;
-            start = end + 1;
-        }
-        if (valid) {
+        int selector_count = parse_group(a, prelude, selectors);
+        if (selector_count < 0) return -1;
+        if (selector_count) {
             decl *ds = declarations(a, open + 1, &failed);
             if (failed)
                 return -1;
@@ -2324,9 +2332,19 @@ static int attribute_matches(sb_view *view, sb_style_budget *budget, const sb_no
     }
     return 0;
 }
+/* Staged class and text writes affect one element. A sole text child's
+ * replacement changes :empty but never changes element sibling positions. */
+typedef struct {
+    const unsigned char *structure;
+    const sb_css_position *positions;
+    size_t scope, target;
+    const sb_node *staged;
+    const char *text;
+} selector_state;
+
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
-                            size_t index, const unsigned char *structure, const sb_css_position *positions,
-                            const selector *sel, int part) {
+                            size_t index, const selector_state *state, const selector *sel, int part) {
+    if (state->staged && index == state->target) node = state->staged;
     if (!node->tag)
         return 0;
     compound c = sel->parts[part];
@@ -2334,8 +2352,8 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         if (budget && style_charge(view, budget))
             return -1;
         const term *t = &sel->terms[i];
-        unsigned flags = structure ? structure[index] : 0;
-        const sb_css_position *position = positions ? &positions[index] : NULL;
+        unsigned flags = state->structure ? state->structure[index] : 0;
+        const sb_css_position *position = state->positions ? &state->positions[index] : NULL;
         int matched;
         switch (t->kind) {
         case TERM_TYPE: matched = term_equal(view, budget, node->tag, t, true); break;
@@ -2357,12 +2375,15 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
             if (t->kind == TERM_NOT) matched = !matched;
             break;
         case TERM_ROOT: matched = index == 0; break;
+        case TERM_SCOPE: matched = index == state->scope; break;
         case TERM_FIRST_CHILD: matched = !!(flags & STRUCT_FIRST); break;
         case TERM_LAST_CHILD: matched = !!(flags & STRUCT_LAST); break;
         case TERM_ONLY_CHILD:
             matched = (flags & (STRUCT_FIRST | STRUCT_LAST)) == (STRUCT_FIRST | STRUCT_LAST);
             break;
-        case TERM_EMPTY: matched = !!(flags & STRUCT_EMPTY); break;
+        case TERM_EMPTY:
+            matched = index == state->target && state->text ? !*state->text : !!(flags & STRUCT_EMPTY);
+            break;
         case TERM_FIRST_OF_TYPE: matched = position && position->type_forward == 1; break;
         case TERM_LAST_OF_TYPE: matched = position && position->type_reverse == 1; break;
         case TERM_ONLY_OF_TYPE:
@@ -2385,8 +2406,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
 }
 /* Track all possible ancestor paths at once, avoiding exponential backtracking. */
 static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *view,
-                   sb_style_budget *budget, const unsigned char *structure,
-                   const sb_css_position *positions) {
+                   sb_style_budget *budget, const selector_state *state) {
     if (r->sibling_matches)
         return !!(r->sibling_matches[node / 8] & (1u << (node % 8)));
     const selector *sel = &r->selector;
@@ -2399,7 +2419,7 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
             uint32_t bit = UINT32_C(1) << i;
             if (!(states & bit))
                 continue;
-            int matched = compound_matches(view, budget, &doc->nodes[node], node, structure, positions, sel, i);
+            int matched = compound_matches(view, budget, &doc->nodes[node], node, state, sel, i);
             if (matched < 0)
                 return -1;
             if (matched) {
@@ -2422,11 +2442,10 @@ static int matches(const sb_document *doc, size_t node, const rule *r, sb_view *
  * arbitrary combinations of descendant, child, + and ~ linear in nodes. */
 static int forward_selector(sb_document *doc, const selector *sel, unsigned char *result,
                             uint32_t *prefix, uint32_t *ancestors,
-                            sb_view *view, sb_style_budget *budget, const unsigned char *structure,
-                            const sb_css_position *positions) {
+                            sb_view *view, sb_style_budget *budget, const selector_state *state) {
     memset(prefix, 0, doc->count * sizeof *prefix);
     memset(ancestors, 0, doc->count * sizeof *ancestors);
-    int root = compound_matches(view, budget, &doc->nodes[0], 0, structure, positions, sel, 0);
+    int root = compound_matches(view, budget, &doc->nodes[0], 0, state, sel, 0);
     if (root < 0) return -1;
     prefix[0] = ancestors[0] = (uint32_t)root;
     if (root && sel->part_count == 1) result[0] |= 1;
@@ -2450,7 +2469,7 @@ static int forward_selector(sb_document *doc, const selector *sel, unsigned char
                     if (!(candidates & needed)) continue;
                 }
                 int match = compound_matches(view, budget, &doc->nodes[node], node,
-                                             structure, positions, sel, i);
+                                             state, sel, i);
                 if (match < 0) return -1;
                 if (match) bits |= UINT32_C(1) << i;
             }
@@ -2470,8 +2489,7 @@ static int forward_selector(sb_document *doc, const selector *sel, unsigned char
  * Only descendant and general-sibling bits travel more than one step. */
 static int relative_selector(sb_document *doc, const selector *sel, unsigned char *result,
                              uint32_t *order, uint32_t *below,
-                             sb_view *view, sb_style_budget *budget, const unsigned char *structure,
-                             const sb_css_position *positions) {
+                             sb_view *view, sb_style_budget *budget, const selector_state *state) {
     memset(below, 0, doc->count * sizeof *below);
     uint32_t vertical = 0, descendants = 0, subsequent = 0;
     for (int i = 0; i < sel->part_count; ++i) {
@@ -2503,7 +2521,7 @@ static int relative_selector(sb_document *doc, const selector *sel, unsigned cha
                 uint32_t bit = UINT32_C(1) << i;
                 if (i != sel->part_count - 1 && !(reachable & (bit << 1))) continue;
                 int match = compound_matches(view, budget, &doc->nodes[node], node,
-                                             structure, positions, sel, i);
+                                             state, sel, i);
                 if (match < 0) return -1;
                 if (match) bits |= bit;
             }
@@ -2573,8 +2591,7 @@ static int filter_positions(const sb_document *doc, term *t, uint32_t *order,
  * for this style pass. All branches reuse the same two traversal arrays. */
 static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
                          uint32_t *prefix, uint32_t *ancestors,
-                         sb_view *view, sb_style_budget *budget, const unsigned char *structure,
-                         const sb_css_position *positions) {
+                         sb_view *view, sb_style_budget *budget, const selector_state *state) {
     for (int i = 0; i < sel->term_count; ++i) {
         term *t = &sel->terms[i];
         if (!list_kind(t->kind)) continue;
@@ -2582,12 +2599,12 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
         if (!t->list->bits) return -1;
         for (logical_branch *b = t->list->branches; b; b = b->next) {
             if (prepare_lists(doc, &b->sel, scratch, prefix, ancestors,
-                              view, budget, structure, positions)) return -1;
+                              view, budget, state)) return -1;
             if (t->kind == TERM_HAS) {
                 if (relative_selector(doc, &b->sel, t->list->bits, prefix, ancestors,
-                                      view, budget, structure, positions)) return -1;
+                                      view, budget, state)) return -1;
             } else if (forward_selector(doc, &b->sel, t->list->bits, prefix, ancestors,
-                                        view, budget, structure, positions)) return -1;
+                                        view, budget, state)) return -1;
         }
         if (filtered_kind(t->kind) && filter_positions(doc, t, prefix, view, budget)) return -1;
     }
@@ -2893,39 +2910,27 @@ static char *style_text(sb_arena *a, const sb_document *doc, size_t first) {
     return sheet;
 }
 
-int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
-    sb_view *view = doc->arena.view;
-    sb_style_budget *budget = view ? view->style_budget : NULL;
-    sb_arena scratch = {.view = view};
-    rule *rules = NULL, **tail = &rules, *r;
-    size_t i, count = 0;
-    int result = -1;
+static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
+                             selector_state *state) {
+    sb_view *view = scratch->view;
+    sb_style_budget *budget = view->style_budget;
+    rule *r;
+    size_t i;
     unsigned char *structure = NULL;
     sb_css_position *positions = NULL;
-    doc->has_media = 0;
-    for (i = 0; i < doc->count; i++) {
-        sb_node *n = &doc->nodes[i];
-        char *sheet;
-        if (n->tag && !strcmp(n->tag, "link") && n->sheet)
-            sheet = sb_copy(&scratch, n->sheet, strlen(n->sheet));
-        else if (n->tag && !strcmp(n->tag, "style") && n->first)
-            sheet = style_text(&scratch, doc, n->first);
-        else continue;
-        if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
-    }
     int needs = 0;
     for (r = rules; r; r = r->next) needs |= selector_needs(&r->selector);
     if ((needs & NEED_STRUCTURE) && doc->count) {
-        structure = sb_alloc(&scratch, doc->count);
-        if (!structure) goto done;
+        structure = sb_alloc(scratch, doc->count);
+        if (!structure) return -1;
         memset(structure, 0, doc->count);
         structure[0] = STRUCT_FIRST | STRUCT_LAST;
         for (i = 0; i < doc->count; ++i) {
-            if (budget && style_charge(view, budget)) goto done;
+            if (budget && style_charge(view, budget)) return -1;
             size_t first = 0, last = 0;
             structure[i] |= STRUCT_EMPTY;
             for (size_t child = doc->nodes[i].first; child; child = doc->nodes[child].next) {
-                if (budget && style_charge(view, budget)) goto done;
+                if (budget && style_charge(view, budget)) return -1;
                 const sb_node *c = &doc->nodes[child];
                 if (c->tag) {
                     if (!first) first = child;
@@ -2939,29 +2944,110 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         }
     }
     if ((needs & NEED_POSITIONS) && doc->count) {
-        positions = sb_css_positions(&scratch, doc, !!(needs & NEED_TYPES), budget, style_charge);
-        if (!positions) goto done;
+        positions = sb_css_positions(scratch, doc, !!(needs & NEED_TYPES), budget, style_charge);
+        if (!positions) return -1;
     }
+    state->structure = structure;
+    state->positions = positions;
     if ((needs & NEED_FORWARD) && doc->count) {
         /* Both traversal buffers store 32-bit masks or sibling indices. */
         if (doc->count > UINT32_MAX || doc->count > SIZE_MAX / sizeof(uint32_t)) {
             sb_fail(view, "CSS selector complexity exceeded");
-            goto done;
+            return -1;
         }
-        uint32_t *prefix = sb_alloc(&scratch, doc->count * sizeof *prefix);
-        uint32_t *ancestors = sb_alloc(&scratch, doc->count * sizeof *ancestors);
-        if (!prefix || !ancestors) goto done;
+        uint32_t *prefix = sb_alloc(scratch, doc->count * sizeof *prefix);
+        uint32_t *ancestors = sb_alloc(scratch, doc->count * sizeof *ancestors);
+        if (!prefix || !ancestors) return -1;
         for (r = rules; r; r = r->next) {
-            if (prepare_lists(doc, &r->selector, &scratch, prefix, ancestors,
-                              view, budget, structure, positions)) goto done;
+            if (prepare_lists(doc, &r->selector, scratch, prefix, ancestors,
+                              view, budget, state)) return -1;
             if (r->selector.uses_siblings) {
-                r->sibling_matches = match_bits(&scratch, doc->count);
+                r->sibling_matches = match_bits(scratch, doc->count);
                 if (!r->sibling_matches ||
                     forward_selector(doc, &r->selector, r->sibling_matches, prefix, ancestors,
-                                     view, budget, structure, positions)) goto done;
+                                     view, budget, state)) return -1;
             }
         }
     }
+    return 0;
+}
+
+int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
+                 const sb_selector_query *query, size_t *found) {
+    size_t scope = query->scope;
+    sb_query_mode mode = query->mode;
+    sb_view *view = scratch->view;
+    sb_style_budget *budget = view->style_budget;
+    if (scope >= doc->count || !doc->nodes[scope].tag) return 0;
+    comments(text);
+    selector selectors[SELECTOR_LIST];
+    int count = parse_group(scratch, text, selectors);
+    if (count <= 0) return count;
+    rule *rules = NULL;
+    for (int j = count; j-- > 0;) {
+        rule *entry = sb_alloc(scratch, sizeof *entry);
+        if (!entry) return -1;
+        entry->selector = selectors[j];
+        entry->next = rules;
+        rules = entry;
+    }
+    selector_state state = {.scope = scope, .target = query->target, .text = query->text};
+    sb_node staged;
+    if (query->classes) {
+        if (query->target >= doc->count) return 0;
+        staged = doc->nodes[query->target];
+        staged.mutation_classes = true;
+        staged.classes = query->classes;
+        state.staged = &staged;
+    }
+    if (prepare_selectors(doc, rules, scratch, &state)) return -1;
+
+    /* An element query can use ancestors outside its candidate subtree.
+     * In closest() the original receiver remains :scope throughout. */
+    *found = SIZE_MAX;
+    size_t i = mode == SB_QUERY_DESCENDANTS ? doc->nodes[scope].first : scope;
+    if (mode == SB_QUERY_DESCENDANTS && !i) return 1;
+    for (;;) {
+        if (budget && style_charge(view, budget)) return -1;
+        if (doc->nodes[i].tag) {
+            for (rule *r = rules; r; r = r->next) {
+                int hit = matches(doc, i, r, view, budget, &state);
+                if (hit < 0) return -1;
+                if (hit) { *found = i; return 1; }
+            }
+        }
+        if (mode == SB_QUERY_MATCHES) break;
+        if (mode == SB_QUERY_CLOSEST) {
+            if (!i) break;
+            i = doc->nodes[i].parent;
+        } else {
+            i = sb_next_node(doc, scope, i);
+            if (!i) break;
+        }
+    }
+    return 1;
+}
+
+int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
+    sb_view *view = doc->arena.view;
+    sb_style_budget *budget = view ? view->style_budget : NULL;
+    sb_arena scratch = {.view = view};
+    rule *rules = NULL, **tail = &rules, *r;
+    size_t i, count = 0;
+    int result = -1;
+    selector_state state = {0};
+    doc->has_media = 0;
+    for (i = 0; i < doc->count; i++) {
+        sb_node *n = &doc->nodes[i];
+        char *sheet;
+        if (n->tag && !strcmp(n->tag, "link") && n->sheet)
+            sheet = sb_copy(&scratch, n->sheet, strlen(n->sheet));
+        else if (n->tag && !strcmp(n->tag, "style") && n->first)
+            sheet = style_text(&scratch, doc, n->first);
+        else continue;
+        if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
+    }
+    if (prepare_selectors(doc, rules, &scratch, &state)) goto done;
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
         rank ranks[PROPERTIES] = {{0}};
@@ -3042,7 +3128,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             if (n->hidden)
                 s->display = SB_NONE;
             for (r = rules; r; r = r->next) {
-                int matched = matches(doc, i, r, view, budget, structure, positions);
+                int matched = matches(doc, i, r, view, budget, &state);
                 if (matched < 0)
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,

@@ -20,7 +20,7 @@ ctest --test-dir build --output-on-failure
 
 Try `./build/srvr-browser examples/harbour.html` for clickable fragments. Press Tab or Shift+Tab to focus a link and Enter to follow it. Try `./build/srvr-browser examples/night-train.html` for a longer article. Resize the window to reflow the text. Scroll with the wheel, arrow keys, Page Up or Page Down. Outside form controls, Space and Shift+Space also scroll, and Home and End jump to the limits. The viewer chooses 1× or 2× backing at startup. To override it, pass `--density 1` or `--density 2` before the path.
 
-Run `./build/test_wpt_baseline third_party/wpt` to compare the [pinned rendering tests](docs/implementation-plan.md#pinned-reftest-baseline) offline. The runner compares 166 static pairs at 1× and 2×, including [static XHTML references](docs/implementation-plan.md#static-xhtml-input), and reports pixel differences. For [HTML, CSS, JavaScript and DOM coverage](docs/implementation-plan.md#parallel-specification-work), run `ctest --test-dir build -R '^(html|xhtml|page|css|css_budget|has|filtered_nth|wpt_has|script_has|logical|wpt_logical|hue|named_color|percent_spacing|negative_margin|visible_overflow|alpha_paint|background_clip|image|script|script_unary|script_dom|script_mutation|script_siblings|script_paint|wpt_dynamic_sibling|wpt_baseline)$' --output-on-failure`.
+Run `./build/test_wpt_baseline third_party/wpt` to compare the [pinned rendering tests](docs/implementation-plan.md#pinned-reftest-baseline) offline. The runner compares 166 static pairs at 1× and 2×, including [static XHTML references](docs/implementation-plan.md#static-xhtml-input), and reports pixel differences. For [HTML, CSS, JavaScript and DOM coverage](docs/implementation-plan.md#parallel-specification-work), run `ctest --test-dir build -R '^(html|xhtml|page|css|css_budget|has|filtered_nth|wpt_has|script_has|logical|wpt_logical|hue|named_color|percent_spacing|negative_margin|visible_overflow|alpha_paint|background_clip|image|script|script_unary|script_dom|script_selectors|wpt_query|query_paint|script_mutation|script_siblings|script_paint|wpt_dynamic_sibling|wpt_baseline)$' --output-on-failure`.
 
 ## Zoom and reading controls
 
@@ -204,12 +204,15 @@ Run `./build-script-release/script_realm` to try the [C embedding example](examp
 
 In a browser build with testing enabled, the experimental [document API](include/srvr_browser/script_dom.h) binds a separate script to an already loaded page. The [checkbox example](tests/test_script_events.c) reads the [status paragraph](examples/script-events.html) with `document.getElementById('status')`. It checks the element’s identity, ID, classes and text across a resize. Scripts can also use [attribute reads](docs/implementation-plan.md#attribute-selectors-and-dom-reads) such as `element.hasAttribute("hidden")` and `element.getAttribute("data-id")`. The test host cancels the first click and accepts the next. The change handler updates the report from “Pending” to “Accepted observation” and enlarges it with a CSS class.
 
+Use [selector queries](docs/implementation-plan.md#dom-selector-queries) to find elements without IDs. The [paint example](tests/test_query_paint.c) finds a panel with `document.querySelector(':scope > body > .panel')`, selects its second item and uses `closest()` to reach the panel from a nested element. Changing its class reverses the links and opens gaps between them when the host flushes the update.
+
 ```sh
 cmake -S . -B build
-cmake --build build --target test_script_dom test_script_events test_script_mutation \
+cmake --build build --target test_script_dom test_script_selectors test_wpt_query test_query_paint \
+    test_script_events test_script_mutation \
     test_script_listeners test_script_delivery test_script_event_object test_script_submit \
     test_script_callbacks test_script_timers test_script_microtasks test_script_paint --parallel 4
-ctest --test-dir build -R '^script_(dom|events|mutation|listeners|delivery|event_object|submit|callbacks|timers|microtasks|paint)$' --output-on-failure
+ctest --test-dir build -R '^(wpt_query|query_paint|script_(dom|selectors|events|mutation|listeners|delivery|event_object|submit|callbacks|timers|microtasks|paint))$' --output-on-failure
 ./build/test_script_paint examples/script-events.js examples/script-report.html \
     build/pending.ppm build/accepted.ppm build/complete.ppm
 ```

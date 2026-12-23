@@ -76,14 +76,6 @@ static sb_script_status flush(program *p) {
     return failed ? SB_SCRIPT_LIMIT : SB_SCRIPT_OK;
 }
 
-/* Node zero is html. A subtree's descendants are not necessarily adjacent
- * in storage (head and body are allocated before head's children). */
-static size_t next_node(const sb_document *doc, size_t root, size_t node) {
-    if (doc->nodes[node].first) return doc->nodes[node].first;
-    while (node != root && !doc->nodes[node].next) node = doc->nodes[node].parent;
-    return node == root ? 0 : doc->nodes[node].next;
-}
-
 /* Compare IDs directly against UTF-16 or size/fill a result. None of the
  * three operations need an intermediate copy of a potentially large tree. */
 typedef struct {
@@ -128,7 +120,7 @@ static bool text_content(program *p, size_t root, text_cursor *c, size_t offset)
     const dom_binding *dom = binding_for(p);
     if (root == dom->target && dom->text.bytes)
         return append_text(p, c, dom->text.bytes, offset);
-    for (size_t i = doc->nodes[root].first; i; i = next_node(doc, root, i)) {
+    for (size_t i = doc->nodes[root].first; i; i = sb_next_node(doc, root, i)) {
         if (!js_step(&p->s, offset)) return false;
         const sb_node *node = &doc->nodes[i];
         /* A previously cleared element has no linked child. Count the
@@ -165,7 +157,12 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (payload) return dom_read_event(p, key, base, payload, out);
     size_t offset = key->offset, length = key->name.length;
     unsigned method = 0;
+    if (id == 1 && js_matches(p, offset, length, "documentElement"))
+        return js_host_object(p, 2, offset, out);
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
+    if (js_matches(p, offset, length, "querySelector")) method = DOM_QUERY_SELECTOR;
+    if (id >= 2 && js_matches(p, offset, length, "matches")) method = DOM_MATCHES;
+    if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
     if (id >= 2 && js_matches(p, offset, length, "removeEventListener")) method = DOM_REMOVE_LISTENER;
     if (id >= 2 && js_matches(p, offset, length, "getAttribute")) method = DOM_GET_ATTRIBUTE;
@@ -237,7 +234,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
 
 /* Three bytes per UTF-16 unit also covers a four-byte surrogate pair.
  * Reject values the core cannot store losslessly before handing them off. */
-static bool stage(program *p, replacement *slot, const js_string *s, size_t offset) {
+static bool copy_string(program *p, replacement *slot, const js_string *s, size_t offset) {
     if (s->length > (SIZE_MAX - 1) / 3)
         return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "document string too long");
     p->live_bytes -= slot->capacity;
@@ -279,7 +276,7 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (dom->target && dom->target != index)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "one element per update");
     dom->target = index;
-    return stage(p, classes ? &dom->classes : &dom->text, value.string, offset);
+    return copy_string(p, classes ? &dom->classes : &dom->text, value.string, offset);
 }
 
 static bool global(program *p, const instruction *key, bool write, js_value *value, bool *found) {
@@ -355,6 +352,63 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
     return string_result(p, value, index, offset, out);
 }
 
+/* Charge one script step per unit of selector work. A poll can replace or
+ * destroy the view, so cleanup uses an independent scratch arena. */
+typedef struct {
+    sb_style_budget budget;
+    program *p;
+    size_t offset;
+} query_work;
+static bool query_cancelled(void *context) {
+    query_work *work = context;
+    work->budget.until_poll = 1;
+    return !js_step(&work->p->s, work->offset);
+}
+
+static bool query_method(program *p, js_value callee, const js_value *args, size_t argc,
+                         size_t offset, js_value *out) {
+    if (!argc || args[0].kind != SB_SCRIPT_STRING)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a selector string");
+    bool root = callee.receiver == 1;
+    size_t scope = root ? 0 : callee.receiver - 2;
+    if (scope >= document(p)->count || (root && callee.method != DOM_QUERY_SELECTOR))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid selector receiver");
+    sb_query_mode mode = callee.method == DOM_CLOSEST ? SB_QUERY_CLOSEST :
+                         callee.method == DOM_MATCHES ? SB_QUERY_MATCHES :
+                         root ? SB_QUERY_DOCUMENT : SB_QUERY_DESCENDANTS;
+    replacement selector = {0};
+    size_t found = SIZE_MAX;
+    int status = -1;
+    if (copy_string(p, &selector, args[0].string, offset)) {
+        query_work work = {.p = p, .offset = offset};
+        work.budget = (sb_style_budget){.remaining = SIZE_MAX, .until_poll = 1,
+                                       .cancelled = query_cancelled, .context = &work};
+        sb_view owner = {.style_budget = &work.budget};
+        owner.limits.memory_bytes = p->s.limits.memory_bytes - p->live_bytes;
+        sb_arena scratch = {.view = &owner};
+        const dom_binding *dom = binding_for(p);
+        sb_selector_query query = {.mode = mode, .scope = scope, .target = dom->target,
+                                   .classes = dom->classes.bytes, .text = dom->text.bytes};
+        sb_document doc = *document(p);
+        doc.arena = scratch;
+        status = sb_css_query(&doc, &scratch, selector.bytes, &query, &found);
+        if (p->live_bytes + owner.peak_used > p->s.result->memory_bytes)
+            p->s.result->memory_bytes = p->live_bytes + owner.peak_used;
+        sb_release(&scratch);
+    }
+    p->live_bytes -= selector.capacity;
+    free(selector.bytes);
+    if (p->s.status != SB_SCRIPT_OK) return false;
+    if (status < 0) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "selector resource limit exceeded");
+    if (!status) return js_raise(&p->s, SB_SCRIPT_SYNTAX, offset, "invalid selector");
+    if (mode == SB_QUERY_MATCHES)
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = found != SIZE_MAX};
+    else if (found == SIZE_MAX)
+        *out = (js_value){.kind = SB_SCRIPT_NULL};
+    else return js_host_object(p, found + 2, offset, out);
+    return true;
+}
+
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
     if (callee.method == DOM_PREVENT_DEFAULT) {
@@ -370,6 +424,8 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         return dom_timeout(p, callee, args, argc, offset, out);
     if (callee.method == DOM_GET_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE)
         return attribute_method(p, callee, args, argc, offset, out);
+    if (callee.method == DOM_QUERY_SELECTOR || callee.method == DOM_MATCHES || callee.method == DOM_CLOSEST)
+        return query_method(p, callee, args, argc, offset, out);
     if (callee.method != DOM_GET_ELEMENT)
         return dom_listen(p, callee, args, argc, offset, out);
     if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing element ID");
@@ -387,7 +443,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
             if (!append_text(p, &c, node->id, offset)) return false;
             if (!c.mismatch && c.length == name->length)
                 return js_host_object(p, i + 2, offset, out);
-        } while ((i = next_node(doc, 0, i)) != 0);
+        } while ((i = sb_next_node(doc, 0, i)) != 0);
     }
     *out = (js_value){.kind = SB_SCRIPT_NULL};
     return true;

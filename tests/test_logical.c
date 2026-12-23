@@ -69,6 +69,8 @@ static void selectors(sb_view *view) {
      * nested inside negation. An empty :not() invalidates its whole group. */
     data.value = "x,)y";
     n[2].text = ":is(:root){border:3px solid blue}"
+                ":scope > body{height:19px} :scope .box{width:11px}"
+                ".box:scope{height:24px}"
                 "p{color:#123456}p:is(){height:20px}p:where(){padding:9px}"
                 "p:not(:is(),:where()){width:21px}"
                 "p:not(),p.gamma{background:red}"
@@ -76,6 +78,7 @@ static void selectors(sb_view *view) {
                 "p:is([data='x,)y'],.alpha){margin-left:6px}";
     assert(!sb_style_document(&doc));
     assert(n[0].style.border == 3 && n[0].style.border_color == 0x0000ff);
+    assert(n[3].style.height == 19 && n[4].style.width == 11 && !n[4].style.height);
     assert(n[5].style.width == 21 && n[7].style.width == 21 && n[9].style.width == 21);
     assert(!n[5].style.height && !n[7].style.padding[0] && !n[9].style.has_background);
     assert(n[5].style.color == 0x0000ff && n[7].style.color == 0x123456);

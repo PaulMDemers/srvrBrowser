@@ -326,6 +326,28 @@ sb_node *sb_add_node(sb_document *doc, size_t parent, const char *tag);
 sb_command *sb_emit(sb_layout *layout, sb_op op);
 int sb_parse_xhtml(sb_document *doc, const unsigned char *bytes, size_t length);
 int sb_parse(sb_document *doc, const unsigned char *bytes, size_t length);
+/* Node zero is html. A subtree's descendants are not necessarily adjacent
+ * in storage (head and body are allocated before head's children). */
+static inline size_t sb_next_node(const sb_document *doc, size_t root, size_t node) {
+    if (doc->nodes[node].first) return doc->nodes[node].first;
+    while (node != root && !doc->nodes[node].next) node = doc->nodes[node].parent;
+    return node == root ? 0 : doc->nodes[node].next;
+}
+
+typedef enum {
+    SB_QUERY_DOCUMENT, SB_QUERY_DESCENDANTS, SB_QUERY_MATCHES, SB_QUERY_CLOSEST
+} sb_query_mode;
+typedef struct {
+    sb_query_mode mode;
+    size_t scope, target;
+    const char *classes, *text;
+} sb_selector_query;
+/* Use an isolated scratch arena with its own allowance. The selector text
+ * is writable. Return 1 on success (SIZE_MAX for no match), 0 for invalid
+ * syntax and -1 for resource failure or interruption. */
+int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
+                 const sb_selector_query *query, size_t *found);
+
 int sb_style_document(sb_document *doc);
 int sb_style_for_viewport(sb_document *doc, int width, int zoom);
 int sb_build_layout(sb_layout *layout, const sb_document *doc);
