@@ -1011,14 +1011,25 @@ static int value(int prop, const char *s, int *out) {
             (prop == MAX_HEIGHT && eq_ascii(s, "none"))) {
             *out = 0; return 1;
         }
+    }
+    if (prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
+        prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT) {
         bool negative = *s == '-';
         const char *percentage = (*s == '+' || *s == '-') ? s + 1 : s;
         int hundredths;
         if (percentage_hundredths(percentage, &hundredths)) {
             if (negative && hundredths) return 0;
-            *out = -(hundredths + 1);
+            if (prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT)
+                *out = -(hundredths + 1);
+            else
+                /* Keep legacy whole-percent encodings; non-whole hundredths
+                 * use the disjoint range interpreted by width resolution. */
+                *out = !hundredths ? INT_MIN : !(hundredths % 100) ? -(hundredths / 100)
+                                                                  : -(1000 + hundredths);
             return 1;
         }
+        /* Invalid percent tokens must not reach the whole-percent fallback. */
+        if (strchr(s, '%')) return 0;
     }
     if (prop == MIN_WIDTH && eq_ascii(s, "inherit")) {
         *out = SIZE_INHERIT;

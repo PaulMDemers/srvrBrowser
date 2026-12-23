@@ -346,11 +346,45 @@ static void check_percentage_heights(void) {
         sb_view_destroy(v);
     }
 }
+static void check_fractional_widths(void) {
+    static const struct { const char *parent, *image; int width; } cases[] = {
+        {"width:200px", "width:12.5%;width:12.501%", 25},
+        {"width:200px", "min-width:12.5%", 25},
+        {"width:200px", "width:40px;max-width:12.5%", 25},
+        {"width:200px", "box-sizing:border-box;width:12.5%;padding:2px;border:1px solid black", 19},
+        {"width:200px;min-width:12.5%", "min-width:inherit", 25}
+    };
+    for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+        char html[512];
+        int length = snprintf(html, sizeof html, "<div style='%s'><img src=x style='%s'></div>",
+                              cases[j].parent, cases[j].image);
+        assert(length > 0 && (size_t)length < sizeof html);
+        sb_view *v = sb_srvrui_create(NULL);
+        assert(v && !sb_view_load_html(v, html, (size_t)length));
+        size_t node = image_node(v);
+        assert(!sb_decode_bmp(&v->doc, &v->doc.nodes[node], bmp, sizeof bmp));
+        assert(!sb_view_layout(v, 450));
+        for (int zoom = 1; zoom <= 2; ++zoom) {
+            assert(!sb_view_set_zoom(v, zoom * 100));
+            size_t i;
+            for (i = 0; i < v->layout.count; ++i) {
+                const sb_command *c = &v->layout.commands[i];
+                if (c->op == SB_IMAGE && c->node == node) {
+                    assert(c->w == cases[j].width * zoom && c->h == cases[j].width * zoom);
+                    break;
+                }
+            }
+            assert(i < v->layout.count);
+        }
+        sb_view_destroy(v);
+    }
+}
 int main(void) {
     check_decode();
     check_page();
     check_minimum_sizes();
     check_percentage_heights();
+    check_fractional_widths();
     for (unsigned scale = 1; scale <= 2; ++scale)
         for (int fit = SB_FIT_FILL; fit <= SB_FIT_COVER; ++fit)
             for (int focused = 0; focused <= 1; ++focused)

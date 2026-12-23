@@ -901,6 +901,41 @@ static void z_index_values(sb_view *view) {
     assert(!sb_style_for_viewport(&doc, 400, 100) && n[1].style.z_index == INT_MAX);
     sb_release(&doc.arena);
 }
+static void fractional_widths(sb_view *view) {
+    sb_node n[6];
+    sb_document doc = {.nodes = n, .count = 6};
+    doc.arena.view = view;
+    node(&n[0], "html", 0); node(&n[1], "div", 0); node(&n[2], "span", 1);
+    node(&n[3], "span", 2); node(&n[4], "style", 0); node(&n[5], NULL, 4);
+    n[4].first = 5;
+    n[1].inline_css = "font-size:12px;min-width:2ch";
+    n[2].inline_css = n[3].inline_css = "min-width:inherit";
+    assert(!sb_style_document(&doc) && n[2].style.min_width_font == 12 && n[3].style.min_width_font == 12);
+    n[1].inline_css = "width:12.50%;min-width:.01%;max-width:999.99%";
+    assert(!sb_style_document(&doc) && n[1].style.width == -2250 && n[1].style.min_width == -1001 &&
+           n[1].style.max_width == -100999 && n[2].style.min_width == -1001 &&
+           n[3].style.min_width == -1001 && !n[2].style.min_width_font && !n[3].style.min_width_font);
+    n[1].inline_css = "width:1000.00%;min-width:+1.00%;max-width:-0.00%";
+    assert(!sb_style_document(&doc) && n[1].style.width == -1000 && n[1].style.min_width == -1 &&
+           n[1].style.max_width == INT_MIN && n[2].style.min_width == -1);
+    n[1].inline_css = "width:17.25%;width:1000.01%;width:17.251%;width:-.01%;width:-+1%;"
+                      "min-width:1.23%;min-width:.001%;min-width:1%junk;"
+                      "max-width:2.34%;max-width:2.341%;max-width:1%%;max-width:bogus";
+    assert(!sb_style_document(&doc) && n[1].style.width == -2725 &&
+           n[1].style.min_width == -1123 && n[1].style.max_width == -1234);
+    n[1].inline_css = "width:fit-content !important;width:12.5%";
+    assert(!sb_style_document(&doc) && n[1].style.fit_content_width && !n[1].style.width);
+    n[1].inline_css = "width:fit-content !important;width:12.5% !important";
+    assert(!sb_style_document(&doc) && !n[1].style.fit_content_width && n[1].style.width == -2250);
+    n[1].inline_css = "width:12.5%;width:2ch;min-width:0%;max-width:0px";
+    assert(!sb_style_document(&doc) && n[1].style.width == (SB_WIDTH_CH | 200) &&
+           n[1].style.min_width == INT_MIN && n[1].style.max_width == INT_MIN);
+    n[1].inline_css = "";
+    n[5].text = "div{width:12.5% !important}@media (min-width:400px){div{width:37.25% !important}}";
+    assert(!sb_style_for_viewport(&doc, 399, 100) && n[1].style.width == -2250);
+    assert(!sb_style_for_viewport(&doc, 400, 100) && n[1].style.width == -4725);
+    sb_release(&doc.arena);
+}
 static void percentage_heights(sb_view *view) {
     sb_node n[6];
     sb_document doc = {.nodes = n, .count = 6};
@@ -934,8 +969,8 @@ static void percentage_heights(sb_view *view) {
     assert(!sb_style_document(&doc) && n[2].style.height == -2 && n[2].style.min_height == -124 &&
            n[2].style.max_height == -100001);
     n[2].inline_css = "height:25%;height:-1%;height:1000.01%;height:1.234%;height:--1%;"
-                      "min-height:4px;min-height:-.01%;max-height:7px;max-height:1001%;"
-                      "max-height:auto";
+                      "min-height:4px;min-height:-.01%;min-height:0.001%;"
+                      "max-height:7px;max-height:1001%;max-height:1%junk;max-height:auto";
     assert(!sb_style_document(&doc) && n[2].style.height == -2501 &&
            n[2].style.min_height == 4 && n[2].style.max_height == 7);
     n[2].inline_css = "height:3% !important;height:4px;min-height:0%;min-height:auto;"
@@ -1065,6 +1100,7 @@ int main(void) {
     minimum_sizes(&view);
     order_values(&view);
     z_index_values(&view);
+    fractional_widths(&view);
     percentage_heights(&view);
     inset_values(&view);
     flex_components(&view);

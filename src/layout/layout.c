@@ -183,22 +183,6 @@ static int measure_effective(sb_layout *l, int size, const char *text, sb_metric
 static int measure(sb_layout *l, int size, const char *text, sb_metrics *m) {
     return measure_effective(l, sb_scaled(l, size), text, m);
 }
-/* Measure at the effective font size so zoom and rounding agree with text.
- * Untagged dimensions and percentage widths retain their normal resolution. */
-static int measure_width(sb_layout *l, int font_size, int value, int available, int *out) {
-    if (value < SB_WIDTH_CH || value >= SB_WIDTH_CH + 0x10000000)
-        return resolved_size(l, value, available, out);
-    sb_metrics zero;
-    if (measure(l, font_size, "0", &zero)) return -1;
-    int64_t width = ((int64_t)(value - SB_WIDTH_CH) * zero.width + 50) / 100;
-    if (width > INT_MAX) return error(l, "layout coordinate overflow");
-    *out = (int)width;
-    return 0;
-}
-static int resolved_width(sb_layout *l, const sb_style *style, int value, int available, int *out) {
-    return measure_width(l, style->font_size, value, available, out);
-}
-
 /* All callers constrain content sizes. Convert border-box limits once,
  * flooring at zero. A conflicting minimum takes precedence over the cap. */
 typedef struct { int min, max; } bounds;
@@ -208,19 +192,6 @@ static int content_limit(int value, int edges) {
 static int constrained(int value, bounds limits) {
     if (value > limits.max) value = limits.max;
     return value < limits.min ? limits.min : value;
-}
-static int width_bounds(sb_layout *l, const sb_style *s, int basis, int edges, bounds *out) {
-    *out = (bounds){0, INT_MAX};
-    if (s->max_width) {
-        if (resolved_width(l, s, s->max_width, basis, &out->max)) return -1;
-        if (s->border_box) out->max = content_limit(out->max, edges);
-    }
-    if (s->min_width) {
-        int font = s->min_width_font ? s->min_width_font : s->font_size;
-        if (measure_width(l, font, s->min_width, basis, &out->min)) return -1;
-        if (s->border_box) out->min = content_limit(out->min, edges);
-    }
-    return 0;
 }
 /* The percentage basis is already zoomed. Round the physical edge,
  * so a half pixel moves toward the greater coordinate even for right
@@ -253,40 +224,83 @@ static bool has_height(int value, int basis) {
 static int64_t snap_edge(int64_t value) {
     return (value + (value >= 0 ? 10000 : -9999)) / 20000;
 }
-/* The containing height is already zoomed. Keep 0% distinct from a
- * definite zero length until we know whether the percentage resolves. */
-static int resolved_height(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
-    if (!percent_height(value)) {
-        *out = value == INT_MIN ? 0 : sb_scaled(l, value);
-        return 0;
-    }
-    if (basis < 0 || value < -100001) return error(l, "invalid percentage height");
-    int64_t size = (int64_t)basis * (-value - 1);
-    if (s->position != SB_ABSOLUTE || !(s->inset_mask & 5u))
-        return signed_coordinate(l, (size + 5000) / 10000, out);
-
-    /* Snap the two physical edges separately. For example, 50% of 55px
-     * paints 28px at the top but 27px when anchored to the bottom.
-     * Integer margins move both edges equally and leave the span intact. */
+/* The percentage basis is already zoomed. Snap both physical edges
+ * independently: 50% of 55px paints 28px at the start, 27px at the end.
+ * Integer margins move both edges equally and leave the span intact. */
+static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int hundredths,
+                           int basis, int edges, int *out) {
+    if (basis < 0 || hundredths < 0 || hundredths > 100000) return error(l, "invalid percentage size");
+    int64_t size = (int64_t)basis * hundredths;
+    unsigned near = vertical ? 0 : 3, far = vertical ? 2 : 1;
+    unsigned mask = s->position == SB_ABSOLUTE ? s->inset_mask : 0;
+    bool first = mask & (1u << near), last = mask & (1u << far);
     int64_t start = 0, end = (int64_t)basis * 10000;
-    for (unsigned i = 0; i <= 2; i += 2) {
-        if (!(s->inset_mask & (1u << i))) continue;
+    for (unsigned side = 0; side < 2; ++side) {
+        unsigned i = side ? far : near;
+        if (!(mask & (1u << i))) continue;
         int64_t inset = (int64_t)basis * s->inset[i];
         if (!(s->inset_percent & (1u << i))) {
             int px;
             if (scaled_inset(l, s, i, basis, &px)) return -1;
             inset = (int64_t)px * 10000;
         }
-        if (i == 0) start = inset;
-        else end -= inset;
+        if (side) end -= inset;
+        else start = inset;
+    }
+    bool center = first && last && s->margin[near] == SB_MARGIN_AUTO && s->margin[far] == SB_MARGIN_AUTO;
+    bool trailing = last && (!first || s->margin[near] == SB_MARGIN_AUTO);
+    if (!vertical && s->position != SB_ABSOLUTE) {
+        center = !s->float_side && s->margin[3] == SB_MARGIN_AUTO && s->margin[1] == SB_MARGIN_AUTO;
+        trailing = s->float_side == SB_FLOAT_RIGHT || (!s->float_side && s->margin[3] == SB_MARGIN_AUTO);
     }
     int64_t origin = 2 * start;
-    if ((s->inset_mask & 4u) && (!(s->inset_mask & 1u) || s->margin[0] == SB_MARGIN_AUTO)) {
-        if ((s->inset_mask & 1u) && s->margin[2] == SB_MARGIN_AUTO)
-            origin = start + end - size - (s->border_box ? 0 : (int64_t)edges * 10000);
-        else origin = 2 * (end - size);
-    }
+    if (center) {
+        int64_t spare = end - start - size - (s->border_box ? 0 : (int64_t)edges * 10000);
+        if (vertical || spare > 0) origin += spare;
+    } else if (trailing) origin = 2 * (end - size);
     return signed_coordinate(l, snap_edge(origin + 2 * size) - snap_edge(origin), out);
+}
+/* Keep 0% distinct from a definite zero length until the containing
+ * height is known. */
+static int resolved_height(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
+    if (percent_height(value))
+        return percentage_span(l, s, true, -value - 1, basis, edges, out);
+    *out = value == INT_MIN ? 0 : sb_scaled(l, value);
+    return 0;
+}
+static int width_hundredths(int value) {
+    return value < -1000 ? -value - 1000 : -value * 100;
+}
+/* Measure character widths at the effective font size. An inherited
+ * min-width in ch keeps the original font size. */
+static int measure_width(sb_layout *l, const sb_style *s, int value, int available,
+                         int edges, int font_size, int *out) {
+    if (value < 0 && value != INT_MIN)
+        return percentage_span(l, s, false, width_hundredths(value), available, edges, out);
+    if (value < SB_WIDTH_CH || value >= SB_WIDTH_CH + 0x10000000)
+        return resolved_size(l, value, available, out);
+    sb_metrics zero;
+    if (measure(l, font_size, "0", &zero)) return -1;
+    int64_t width = ((int64_t)(value - SB_WIDTH_CH) * zero.width + 50) / 100;
+    if (width > INT_MAX) return error(l, "layout coordinate overflow");
+    *out = (int)width;
+    return 0;
+}
+static int resolved_width(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
+    return measure_width(l, s, value, basis, edges, s->font_size, out);
+}
+static int width_bounds(sb_layout *l, const sb_style *s, int basis, int edges, bounds *out) {
+    *out = (bounds){0, INT_MAX};
+    if (s->max_width) {
+        if (resolved_width(l, s, s->max_width, basis, edges, &out->max)) return -1;
+        if (s->border_box) out->max = content_limit(out->max, edges);
+    }
+    if (s->min_width) {
+        int font = s->min_width_font ? s->min_width_font : s->font_size;
+        if (measure_width(l, s, s->min_width, basis, edges, font, &out->min)) return -1;
+        if (s->border_box) out->min = content_limit(out->min, edges);
+    }
+    return 0;
 }
 static int height_bounds(sb_layout *l, const sb_style *s, int basis, int edges, bounds *out) {
     *out = (bounds){0, INT_MAX};
@@ -1110,7 +1124,7 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int h
     if (box_edges(l, s, available, padding, &horizontal, &vertical)) return -1;
     if (auto_w) *w = sb_scaled(l, n->image_width);
     else {
-        if (resolved_width(l, s, width, available, w)) return -1;
+        if (resolved_width(l, s, width, available, horizontal, w)) return -1;
         if (s->border_box) *w = *w > horizontal ? *w - horizontal : 0;
     }
     if (auto_h) *h = sb_scaled(l, n->image_height);
@@ -1202,7 +1216,7 @@ static int avoid_floats(flow *f, const sb_style *s, int *x, int *width, int *y) 
     if (box_margins(f->layout, s, *width, margins)) return -1;
     int ml = margins[3], mr = margins[1];
     if (box_edges(f->layout, s, *width, padding, &edges, &vertical)) return -1;
-    if (s->width && resolved_width(f->layout, s, s->width, *width, &required)) return -1;
+    if (s->width && resolved_width(f->layout, s, s->width, *width, edges, &required)) return -1;
     bounds limits;
     if (width_bounds(f->layout, s, *width, edges, &limits)) return -1;
     if (s->border_box) required = content_limit(required, edges);
@@ -1433,7 +1447,7 @@ static int children(flow *f, size_t node) {
                 sb_metrics m;
                 int padding = sb_scaled(f->layout, 6);
                 if (n->style.width) {
-                    if (resolved_width(f->layout, &n->style, n->style.width, f->width, &width)) return -1;
+                    if (resolved_width(f->layout, &n->style, n->style.width, f->width, 0, &width)) return -1;
                 } else if (n->button) {
                     char label[516];
                     int horizontal = sb_scaled(f->layout, 12);
@@ -1752,7 +1766,7 @@ done:
     sb_release(&scratch);
     return result;
 }
-static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_item *item) {
+static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_item *item, int *fraction) {
     const sb_style *s = &f->doc->nodes[node].style;
     int edge, vertical, padding[4], margins[4];
     if (box_edges(f->layout, s, f->width, padding, &edge, &vertical) ||
@@ -1771,7 +1785,7 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         else if (fit_auto_width(f, node, f->width, f->width, base)) return -1;
     } else {
         if (basis == INT_MIN + 1) basis = INT_MIN;
-        if (resolved_width(f->layout, s, basis, f->width, base)) return -1;
+        if (resolved_width(f->layout, s, basis, f->width, edge, base)) return -1;
         if (s->border_box) *base = content_limit(*base, edge);
     }
     bounds limits;
@@ -1779,7 +1793,7 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
     if (auto_min && min_text) {
         if (s->width) {
             int specified;
-            if (resolved_width(f->layout, s, s->width, f->width, &specified)) return -1;
+            if (resolved_width(f->layout, s, s->width, f->width, edge, &specified)) return -1;
             if (s->border_box) specified = content_limit(specified, edge);
             if (min_text > specified) min_text = specified;
         }
@@ -1790,6 +1804,11 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
     if (item) {
         item->raw = raw;
         item->limits = limits;
+        if (basis < 0 && basis != INT_MIN && raw == *base) {
+            int64_t exact = (int64_t)f->width * width_hundredths(basis);
+            if (s->border_box) exact -= (int64_t)edge * 10000;
+            if (exact > 0) *fraction = (int)(exact - (int64_t)raw * 10000);
+        }
     }
     return 0;
 }
@@ -2129,6 +2148,7 @@ static int flex_children(flow *f, size_t node) {
     const sb_node *container = &f->doc->nodes[node];
     const sb_style *style = &container->style;
     int gap = f->column_gap, row_gap = f->row_gap;
+    int remainder = 0;
     flex_line *lines = NULL, *line = NULL;
     flex_item **tail = NULL;
     size_t count = 0;
@@ -2151,9 +2171,14 @@ static int flex_children(flow *f, size_t node) {
         flex_item *item = sb_alloc(&f->layout->arena, sizeof *item);
         if (!item) return -1;
         item->node = i;
-        if (flex_item_sizes(f, i, &item->extra, &item->base, item)) return -1;
+        int fraction = 0;
+        if (flex_item_sizes(f, i, &item->extra, &item->base, item, &fraction)) return -1;
+        /* Break on the unrounded sum. Two halves of an odd width fit
+         * exactly, even when each item would round up in isolation. */
         int64_t outer = (int64_t)item->extra + item->base;
-        if (!line || (style->flex_wrap && line->fixed + gap + outer > f->width)) {
+        if (!line || (style->flex_wrap &&
+            (line->fixed + gap + outer - f->width) * 10000 + remainder + fraction > 0)) {
+            remainder = 0;
             flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
             if (!next) return -1;
             if (line) line->next = next;
@@ -2161,6 +2186,18 @@ static int flex_children(flow *f, size_t node) {
             line = next;
             tail = &line->items;
             ++count;
+        }
+        /* Snap the cumulative edge in physical coordinates. Carry only
+         * the subpixel remainder into the next item on this line. */
+        if (fraction) {
+            int sum = remainder + fraction;
+            int shift = (int)(style->flex_reverse ? -snap_edge(-2 * sum) : snap_edge(2 * sum));
+            int64_t adjusted = (int64_t)item->base + shift;
+            if (adjusted >= item->limits.min && adjusted <= item->limits.max) {
+                item->base = item->raw = (int)adjusted;
+                outer += shift;
+                remainder = sum - shift * 10000;
+            }
         }
         if (line->count >= (UINT64_MAX - 1) / 2) return error(f->layout, "flex row too large");
         *tail = item; tail = &item->next;
@@ -2287,7 +2324,7 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
             int extra, base, outer;
             flow intrinsic = *f;
             intrinsic.width = 0;
-            if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL) ||
+            if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL) ||
                 nonnegative_size(f->layout, (int64_t)extra + base, &outer)) return -1;
             if (outer > largest) largest = outer;
             if (floats && add(f->layout, preferred, outer, &preferred)) return -1;
@@ -2625,7 +2662,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     } else if (forced_content_width >= 0) {
         inner_width = forced_content_width;
     } else if (style->width) {
-        if (resolved_width(l, style, style->width, percentage_basis, &specified)) return -1;
+        if (resolved_width(l, style, style->width, percentage_basis, horizontal, &specified)) return -1;
         inner_width = style->border_box ? (specified > horizontal ? specified - horizontal : 0) : specified;
     } else {
         int64_t remaining = (int64_t)width - ml - mr - (int64_t)horizontal;
@@ -2638,7 +2675,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     }
     if (add(l, inner_width, horizontal, &outer_width)) return -1;
     if (nonnegative_size(l, (int64_t)width - ml - mr - outer_width, &extra)) return -1;
-    if (style->margin[3] == SB_MARGIN_AUTO && style->margin[1] == SB_MARGIN_AUTO) ml += extra / 2;
+    if (style->margin[3] == SB_MARGIN_AUTO && style->margin[1] == SB_MARGIN_AUTO) ml += (int)centered_offset(extra);
     else if (style->margin[3] == SB_MARGIN_AUTO) ml += extra;
     /* Lay out off-page boxes at a nonnegative origin. Translate their
      * entire command range together, keeping nested clips in sync. */

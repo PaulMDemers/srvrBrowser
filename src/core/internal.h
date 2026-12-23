@@ -73,7 +73,9 @@ typedef struct {
     uint8_t border_transparency;
     bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
     bool border_box, overflow_wrap;
-    /* 0 means auto/unconstrained, positive px or tagged ch, negative percent, INT_MIN zero. */
+    /* 0 auto/unconstrained, positive px or tagged ch, INT_MIN zero.
+     * Widths use -1..-1000 for whole percentages. Fractions use
+     * -(1000 + hundredths of a percent). */
     int width, min_width, max_width, min_width_font;
     /* 0 auto/none, INT_MIN zero px, positive px, -(1 + hundredths of a percent). */
     int height, min_height, max_height;

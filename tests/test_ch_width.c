@@ -100,6 +100,30 @@ static void minimum_widths(void) {
     sb_view_destroy(v);
 }
 
+static void fractional_control_widths(void) {
+    static const char html[] =
+        "<div style='width:400px'><input id=percent style='width:12.5%'></div>"
+        "<div style='width:400px'><input id=minpercent style='width:1px;min-width:25.25%'></div>"
+        "<div style='width:400px'><input id=maxpercent style='width:200px;max-width:12.5%'></div>"
+        "<div style='width:400px'><select id=choice style='width:33.33%'><option>One</option></select></div>"
+        "<div style='width:400px'><button id=button style='width:12.5%'>Go</button></div>";
+    metric_context context = {0};
+    sb_view *v = sb_view_create(metrics, &context, NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1) && !sb_view_layout(v, 800));
+    assert(command_width(v, "percent", SB_FIELD) == 50);
+    assert(command_width(v, "minpercent", SB_FIELD) == 101);
+    assert(command_width(v, "maxpercent", SB_FIELD) == 50);
+    assert(command_width(v, "choice", SB_CHOICE) == 133);
+    assert(command_width(v, "button", SB_BUTTON) == 50);
+    assert(!sb_view_set_zoom(v, 200) && !sb_view_layout(v, 1600));
+    assert(command_width(v, "percent", SB_FIELD) == 100);
+    assert(command_width(v, "minpercent", SB_FIELD) == 202);
+    assert(command_width(v, "maxpercent", SB_FIELD) == 100);
+    assert(command_width(v, "choice", SB_CHOICE) == 267);
+    assert(command_width(v, "button", SB_BUTTON) == 100);
+    sb_view_destroy(v);
+}
+
 int main(void) {
     static const char page[] =
         "<style>div{font-size:16px;height:10px}"
@@ -149,6 +173,7 @@ int main(void) {
     sb_view_destroy(v);
     replaced_widths();
     minimum_widths();
+    fractional_control_widths();
     puts("ch width tests passed");
     return 0;
 }

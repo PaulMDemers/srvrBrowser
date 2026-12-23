@@ -31,7 +31,7 @@ static void check_page(sb_view *v, int width, int page) {
     int left[130] = {0}, right[130] = {width};
     int depth = 0, links = 0, heading = 0, stations = 0, items = 0, log_lines = 0;
     int column = width - 24 > 620 ? 620 : width - 24;
-    int edge = (width - column) / 2;
+    int edge = (width - column + 1) / 2;
     const sb_command *first_station = NULL;
     const sb_command *entries[4];
     int cells = 0;
@@ -51,7 +51,13 @@ static void check_page(sb_view *v, int width, int page) {
                 ++heading;
             } else if (!strcmp(node->classes, "station")) {
                 if (width < 600) {
-                    assert(c->w == (column - 34) * 94 / 100 - 24);
+                    /* The centered 94% border box spans 3%..97% of the
+                     * main content box. Snap each edge independently,
+                     * then remove its 2px border and 10px padding. */
+                    int inner = column - 34, origin = edge + 17;
+                    int near = origin + (3 * inner + 50) / 100 + 12;
+                    int far = origin + (97 * inner + 50) / 100 - 12;
+                    assert(c->x == near && c->x + c->w == far);
                     if (first_station)
                         assert(c->x == first_station->x && c->y > first_station->y + first_station->h);
                 } else {
@@ -122,7 +128,7 @@ static void paint(sb_view *v, const char *page, int width, const char *dir) {
     struct desk_canvas canvas;
     assert(pixels && !desk_canvas_init_scaled(&canvas, pixels, width, height, width, 1));
     assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){0, 0, width, height}, 0));
-    int edge = width > 644 ? (width - 620) / 2 : 12;
+    int edge = width > 644 ? (width - 620 + 1) / 2 : 12;
     assert(pixels[12 * width + edge] == 0xcad1db);
     assert(pixels[13 * width + edge + 1] == 0xffffff);
     assert(pixels[12 * width + edge - 1] == 0xedf0f3);
