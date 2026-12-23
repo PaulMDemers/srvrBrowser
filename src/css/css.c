@@ -88,6 +88,8 @@ enum {
     COLUMN_GAP,
     GRID_COLUMNS,
     GRID_ROWS,
+    GRID_AUTO_ROWS,
+    GRID_AUTO_COLUMN,
     FLEX_GROW,
     FLEX_SHRINK,
     FLEX_BASIS,
@@ -154,7 +156,8 @@ enum {
     FLEX_SHORTHAND,
     OBJECT_POSITION,
     GAP_SHORTHAND,
-    GRID_SHORTHAND
+    GRID_SHORTHAND,
+    GRID_TEMPLATE_SHORTHAND
 };
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -1164,10 +1167,12 @@ static int property(const char *s) {
                  {"gap", GAP_SHORTHAND},
                  {"row-gap", ROW_GAP},
                  {"column-gap", COLUMN_GAP},
-                 {"grid-template", GRID_SHORTHAND},
+                 {"grid-template", GRID_TEMPLATE_SHORTHAND},
                  {"grid", GRID_SHORTHAND},
                  {"grid-template-columns", GRID_COLUMNS},
                  {"grid-template-rows", GRID_ROWS},
+                 {"grid-auto-rows", GRID_AUTO_ROWS},
+                 {"grid-auto-columns", GRID_AUTO_COLUMN},
                  {"flex", FLEX_SHORTHAND},
                  {"flex-grow", FLEX_GROW},
                  {"flex-shrink", FLEX_SHRINK},
@@ -1618,6 +1623,33 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return -1;
     return 0;
 }
+/* Nonnegative absolute or percentage track size, including signed zero. */
+static int grid_fixed_track(const char **cursor, int32_t *out) {
+    const char *p = *cursor, *end;
+    bool negative = *p == '-';
+    if (*p == '+' || *p == '-') ++p;
+    if (*p == '+' || *p == '-') return 0;
+    int percent;
+    if (percentage_hundredths_end(p, &end, &percent)) {
+        if (negative && percent) return 0;
+        *out = SB_GRID_PERCENT + percent;
+        p = end;
+    } else {
+        int64_t num, den;
+        if (sb_css_absolute(&p, 32767, &num, &den)) {
+            if (negative && num) return 0;
+            int pixels = (int)((num + den / 2) / den);
+            *out = pixels ? -pixels : SB_GRID_ZERO;
+        } else {
+            int zero;
+            if (!flex_factor_end(p, &end, &zero) || zero) return 0;
+            *out = SB_GRID_ZERO;
+            p = end;
+        }
+    }
+    *cursor = p;
+    return 1;
+}
 /* Fractional fr weights, negative fixed pixel lengths and tagged percentages. */
 static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
     const char *start = *cursor, *p = start, *end;
@@ -1625,25 +1657,7 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
     if (css_word(&p, "minmax") && *p == '(') {
         ++p;
         while (ws(*p)) ++p;
-        bool negative = *p == '-';
-        if (*p == '+' || *p == '-') ++p;
-        if (*p == '+' || *p == '-') return 0;
-        int percent;
-        int64_t num, den;
-        if (percentage_hundredths_end(p, &end, &percent)) {
-            if (negative && percent) return 0;
-            *minimum = SB_GRID_PERCENT + percent;
-            p = end;
-        } else if (sb_css_absolute(&p, 32767, &num, &den)) {
-            if (negative && num) return 0;
-            int pixels = (int)((num + den / 2) / den);
-            *minimum = pixels ? -pixels : SB_GRID_ZERO;
-        } else {
-            int zero;
-            if (!flex_factor_end(p, &end, &zero) || zero) return 0;
-            *minimum = SB_GRID_ZERO;
-            p = end;
-        }
+        if (!grid_fixed_track(&p, minimum)) return 0;
         while (ws(*p)) ++p;
         if (*p++ != ',') return 0;
         while (ws(*p)) ++p;
@@ -1761,7 +1775,32 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
     } else if (!grid_parse(text, tracks, &count)) return 0;
     return set_declaration(a, first, prop, count, imp, tracks);
 }
-static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp) {
+/* Fixed implicit tracks preserve the distinction between zero px and 0%. */
+static int grid_auto_track(const char **cursor, int32_t *out) {
+    const char *p = *cursor;
+    if (!grid_fixed_track(&p, out) || (*p && !ws(*p))) return 0;
+    *cursor = p;
+    return 1;
+}
+static int grid_auto_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
+    int32_t tracks[2 * SB_GRID_COLUMNS] = {0};
+    int count = 0;
+    if (eq_ascii(text, "inherit")) count = -1;
+    else if (!eq_ascii(text, "auto") && !eq_ascii(text, "initial") && !eq_ascii(text, "unset")) {
+        const char *p = text;
+        while (*p) {
+            if (count == (prop == GRID_AUTO_COLUMN ? 1 : SB_GRID_COLUMNS) ||
+                !grid_auto_track(&p, &tracks[count])) return 0;
+            ++count;
+            while (ws(*p)) ++p;
+        }
+        if (!count) return 0;
+    }
+    if (prop == GRID_AUTO_COLUMN)
+        return set_declaration(a, first, prop, count < 0 ? INT_MAX : count ? tracks[0] : 0, imp, NULL);
+    return set_declaration(a, first, prop, count, imp, tracks);
+}
+static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool reset_auto) {
     int32_t rows[2 * SB_GRID_COLUMNS], columns[2 * SB_GRID_COLUMNS];
     int row_count, column_count;
     if (eq_ascii(text, "none") || eq_ascii(text, "initial") || eq_ascii(text, "unset") ||
@@ -1778,6 +1817,11 @@ static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp) {
     }
     if (set_declaration(a, first, GRID_ROWS, row_count, imp, rows) ||
         set_declaration(a, first, GRID_COLUMNS, column_count, imp, columns)) return -1;
+    if (reset_auto) {
+        int32_t empty[2 * SB_GRID_COLUMNS] = {0};
+        if (set_declaration(a, first, GRID_AUTO_ROWS, row_count < 0 ? -1 : 0, imp, empty) ||
+            set_declaration(a, first, GRID_AUTO_COLUMN, column_count < 0 ? INT_MAX : 0, imp, NULL)) return -1;
+    }
     return 0;
 }
 static decl *declarations(sb_arena *a, char *s, int *failed) {
@@ -1811,9 +1855,12 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                  p == GAP_SHORTHAND) &&
                 shorthand(a, &first, p, v, imp))
                 *failed = 1;
-            else if (p == GRID_SHORTHAND && grid_shorthand(a, &first, v, imp))
+            else if ((p == GRID_SHORTHAND || p == GRID_TEMPLATE_SHORTHAND) &&
+                     grid_shorthand(a, &first, v, imp, p == GRID_SHORTHAND))
                 *failed = 1;
             else if ((p == GRID_COLUMNS || p == GRID_ROWS) && grid_value(a, &first, p, v, imp))
+                *failed = 1;
+            else if ((p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN) && grid_auto_value(a, &first, p, v, imp))
                 *failed = 1;
             else if (p == ORDER && eq_ascii(v, "inherit")) {
                 if (set_order_declaration(a, &first, 0, imp, true)) *failed = 1;
@@ -1839,6 +1886,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_INHERIT))
                     *failed = 1;
             } else if (p >= 0 && p < PROPERTIES && p != GRID_COLUMNS && p != GRID_ROWS &&
+                     p != GRID_AUTO_ROWS && p != GRID_AUTO_COLUMN &&
                      p != BACKGROUND_IMAGE && p != ORDER && p != Z_INDEX &&
                      value(p, v, &n) && set_declaration(a, &first, p, n, imp, NULL))
                 *failed = 1;
@@ -2892,6 +2940,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->grid_row_count = d->value < 0 ? (parent ? parent->grid_row_count : 0) : (uint8_t)d->value;
             memcpy(s->grid_rows, d->value < 0 && parent ? parent->grid_rows : d->tracks, sizeof(s->grid_rows));
             memcpy(s->grid_row_min, d->value < 0 && parent ? parent->grid_row_min : d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_row_min));
+            break;
+        case GRID_AUTO_ROWS:
+            s->grid_auto_row_count = d->value < 0 ? (parent ? parent->grid_auto_row_count : 0) : (uint8_t)d->value;
+            memcpy(s->grid_auto_rows, d->value < 0 && parent ? parent->grid_auto_rows : d->tracks,
+                   sizeof(s->grid_auto_rows));
+            break;
+        case GRID_AUTO_COLUMN:
+            s->grid_auto_column = d->value == INT_MAX ? (parent ? parent->grid_auto_column : 0) : d->value;
             break;
         case FLEX_GROW:
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;

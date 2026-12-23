@@ -53,6 +53,8 @@ typedef struct {
     int32_t grid_columns[SB_GRID_COLUMNS]; /* fixed-point fr, negative CSS px, or tagged hundredths of percent */
     int32_t grid_rows[SB_GRID_COLUMNS]; /* fixed-point fr, negative CSS px, or tagged hundredths of percent */
     int32_t grid_column_min[SB_GRID_COLUMNS], grid_row_min[SB_GRID_COLUMNS]; /* 0 absent, SB_GRID_ZERO, negative px, or tagged percent */
+    int32_t grid_auto_rows[SB_GRID_COLUMNS], grid_auto_column;
+    uint8_t grid_auto_row_count;
     bool gap_percent, row_gap_percent;
     int row_gap;
     int order;

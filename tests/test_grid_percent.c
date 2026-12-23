@@ -84,13 +84,14 @@ static void zero_overflow_and_indefinite(void) {
     assert(fill(view,"c")->y == 0 && fill(view,"c")->h == 120);
     assert(fill(view,"d")->x == 150 && fill(view,"d")->w == 0 && fill(view,"d")->h == 120);
     sb_view_destroy(view);
-    /* An indefinite percentage row is initially intrinsic/auto. */
+    /* The children supply a 30px intrinsic height. The second row then
+     * starts halfway down, even though the first item is just 10px. */
     const char *auto_rows = "<div style='display:grid;width:50px;grid-template-columns:50px;"
         "grid-template-rows:50% 50%'><div id=a style='height:10px;background:#aa0000'></div>"
         "<div id=b style='height:20px;background:#aa0000'></div></div>";
     view = page(auto_rows);
     assert(fill(view,"a")->y == 0 && fill(view,"a")->h == 10 &&
-           fill(view,"b")->y == 10 && fill(view,"b")->h == 20);
+           fill(view,"b")->y == 15 && fill(view,"b")->h == 20);
     sb_view_destroy(view);
 }
 /* Centering is applied before cumulative track edges are snapped. */
