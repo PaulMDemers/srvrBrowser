@@ -3819,20 +3819,26 @@ static int column_basis(flow *f, const sb_style *s, int edges, int margins[4], b
  * ordinary and deferred-output paths use the same basis and minimum rules. */
 static int measure_column_item(flow *f, const sb_node *container, size_t node,
                                const flex_line *line, int remainder, flex_item *item,
-                               int *fraction, int *advance, int *outer) {
+                               int *fraction, int *advance, int *outer, bool cyclic_cross) {
     const sb_style *s = &f->doc->nodes[node].style;
     const sb_style *style = &container->style;
     int forced = -1, base, padding[4], horizontal, edge, margins[4];
     bounds limits;
     item->node = node;
     item->align = item_alignment(style, s);
-    if (!s->width && (s->fit_content_width || style->flex_wrap || item->align != SB_ITEM_STRETCH ||
-                      s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) &&
-        fit_auto_width(f, node, f->width, f->width, &forced)) return -1;
     if (box_edges(f->layout, s, f->width, padding, &horizontal, &edge) ||
         box_margins(f->layout, s, f->width, margins) ||
         height_bounds(f->layout, s, f->child_height, edge, &limits) ||
         column_basis(f, s, edge, margins, limits, line, remainder, &base, fraction)) return -1;
+    if (!s->width && (s->fit_content_width || style->flex_wrap || item->align != SB_ITEM_STRETCH ||
+                      s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO)) {
+        bool cyclic = cyclic_cross && base == CONTENT_BASIS;
+        int track = cyclic ? 0 : f->width;
+        /* The parent width is itself intrinsic here; percentage descendants
+         * must not use it to make the content basis definite. */
+        if (cyclic) forced = 0;
+        if (fit_auto_width(f, node, track, f->width, &forced)) return -1;
+    }
     item->first = f->layout->count;
     if (block(f->layout, f->doc, node, f->x, f->width, f->y, &item->bottom,
               NULL, 0, f->width, f->child_height, forced, base, &item->box, NULL, f)) return -1;
@@ -3842,15 +3848,21 @@ static int measure_column_item(flow *f, const sb_node *container, size_t node,
     if (!s->min_height && (!s->clip_overflow || s->overflow_clip_only)) {
         limits.min = item->box.natural_height;
         const sb_node *n = &f->doc->nodes[node];
-        if (s->ratio_width && !s->width && s->height > 0 && !n->first &&
+        if (s->ratio_width && !s->width && s->height > 0 && (!n->first || cyclic_cross) &&
             strcmp(n->tag, "img") && !sb_control_node(n) &&
             (s->min_width >= 0 || s->min_width == INT_MIN) && s->min_width < SB_WIDTH_CH) {
             bounds cross;
             int transferred;
             /* For border-box ratios, zero cross content still includes its
              * padding and borders when transferred to the main axis. */
-            if (width_bounds(f->layout, s, f->width, horizontal, &cross) ||
-                aspect_transfer(f->layout, s, true, cross.min, horizontal, edge, &transferred)) return -1;
+            if (width_bounds(f->layout, s, f->width, horizontal, &cross)) return -1;
+            if (n->first && !s->min_width) {
+                int content_minimum = 0;
+                if (fit_auto_width(f, node, 0, f->width, &content_minimum)) return -1;
+                content_minimum = constrained(content_minimum, cross);
+                if (cross.min < content_minimum) cross.min = content_minimum;
+            }
+            if (aspect_transfer(f->layout, s, true, cross.min, horizontal, edge, &transferred)) return -1;
             if (limits.min < transferred) limits.min = transferred;
         }
         if (has_height(s->height, f->child_height)) {
@@ -3947,7 +3959,7 @@ static int flex_columns_relayout(flow *f, const sb_node *container) {
         if (!item) goto fail;
         int fraction, advance, outer;
         if (measure_column_item(&probe, container, i, line, remainder, item,
-                                &fraction, &advance, &outer)) goto fail;
+                                &fraction, &advance, &outer, !definite)) goto fail;
         if (!line || (style->flex_wrap && definite &&
                       exceeds_line(line, f->row_gap, advance, height, remainder, fraction))) {
             remainder = 0;
@@ -4034,7 +4046,7 @@ static int flex_columns(flow *f, const sb_node *container) {
         if (!item) return -1;
         int fraction, advance, outer;
         if (measure_column_item(f, container, i, line, remainder, item,
-                                &fraction, &advance, &outer)) return -1;
+                                &fraction, &advance, &outer, false)) return -1;
         if (!line || (style->flex_wrap && (definite || has_height(style->max_height, f->height_basis)) &&
                       exceeds_line(line, gap, advance, limit, remainder, fraction))) {
             remainder = 0;
