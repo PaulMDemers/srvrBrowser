@@ -281,6 +281,45 @@ static int run_intrinsic_margin(int mode, int zoom, int density) {
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
+static int run_intrinsic_edges(int border_box, int zoom, int density) {
+    char html[768];
+    snprintf(html, sizeof html, "<!doctype html><style>body{margin:0;background:white}"
+        "#g{display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
+        "height:80px;gap:10px;background:red}a{display:block;aspect-ratio:1;height:50px;"
+        "min-height:0;flex:1 1 40px;margin:5px;padding:5px;border:2px solid black;"
+        "background:green;%s}</style><div id=g><a href=one></a><a href=two></a></div>",
+        border_box ? "box-sizing:border-box" : "");
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,strlen(html)) ||
+       sb_view_set_zoom(view,zoom*100) || sb_view_layout(view,190*zoom)){
+        if(view)sb_view_destroy(view);return 1;
+    }
+    int width=190*zoom,height=85*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;
+        int left=dx>=5 && dx<75 ? 5 : dx>=95 && dx<165 ? 95 : -1;
+        const char *target=left>=0 && dy>=5 && dy<75 ? (left==5 ? "one" : "two") : NULL;
+        int border=target && (dx<left+2 || dx>=left+68 || dy<7 || dy>=73);
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : target ? (border ? 0 : 0x008000) :
+                          dx<(border_box ? 130 : 158) && dy<80 ? 0xff0000 : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width){size_t hit=sb_view_link_at(view,x,y);
+            if(target ? (!hit || strcmp(sb_view_link_href(view,hit),target)) : hit!=0)errors++;
+        }
+    }
+    printf("intrinsic-edges border-box=%d zoom=%d density=%d %s errors=%zu\n",border_box,zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
 static int run_content_basis_ratio(int mode, int zoom, int density) {
     const char *align[] = {"flex-start", "center", "flex-end", "stretch", "stretch", "stretch"};
     const char *item[] = {
@@ -473,6 +512,7 @@ int main(void) {
     for (int z=1; z<=2; ++z) failures+=run_text_case(z);
     for (int zoom=1; zoom<=2; ++zoom) for (int density=1; density<=2; ++density) {
         for(int mode=0;mode<4;mode++)failures+=run_intrinsic_margin(mode,zoom,density);
+        for(int mode=0;mode<2;mode++)failures+=run_intrinsic_edges(mode,zoom,density);
         for(int mode=0;mode<6;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
         for(int mode=0;mode<10;mode++)failures+=run_intrinsic_columns(mode,zoom,density);
         failures+=run_overlap_case(zoom,density);
