@@ -4395,42 +4395,54 @@ static int parse_group(sb_arena *a, char *prelude, selector selectors[SELECTOR_L
     return valid ? selector_count : 0;
 }
 
-enum { LAYER_LIMIT = 64, LAYER_INLINE = -1 };
-typedef struct { const char *name; size_t length; } layer_name;
+enum { LAYER_LIMIT = 64, LAYER_DEPTH = 16, LAYER_INLINE = -1 };
+typedef struct { const char *name; size_t length; int parent, depth; } layer_name;
 typedef struct { layer_name names[LAYER_LIMIT]; int count; } layer_registry;
+typedef struct { layer_name parts[LAYER_LIMIT]; int ends[LAYER_LIMIT], count, part_count; } layer_paths;
 
-/* Parse and validate the entire list before registering any layer, so an
- * invalid statement cannot change the order of later valid declarations. */
-static int layer_names(sb_arena *arena, char *text, bool list, layer_name names[], int *count) {
+/* Validate all names before registering any, so malformed statements do not
+ * change order. Comments disappear between tokens; whitespace around a dot
+ * is invalid in a layer name. */
+static int layer_names(sb_arena *arena, char *text, bool list, layer_paths *paths) {
     size_t length = strlen(text), cursor = 0;
     if (arena->view->style_budget)
         for (size_t i = 0; i < length; i += 64)
             if (style_charge(arena->view, arena->view->style_budget)) return -1;
-    *count = 0;
+    memset(paths, 0, sizeof *paths);
     for (;;) {
         selector_trivia(text, length, &cursor, NULL);
-        if (*count == LAYER_LIMIT) return sb_fail(arena->view, "CSS layer limit exceeded");
-        layer_name *name = &names[(*count)++];
-        int parsed = selector_name(arena, text, length, &cursor, &name->name, &name->length);
-        if (parsed == -2) return -1;
-        if (parsed <= 0) return 0;
-        static const char *const reserved[] = {"initial", "inherit", "unset", "revert", "revert-layer", "default"};
-        for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; ++i) {
-            size_t n = strlen(reserved[i]), j = 0;
-            if (n != name->length) continue;
-            while (j < n && ascii_lower((unsigned char)name->name[j]) == reserved[i][j]) ++j;
-            if (j == n) return 0;
+        int depth = 0;
+        for (;;) {
+            if (paths->part_count == LAYER_LIMIT) return sb_fail(arena->view, "CSS layer limit exceeded");
+            if (++depth > LAYER_DEPTH) return sb_fail(arena->view, "CSS layer depth limit exceeded");
+            layer_name *name = &paths->parts[paths->part_count++];
+            int parsed = selector_name(arena, text, length, &cursor, &name->name, &name->length);
+            if (parsed == -2) return -1;
+            if (parsed <= 0) return 0;
+            static const char *const reserved[] = {"initial", "inherit", "unset", "revert", "revert-layer"};
+            for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; ++i) {
+                size_t n = strlen(reserved[i]), j = 0;
+                if (n != name->length) continue;
+                while (j < n && ascii_lower((unsigned char)name->name[j]) == reserved[i][j]) ++j;
+                if (j == n) return 0;
+            }
+            cursor = selector_comments_end(text, length, cursor);
+            if (cursor == length || text[cursor] != '.') break;
+            cursor = selector_comments_end(text, length, cursor + 1);
         }
+        paths->ends[paths->count++] = paths->part_count;
         selector_trivia(text, length, &cursor, NULL);
         if (cursor == length) return 1;
         if (!list || text[cursor++] != ',') return 0;
     }
 }
 
-static int layer_register(sb_arena *arena, layer_registry *layers, layer_name name) {
+static int layer_register(sb_arena *arena, layer_registry *layers, int parent, layer_name name) {
+    int depth = parent ? layers->names[parent - 1].depth + 1 : 1;
+    if (depth > LAYER_DEPTH) return sb_fail(arena->view, "CSS layer depth limit exceeded");
     for (int i = 0; i < layers->count; ++i) {
         if (arena->view->style_budget && style_charge(arena->view, arena->view->style_budget)) return -1;
-        if (layers->names[i].length == name.length) {
+        if (layers->names[i].parent == parent && layers->names[i].length == name.length) {
             if (arena->view->style_budget)
                 for (size_t j = 0; j < name.length; j += 64)
                     if (style_charge(arena->view, arena->view->style_budget)) return -1;
@@ -4438,20 +4450,34 @@ static int layer_register(sb_arena *arena, layer_registry *layers, layer_name na
         }
     }
     if (layers->count == LAYER_LIMIT) return sb_fail(arena->view, "CSS layer limit exceeded");
+    name.parent = parent;
+    name.depth = depth;
     layers->names[layers->count++] = name;
     return layers->count;
 }
 
-/* Element-attached declarations precede all layers at equal importance.
- * Unlayered rules occupy the implicit final layer; !important reverses the
- * layer order while leaving specificity and source order unchanged. */
-static int layer_compare(int left, int right, bool important) {
+static int layer_path_register(sb_arena *arena, layer_registry *layers, int parent,
+                               const layer_paths *paths, int first, int end) {
+    for (int i = first; i < end; ++i) {
+        parent = layer_register(arena, layers, parent, paths->parts[i]);
+        if (parent < 0) return -1;
+    }
+    return parent;
+}
+
+/* The path's first unequal siblings determine order. A layer's own rules
+ * belong to its implicit final sublayer; importance reverses this order. */
+static int layer_compare(const layer_registry *layers, int left, int right, bool important) {
     if (left == right) return 0;
     if (left == LAYER_INLINE) return 1;
     if (right == LAYER_INLINE) return -1;
-    if (!left) left = INT_MAX;
-    if (!right) right = INT_MAX;
-    return (left > right) != important ? 1 : -1;
+    int left_path[LAYER_DEPTH], right_path[LAYER_DEPTH], ln = 0, rn = 0;
+    while (left) { left_path[ln++] = left; left = layers->names[left - 1].parent; }
+    while (right) { right_path[rn++] = right; right = layers->names[right - 1].parent; }
+    while (ln && rn && left_path[ln - 1] == right_path[rn - 1]) { --ln; --rn; }
+    int a = ln ? left_path[ln - 1] : INT_MAX;
+    int b = rn ? right_path[rn - 1] : INT_MAX;
+    return (a > b) != important ? 1 : -1;
 }
 
 static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, size_t *count,
@@ -4478,21 +4504,22 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
             continue;
         }
         if (*open != '{') {
-            if (*open == ';' && active && !layer) {
+            if (*open == ';' && active) {
                 *open = 0;
                 size_t offset = 0;
                 selector_trivia(s, strlen(s), &offset, NULL);
                 char *prelude = s + offset;
                 if (*prelude == '@') {
-                    comments(prelude);
                     const char *rest = prelude + 1;
                     if (css_word(&rest, "layer")) {
-                        layer_name names[LAYER_LIMIT];
-                        int names_count = 0;
-                        int parsed = layer_names(a, (char *)rest, true, names, &names_count);
+                        layer_paths paths;
+                        int parsed = layer_names(a, (char *)rest, true, &paths);
                         if (parsed < 0) return -1;
-                        if (parsed) for (int i = 0; i < names_count; ++i)
-                            if (layer_register(a, layers, names[i]) < 0) return -1;
+                        if (parsed) for (int i = 0, first = 0; i < paths.count; ++i) {
+                            int end = paths.ends[i];
+                            if (layer_path_register(a, layers, layer, &paths, first, end) < 0) return -1;
+                            first = end;
+                        }
                     }
                 }
             }
@@ -4511,20 +4538,21 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         selector_trivia(prelude, strlen(prelude), &offset, NULL);
         prelude += offset;
         if (*prelude == '@') {
-            comments(prelude);
+            const char *layer_probe = prelude + 1;
+            bool raw_layer = css_word(&layer_probe, "layer");
+            if (!raw_layer) comments(prelude);
             const char *rest = prelude + 1;
             bool media = css_word(&rest, "media"), supports = false, layer_rule = false, condition = false;
             if (!media) supports = css_word(&rest, "supports");
             if (!media && !supports) layer_rule = css_word(&rest, "layer");
             int next_layer = layer;
             if (layer_rule) {
-                layer_name names[LAYER_LIMIT];
-                int names_count = 0;
-                int parsed = layer_names(a, (char *)rest, false, names, &names_count);
+                layer_paths paths;
+                int parsed = layer_names(a, (char *)rest, false, &paths);
                 if (parsed < 0) return -1;
-                if (!parsed || layer) { s = close + 1; continue; }
+                if (!parsed) { s = close + 1; continue; }
                 if (active) {
-                    next_layer = layer_register(a, layers, names[0]);
+                    next_layer = layer_path_register(a, layers, layer, &paths, 0, paths.ends[0]);
                     if (next_layer < 0) return -1;
                 }
                 condition = true;
@@ -4536,7 +4564,8 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
                 } else if (supports && active && supports_matches(a, rest, &condition)) return -1;
                 if (depth == MEDIA_DEPTH)
                     return sb_fail(doc->arena.view, media ? "CSS media depth limit exceeded" :
-                                   "CSS supports depth limit exceeded");
+                                   supports ? "CSS supports depth limit exceeded" :
+                                   "CSS layer depth limit exceeded");
                 *close = 0;
                 stack[depth].next = close + 1;
                 stack[depth].active = active;
@@ -5552,6 +5581,7 @@ typedef struct {
     sb_arena *arena;
     sb_view *view;
     sb_style_budget *budget;
+    const layer_registry *layers;
     custom_value *head, *parent;
     custom_value *stack[CUSTOM_DEPTH];
     int stack_depth;
@@ -5589,7 +5619,7 @@ static int custom_collect(custom_context *ctx, decl *d, int specificity, int lay
         }
         if (entry->specificity >= 0 && (entry->important > d->important ||
             (entry->important == d->important &&
-             (layer_compare(entry->layer, layer, d->important) > 0 ||
+             (layer_compare(ctx->layers, entry->layer, layer, d->important) > 0 ||
               (entry->layer == layer && (entry->specificity > specificity ||
                (entry->specificity == specificity && entry->order > o))))))) continue;
         entry->raw = d->custom->value; entry->important = d->important;
@@ -5781,7 +5811,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
         if (r->set &&
             (r->important > d->important ||
              (r->important == d->important &&
-              (layer_compare(r->layer, layer, d->important) > 0 ||
+              (layer_compare(custom->layers, r->layer, layer, d->important) > 0 ||
                (r->layer == layer &&
                 (r->specificity > specificity || (r->specificity == specificity && r->order > o)))))))
             continue;
@@ -6814,7 +6844,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         int root_font = i ? doc->nodes[0].style.font_size : INITIAL_FONT_SIZE;
         uint32_t parent_color = i ? doc->nodes[n->parent].style.color : 0;
         const sb_style *parent = i ? &doc->nodes[n->parent].style : NULL;
-        custom_context custom = {.arena = &scratch, .view = view, .budget = budget,
+        custom_context custom = {.arena = &scratch, .view = view, .budget = budget, .layers = &layers,
             .head = i && environments ? environments[n->parent] : NULL,
             .parent = i && environments ? environments[n->parent] : NULL};
         int parent_space = !parent ? SPACE_NORMAL : parent->pre ? SPACE_PRE :

@@ -31,7 +31,12 @@ typedef struct {
     unsigned color;
 } layer_case;
 
-/* The D4 important-order control mirrors WPT css/css-cascade/layer-important.html. */
+/* Case 1 adapts D4 from WPT layer-important.html at commit
+ * 146d8da75992b51c71af28aedcd679e6bb26761c:
+ * https://github.com/web-platform-tests/wpt/blob/146d8da75992b51c71af28aedcd679e6bb26761c/css/css-cascade/layer-important.html
+ * This native test transcribes the CSS and expected color; it does not run
+ * the upstream JavaScript harness. Case 33 similarly adapts E5 from
+ * https://github.com/web-platform-tests/wpt/blob/146d8da75992b51c71af28aedcd679e6bb26761c/css/css-cascade/layer-basic.html */
 static const layer_case cases[] = {
     {"@layer a,b; @layer b {.x{color:blue}} @layer a {#box{color:red}}", "", 0x0000ff},
     {"@layer a,b; @layer b {.x{color:red!important}} @layer a {.x{color:green!important}} .x{color:red!important}", "", 0x008000},
@@ -52,6 +57,22 @@ static const layer_case cases[] = {
     {"body{--x:green} @layer a{.x{color:var(--x)}}", "", 0x008000},
     {"@layer a,b; @layer b{.x{color:red}} @layer \\62 {.x{color:green}}", "", 0x008000},
     {"@layer revert; @layer a{.x{color:red}} @layer revert{.x{color:green}}", "", 0xff0000},
+    {"@layer outer.inner{.x{color:green}}", "", 0x008000},
+    {"@layer outer { @layer inner{.x{color:green}} }", "", 0x008000},
+    {"@layer outer { @layer inner{#box{color:red}} .x{color:green} }", "", 0x008000},
+    {"@layer outer { .x{color:red!important} @layer inner{.x{color:green!important}} }", "", 0x008000},
+    {"@layer a,b; @layer a { @layer z{.x{color:red}} } @layer b { @layer x{.x{color:green}} }", "", 0x008000},
+    {"@layer a.x,a.y; @layer a.y{.x{color:green}} @layer a.x{#box{color:red}}", "", 0x008000},
+    {"@layer a { @layer x,y; @layer y{.x{color:green}} @layer x{#box{color:red}} }", "", 0x008000},
+    {"@layer a.x{.x{--c:red!important}} @layer a.y{.x{--c:blue!important}} @layer a{.x{--c:green!important;color:var(--c)}}", "", 0xff0000},
+    {"@layer a.x{.x{color:red}} @layer a { @layer x{.x{color:green}} }", "", 0x008000},
+    {"@layer a .b{.x{color:red}} .x{color:green}", "", 0x008000},
+    {"@layer a. b{.x{color:red}} .x{color:green}", "", 0x008000},
+    {"@layer a/**/.b{.x{color:green}}", "", 0x008000},
+    {"@layer default {.x{color:green}}", "", 0x008000},
+    {"@layer a.default {.x{color:green}}", "", 0x008000},
+    {"@layer A.B,B,A.A; @layer A{@layer A{.x{color:red}} @layer B{.x{color:red}}} @layer B{.x{color:green}}", "", 0x008000},
+    {"@layer a.b,a..c; @layer a.c{.x{color:red}} @layer a.b{.x{color:green}}", "", 0x008000},
 };
 
 static void matrix(void) {
@@ -70,9 +91,9 @@ static void matrix(void) {
 }
 
 static void cross_sheet_and_media(void) {
-    const char html[] = "<style>@media (width >= 120px){@layer early{}}"
-        "@layer late,early; @layer late{.x{--c:blue}}</style>"
-        "<style>@layer early{.x{--c:red;color:var(--c);background:var(--c);width:20px;height:20px}}"
+    const char html[] = "<style>@media (width >= 120px){@layer system.early{}}"
+        "@layer system.late,system.early; @layer system.late{.x{--c:blue}}</style>"
+        "<style>@layer system { @layer early{.x{--c:red;color:var(--c);background:var(--c);width:20px;height:20px}} }"
         "body{margin:0}a{display:block}</style><a id=box class=x href='#go'>Go</a>";
     sb_view *view = sb_srvrui_create(NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 100));
@@ -117,6 +138,38 @@ static void limits(void) {
     sb_view *view = sb_srvrui_create(NULL);
     assert(view && sb_view_load_html(view, html, used) == -1);
     assert(sb_view_error(view) && strstr(sb_view_error(view), "layer limit"));
+    sb_view_destroy(view);
+
+    used = (size_t)snprintf(html, sizeof html, "<style>@layer ");
+    for (int i = 0; i < 17; ++i)
+        used += (size_t)snprintf(html + used, sizeof html - used, "%sl%d", i ? "." : "", i);
+    used += (size_t)snprintf(html + used, sizeof html - used, "{div{color:red}}</style><div></div>");
+    assert(used < sizeof html);
+    view = sb_srvrui_create(NULL);
+    assert(view && sb_view_load_html(view, html, used) == -1);
+    assert(sb_view_error(view) && strstr(sb_view_error(view), "layer depth limit"));
+    sb_view_destroy(view);
+
+    used = (size_t)snprintf(html, sizeof html, "<style>@layer root{@layer ");
+    for (int i = 0; i < 16; ++i)
+        used += (size_t)snprintf(html + used, sizeof html - used, "%sl%d", i ? "." : "", i);
+    used += (size_t)snprintf(html + used, sizeof html - used, "{div{color:red}}}</style><div></div>");
+    assert(used < sizeof html);
+    view = sb_srvrui_create(NULL);
+    assert(view && sb_view_load_html(view, html, used) == -1);
+    assert(sb_view_error(view) && strstr(sb_view_error(view), "layer depth limit"));
+    sb_view_destroy(view);
+
+    used = (size_t)snprintf(html, sizeof html, "<style>");
+    for (int i = 0; i < 16; ++i)
+        used += (size_t)snprintf(html + used, sizeof html - used, "@media screen{");
+    used += (size_t)snprintf(html + used, sizeof html - used, "@layer a{div{color:red}}");
+    for (int i = 0; i < 16; ++i) html[used++] = '}';
+    used += (size_t)snprintf(html + used, sizeof html - used, "</style><div></div>");
+    assert(used < sizeof html);
+    view = sb_srvrui_create(NULL);
+    assert(view && sb_view_load_html(view, html, used) == -1);
+    assert(sb_view_error(view) && strstr(sb_view_error(view), "layer depth limit"));
     sb_view_destroy(view);
 
     const char responsive[] = "<style>@layer a,b; @layer a{#box{width:20px}}"
