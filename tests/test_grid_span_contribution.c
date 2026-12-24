@@ -95,6 +95,34 @@ static void many_auto_columns(void) {
     sb_view_destroy(view);
 }
 
+/* Two neighboring spans compete for the middle track. Use the larger
+ * increase there, then distribute any deficit from the three-track span. */
+static void overlap(int reverse, int full) {
+    const char *left = "<div style='grid-row:2;grid-column:1/3;width:84px'></div>";
+    const char *right = "<div style='grid-row:3;grid-column:2/4;width:104px'></div>";
+    char html[1536];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;background:red;"
+        "grid-template-columns:auto auto auto;grid-template-rows:10px 10px 10px 10px;"
+        "column-gap:4px}.single{grid-row:1;width:20px;background:blue}</style>"
+        "<div id=g><div style='grid-row:4;grid-column:1/4;width:%dpx'></div>"
+        "%s<div class=single id=a style='grid-column:1'></div>"
+        "<div class=single id=b style='grid-column:2'></div>"
+        "<div class=single id=c style='grid-column:3'></div>%s</div>",
+        full ? 178 : 0, reverse ? left : right, reverse ? right : left);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 400));
+    for (int zoom = 1; zoom <= 2; ++zoom) {
+        assert(!sb_view_set_zoom(view, zoom * 100));
+        assert(fill(view, "g")->w == (full ? 178 : 148) * zoom);
+        assert(fill(view, "a")->x == 0);
+        assert(fill(view, "b")->x == (full ? 54 : 44) * zoom);
+        assert(fill(view, "c")->x == (full ? 118 : 98) * zoom);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     mixed_text("max-content", 90, 90, 70);
     mixed_text("max-content", 100, 100, 75);
@@ -105,6 +133,8 @@ int main(void) {
     empty_track("max-content", 115, 70);
     many_auto_columns();
     for (int reverse = 0; reverse < 2; ++reverse) {
+        overlap(reverse, 0);
+        overlap(reverse, 1);
         check(168, reverse, "auto auto", 8, 168, 78, 156);
         check(208, reverse, "auto auto", 8, 208, 98, 196);
         check(80, reverse, "auto auto", 8, 108, 48, 96);

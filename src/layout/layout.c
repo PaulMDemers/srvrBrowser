@@ -3417,6 +3417,75 @@ static int grid_placed_children(flow *f, const sb_node *container, const grid_ax
     return 1;
 }
 
+/* Divide on cumulative edges so an indivisible pixel is assigned once. */
+static int grid_span_share(int amount, int index, int count) {
+    int64_t start = (int64_t)amount * index + count / 2;
+    return (int)((start + amount) / count - start / count);
+}
+
+/* Grow bases toward existing limits first. An empty auto track has no
+ * finite limit yet. Share any excess across the entire span. */
+static void grid_span_minimum(const bounds *tracks, const bool *occupied, int count,
+                              int remaining, int *planned) {
+    int room[SB_GRID_COLUMNS], added[SB_GRID_COLUMNS] = {0};
+    for (int i = 0; i < count; ++i)
+        room[i] = occupied[i] ? tracks[i].max - tracks[i].min : INT_MAX;
+    while (remaining) {
+        int active = 0;
+        for (int i = 0; i < count; ++i) active += room[i] > 0;
+        if (!active) break;
+        int amount = remaining, index = 0;
+        for (int i = 0; i < count; ++i) if (room[i]) {
+            int share = grid_span_share(amount, index++, active);
+            if (share > room[i]) share = room[i];
+            room[i] -= share;
+            added[i] += share;
+            remaining -= share;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        int growth = added[i] + grid_span_share(remaining, i, count);
+        if (growth > planned[i]) planned[i] = growth;
+    }
+}
+
+/* Items with the same span length see the same starting sizes. Merge
+ * competing increases by maximum, then advance to longer spans. */
+static int grid_auto_spans(sb_layout *layout, grid_axis *axis, bool *occupied, int gap,
+                           bounds spans[SB_GRID_COLUMNS][SB_GRID_COLUMNS]) {
+    bounds *tracks = axis->contributions;
+    for (int count = 2; count <= axis->count; ++count) {
+        int planned[SB_GRID_COLUMNS] = {0};
+        for (int start = 0; start + count <= axis->count; ++start) {
+            bounds span = spans[start][count - 1];
+            int64_t remaining = (int64_t)span.min - (int64_t)gap * (count - 1);
+            for (int j = start; j < start + count; ++j) remaining -= tracks[j].min;
+            if (remaining > 0)
+                grid_span_minimum(tracks + start, occupied + start, count, (int)remaining, planned + start);
+        }
+        for (int i = 0; i < axis->count; ++i) {
+            if (nonnegative_size(layout, (int64_t)tracks[i].min + planned[i], &tracks[i].min)) return -1;
+            if (tracks[i].max < tracks[i].min) tracks[i].max = tracks[i].min;
+            planned[i] = 0;
+        }
+        for (int start = 0; start + count <= axis->count; ++start) {
+            bounds span = spans[start][count - 1];
+            int64_t remaining = (int64_t)span.max - (int64_t)gap * (count - 1);
+            for (int j = start; j < start + count; ++j) remaining -= tracks[j].max;
+            if (remaining <= 0) continue;
+            for (int j = 0; j < count; ++j) {
+                int growth = grid_span_share((int)remaining, j, count);
+                if (growth > planned[start + j]) planned[start + j] = growth;
+            }
+        }
+        for (int i = 0; i < axis->count; ++i) {
+            if (nonnegative_size(layout, (int64_t)tracks[i].max + planned[i], &tracks[i].max)) return -1;
+            if (tracks[i].max) occupied[i] = true;
+        }
+    }
+    return 0;
+}
+
 /* Auto columns and min-content floors take the largest outer contribution.
  * Measure simple content with the same intrinsic sizing used by blocks.
  * Percentages on the item cannot depend on the track being measured. */
@@ -3429,7 +3498,10 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
             needs_bases = true;
     if (!needs_bases) return 0;
     size_t ordinal = 0;
-    bool has_item[2] = {false};
+    bool has_item[SB_GRID_COLUMNS] = {false};
+    bounds spans[SB_GRID_COLUMNS][SB_GRID_COLUMNS] = {0};
+    bool allow_spans = numbered && !cells && axis->count <= SB_GRID_COLUMNS && !s->gap_percent;
+    bool has_spans = false;
     flow intrinsic = *f;
     intrinsic.width = 0;
     axis->contributions = sb_alloc(&f->layout->arena, (size_t)axis->count * sizeof(bounds));
@@ -3439,13 +3511,24 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         const sb_node *n = &f->doc->nodes[i];
         if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
         size_t col;
+        int span = 1;
         if (cells) {
             col = (size_t)(axis->leading + (container->style.grid_column_flow ? cells->line : cells->slot));
             ++cells;
         } else if (numbered) {
             grid_range x, y;
-            if (!grid_ranges(&container->style, &n->style, &x, &y) || x.limit != x.first + 1) continue;
+            if (!grid_ranges(s, &n->style, &x, &y)) continue;
             col = (size_t)(axis->leading + x.first);
+            span = x.limit - x.first;
+            if (span > 1) {
+                if (!allow_spans || col >= (size_t)axis->count || span > axis->count - (int)col) continue;
+                bool all_auto = true;
+                for (int j = x.first; j < x.limit; ++j)
+                    if (grid_track_value(j, s->grid_columns, s->grid_count,
+                                         s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO)
+                        all_auto = false;
+                if (!all_auto) continue;
+            }
         } else {
             col = s->grid_column_flow ? ordinal / rows : ordinal % (size_t)axis->count;
             ++ordinal;
@@ -3458,72 +3541,21 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, &preferred) ||
             nonnegative_size(f->layout, (int64_t)base + extra, &minimum) ||
             nonnegative_size(f->layout, (int64_t)preferred + extra, &maximum)) return -1;
+        if (span > 1) {
+            bounds *group = &spans[col][span - 1];
+            if (minimum > group->min) group->min = minimum;
+            if (maximum > group->max) group->max = maximum;
+            has_spans = true;
+            continue;
+        }
         bounds *c = &axis->contributions[col];
-        if (col < 2) has_item[col] = true;
+        if (col < SB_GRID_COLUMNS) has_item[col] = true;
         if (minimum > c->min) c->min = minimum;
         /* For min-content floors the maximum comes from the track, not the item. */
         if (!content_min && maximum > c->max) c->max = maximum;
         if (c->max < c->min) c->max = c->min;
     }
-    /* Resolve a definite two-column span after all single-track items.
-     * This bounded case has only auto tracks: each receives half of any
-     * unmet contribution, with the gutter counted once. Collect the largest
-     * increase before applying it so source order cannot affect the result.
-     * Other spanning track combinations retain their existing behavior. */
-    if (numbered && !cells && axis->count == 2 && !s->gap_percent &&
-        grid_track_value(-axis->leading, s->grid_columns, s->grid_count,
-                         s->grid_auto_columns, s->grid_auto_column_count) == SB_GRID_AUTO &&
-        grid_track_value(1 - axis->leading, s->grid_columns, s->grid_count,
-                         s->grid_auto_columns, s->grid_auto_column_count) == SB_GRID_AUTO) {
-        int increase_min = 0, span_max = 0;
-        int gap = sb_scaled(f->layout, s->gap);
-        for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
-            size_t i = item_node(f, pos);
-            const sb_node *n = &f->doc->nodes[i];
-            grid_range x, y;
-            if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE ||
-                !grid_ranges(s, &n->style, &x, &y) ||
-                x.first != -axis->leading || x.limit != 2 - axis->leading) continue;
-            int extra, base, preferred, minimum, maximum;
-            if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, &preferred) ||
-                nonnegative_size(f->layout, (int64_t)base + extra, &minimum) ||
-                nonnegative_size(f->layout, (int64_t)preferred + extra, &maximum)) return -1;
-            int64_t min_deficit = (int64_t)minimum - gap - axis->contributions[0].min - axis->contributions[1].min;
-            if (min_deficit > increase_min) increase_min = (int)min_deficit;
-            if (maximum > span_max) span_max = maximum;
-        }
-        /* First grow bases toward their existing limits, then share any
-         * remaining deficit beyond those limits (Grid 11.5.1). */
-        int room[2], added[2] = {0, 0}, remaining = increase_min;
-        for (int i = 0; i < 2; ++i)
-            room[i] = has_item[i] ? axis->contributions[i].max - axis->contributions[i].min : INT_MAX;
-        while (remaining && (room[0] || room[1])) {
-            int count = (room[0] > 0) + (room[1] > 0);
-            int share = remaining / count, extra = remaining % count;
-            for (int i = 0; i < 2; ++i) if (room[i]) {
-                int amount = share + (extra > 0);
-                if (extra) --extra;
-                if (amount > room[i]) amount = room[i];
-                room[i] -= amount;
-                added[i] += amount;
-                remaining -= amount;
-            }
-        }
-        for (int i = 0; i < 2; ++i) {
-            bounds *c = &axis->contributions[i];
-            if (nonnegative_size(f->layout, (int64_t)c->min + added[i] + remaining / 2 + (i < remaining % 2),
-                                 &c->min)) return -1;
-            if (c->max < c->min) c->max = c->min;
-        }
-        int64_t deficit = (int64_t)span_max - gap - axis->contributions[0].max - axis->contributions[1].max;
-        int increase_max = deficit > 0 ? (int)deficit : 0;
-        for (int i = 0; i < 2; ++i) {
-            bounds *c = &axis->contributions[i];
-            if (nonnegative_size(f->layout, (int64_t)c->max + increase_max / 2 + (i < increase_max % 2),
-                                 &c->max)) return -1;
-        }
-    }
-    return 0;
+    return has_spans ? grid_auto_spans(f->layout, axis, has_item, sb_scaled(f->layout, s->gap), spans) : 0;
 }
 
 /* Resolve placement once, before width constraints and auto margins.
