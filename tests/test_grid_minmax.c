@@ -168,8 +168,9 @@ static void automatic_minimum(void) {
         {"max-width:25px;max-height:25px", 25}, {"padding:2px;border:1px solid red", 52},
         {"width:60%;height:60%", 46}
     };
-    for (int mode = 0; mode < 3; ++mode) {
-        const char *track = mode == 0 ? "1fr" : mode == 1 ? "minmax(auto,1fr)" : "minmax(0px,1fr)";
+    const char *tracks[] = {"1fr", "minmax(auto,1fr)", "minmax(0px,1fr)", "minmax(auto,30px)"};
+    for (size_t mode = 0; mode < sizeof tracks / sizeof tracks[0]; ++mode) {
+        const char *track = tracks[mode];
         for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
             char html[512];
             int length = snprintf(html, sizeof html,
@@ -183,7 +184,9 @@ static void automatic_minimum(void) {
             for (int z = 1; z <= 2; ++z) {
                 assert(!sb_view_set_zoom(view, z * 100));
                 const sb_command *b = fill(view, "b");
-                int start = ((mode == 2 ? 16 : cases[i].track) + 4) * z;
+                int size = mode == 2 ? 16 : cases[i].track;
+                if (mode == 3 && size > 30) size = 30;
+                int start = (size + 4) * z;
                 assert(b->x == start && b->y == start && b->w == 10 * z && b->h == 10 * z);
                 if (strstr(cases[i].style, "60%")) {
                     const sb_command *a = fill(view, "a");

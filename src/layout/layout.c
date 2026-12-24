@@ -2969,7 +2969,7 @@ typedef struct {
     grid_span local[SB_GRID_COLUMNS], *spans;
     bounds *contributions; /* Immutable across intrinsic and final sizing passes. */
     int count, extent, leading;
-    bool flex_min;
+    bool auto_floor;
 } grid_axis;
 
 /* Explicit tracks fit inline. Allocate only when the actual number of
@@ -2980,7 +2980,7 @@ static int grid_axis_init(sb_layout *l, grid_axis *axis, size_t count, int leadi
     axis->count = (int)count;
     axis->leading = leading;
     axis->contributions = NULL;
-    axis->flex_min = false;
+    axis->auto_floor = false;
     axis->spans = count <= SB_GRID_COLUMNS ? axis->local :
                   sb_alloc(&l->arena, count * sizeof(grid_span));
     return axis->spans ? 0 : -1;
@@ -3130,6 +3130,10 @@ static bool grid_intrinsic_minimum(int value) {
     return value == SB_GRID_MIN_CONTENT || value == SB_GRID_MAX_CONTENT;
 }
 
+static bool grid_auto_floor(int track, int minimum) {
+    return minimum == SB_GRID_AUTO || (!minimum && flexible_track(track));
+}
+
 /* Percentages use the inner container size before gaps. Only fr tracks
  * divide what remains after gaps and all fixed and percentage tracks. */
 static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, const int32_t *minima,
@@ -3155,9 +3159,10 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
              * row heights, in contrast, are indexed by explicit track. */
             int content = measured ? measured[i] : axis->contributions[axis->leading + i].min;
             minimum = (int64_t)content * GRID_UNITS;
-        } else if (flex && measured && (!minima[i] || (basis < 0 && minima[i] >= SB_GRID_PERCENT)))
+        } else if (measured && (grid_auto_floor(tracks[i], minima[i]) ||
+                   (flex && basis < 0 && minima[i] >= SB_GRID_PERCENT)))
             minimum = (int64_t)measured[i] * GRID_UNITS;
-        else if (flex && !measured && axis->flex_min && !minima[i])
+        else if (!measured && axis->auto_floor && grid_auto_floor(tracks[i], minima[i]))
             minimum = (int64_t)axis->contributions[axis->leading + i].min * GRID_UNITS;
         else minimum = grid_length(l, minima[i], basis);
         if (flex) {
@@ -3167,6 +3172,9 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
         }
         sizes[i] = grid_length(l, tracks[i], basis);
         if (minima[i]) {
+            /* Grid §6.6 caps the content-based auto minimum of a unit
+             * item at the fixed maximum of its track. */
+            if (minima[i] == SB_GRID_AUTO && minimum > sizes[i]) minimum = sizes[i];
             if (sizes[i] < minimum) sizes[i] = minimum;
             /* Indefinite rows and max-content columns reach their limits. */
             if (basis >= 0 && sizes[i] > minimum) {
@@ -4797,10 +4805,10 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
     if (has_mixed_row_span) for (int i = 0; i < s->grid_count; ++i)
         if (grid_mixed_flex_track(s->grid_columns[i]) && !s->grid_column_min[i])
             has_mixed_flex_span = true;
-    axis->flex_min = has_mixed_flex_span;
+    axis->auto_floor = has_mixed_flex_span;
     if (!numbered) for (int i = 0; i < s->grid_count; ++i)
-        if (flexible_track(s->grid_columns[i]) && !s->grid_column_min[i]) axis->flex_min = true;
-    if (axis->flex_min) needs_bases = true;
+        if (grid_auto_floor(s->grid_columns[i], s->grid_column_min[i])) axis->auto_floor = true;
+    if (axis->auto_floor) needs_bases = true;
     for (int i = 0; i < s->grid_count; ++i)
         if (s->grid_columns[i] == SB_GRID_AUTO || grid_intrinsic_minimum(s->grid_column_min[i]))
             needs_bases = true;
@@ -4860,11 +4868,11 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         int track = (int)col - axis->leading;
         int track_min = track >= 0 && track < s->grid_count ? s->grid_column_min[track] : 0;
         bool content_min = grid_intrinsic_minimum(track_min);
-        bool flex_min = axis->flex_min && track >= 0 && track < s->grid_count &&
-                        grid_mixed_flex_track(s->grid_columns[track]) && !s->grid_column_min[track];
-        if (span == 1 && !content_min && !flex_min && grid_track_value(track, s->grid_columns, s->grid_count,
+        bool auto_floor = axis->auto_floor && track >= 0 && track < s->grid_count &&
+                        grid_auto_floor(s->grid_columns[track], track_min);
+        if (span == 1 && !content_min && !auto_floor && grid_track_value(track, s->grid_columns, s->grid_count,
                                        s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
-        if (flex_min) {
+        if (auto_floor) {
             int minimum = 0, maximum = 0, padding[4], margins[4], edge, vertical;
             bounds limits;
             if (box_edges(f->layout, &n->style, 0, padding, &edge, &vertical) ||
@@ -5300,11 +5308,11 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
     return 1;
 }
 
-/* CSS Grid §6.6. A bare fr has an automatic minimum. Measure simple
- * non-spanning items at their actual column width before dividing a
- * definite height. Discard measurement commands so percentage descendants
- * are laid out against the final row, and never measure a nested grid. */
-static int grid_flex_row_bases(flow *f, const sb_node *container, const grid_plan *plan, int *bases) {
+/* CSS Grid §6.6. Measure simple items with automatic minima at their
+ * actual column width before dividing a definite height. Discard the
+ * measurement commands so percentage descendants use the final row.
+ * Nested grids never enter this measurement pass. */
+static int grid_auto_row_bases(flow *f, const sb_node *container, const grid_plan *plan, int *bases) {
     const sb_style *grid = &container->style;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
@@ -5315,8 +5323,7 @@ static int grid_flex_row_bases(flow *f, const sb_node *container, const grid_pla
         size_t row = grid->grid_column_flow ? ordinal % plan->lines : ordinal / plan->x.count;
         size_t col = grid->grid_column_flow ? ordinal / plan->lines : ordinal % plan->x.count;
         ++ordinal;
-        if (row >= grid->grid_row_count || !flexible_track(grid->grid_rows[row]) ||
-            grid->grid_row_min[row]) continue;
+        if (row >= grid->grid_row_count || !grid_auto_floor(grid->grid_rows[row], grid->grid_row_min[row])) continue;
         grid_span column = plan->x.spans[col];
         int width = column.size, padding[4], margins[4], horizontal, vertical, height = 0;
         bounds limits;
@@ -5396,8 +5403,8 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
     int bases[SB_GRID_COLUMNS] = {0};
     if (definite_rows && !numbered)
         for (i = 0; i < style->grid_row_count; ++i)
-            if (flexible_track(style->grid_rows[i]) && !style->grid_row_min[i]) {
-                if (grid_flex_row_bases(f, container, plan, bases)) return -1;
+            if (grid_auto_floor(style->grid_rows[i], style->grid_row_min[i])) {
+                if (grid_auto_row_bases(f, container, plan, bases)) return -1;
                 break;
             }
     if (grid_tracks(f->layout, &y_axis, style->grid_rows, style->grid_row_min,
