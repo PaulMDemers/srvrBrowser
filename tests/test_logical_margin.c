@@ -30,7 +30,7 @@ typedef struct {
     int margins[4], percent, x, y;
 } margin_case;
 
-/* Chrome reference: build-worker/logical-margin-reference.html. */
+/* Expected values were measured in Chrome with horizontal LTR flow. */
 static const margin_case cases[] = {
     {"a", "margin-inline:10px 20px", "", {0,20,0,10}, 0,10,0},
     {"b", "margin-block:3px 7px", "", {3,0,7,0}, 0,0,3},

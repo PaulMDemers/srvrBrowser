@@ -158,6 +158,7 @@ enum {
     MARGIN_SHORTHAND,
     MARGIN_INLINE_SHORTHAND, MARGIN_BLOCK_SHORTHAND,
     PADDING_SHORTHAND,
+    PADDING_INLINE_SHORTHAND, PADDING_BLOCK_SHORTHAND,
     INSET_SHORTHAND,
     BORDER_SHORTHAND,
     BORDER_TOP, BORDER_RIGHT, BORDER_BOTTOM, BORDER_LEFT,
@@ -1555,6 +1556,12 @@ static int property(const char *s) {
                  {"place-self", PLACE_SELF},
                  {"place-content", PLACE_CONTENT},
                  {"padding", PADDING_SHORTHAND},
+                 {"padding-inline", PADDING_INLINE_SHORTHAND},
+                 {"padding-block", PADDING_BLOCK_SHORTHAND},
+                 {"padding-inline-start", PADDING_LEFT},
+                 {"padding-inline-end", PADDING_RIGHT},
+                 {"padding-block-start", PADDING_TOP},
+                 {"padding-block-end", PADDING_BOTTOM},
                  {"padding-top", PADDING_TOP},
                  {"padding-right", PADDING_RIGHT},
                  {"padding-bottom", PADDING_BOTTOM},
@@ -2010,14 +2017,29 @@ static int spacing_values(int p, char *tokens[], int count, int values[4]) {
     else if (count == 3) values[3] = values[1];
     return 1;
 }
-static int logical_margin_values(char *tokens[], int count, int values[2]) {
+/* Map logical two-edge shorthands to their physical cascade slots in the
+ * supported horizontal LTR model. */
+static bool logical_edges(int shorthand, int *start, int *end, uint8_t *axis) {
+    int first;
+    switch (shorthand) {
+    case MARGIN_INLINE_SHORTHAND: case MARGIN_BLOCK_SHORTHAND: first = MARGIN_TOP; break;
+    case PADDING_INLINE_SHORTHAND: case PADDING_BLOCK_SHORTHAND: first = PADDING_TOP; break;
+    default: return false;
+    }
+    bool in_line = shorthand == MARGIN_INLINE_SHORTHAND || shorthand == PADDING_INLINE_SHORTHAND;
+    *start = first + (in_line ? 3 : 0);
+    *end = first + (in_line ? 1 : 2);
+    *axis = in_line ? PENDING_LOGICAL_INLINE : PENDING_LOGICAL_BLOCK;
+    return true;
+}
+static int logical_edge_values(int property, char *tokens[], int count, int values[2]) {
     if (count < 1 || count > 2) return 0;
     if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
         eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
         eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
-    if (!value(MARGIN_TOP, tokens[0], &values[0])) return 0;
+    if (!value(property, tokens[0], &values[0])) return 0;
     values[1] = values[0];
-    return count == 1 || value(MARGIN_TOP, tokens[1], &values[1]);
+    return count == 1 || value(property, tokens[1], &values[1]);
 }
 static int gap_values(char *tokens[], int count, int values[2]) {
     if (count < 1 || count > 2 || !value(ROW_GAP, tokens[0], &values[0])) return 0;
@@ -2621,10 +2643,10 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
             return -1;
         return 0;
     }
-    if (p == MARGIN_INLINE_SHORTHAND || p == MARGIN_BLOCK_SHORTHAND) {
-        if (!logical_margin_values(tokens, count, values)) return 0;
-        int start = p == MARGIN_INLINE_SHORTHAND ? MARGIN_LEFT : MARGIN_TOP;
-        int end = p == MARGIN_INLINE_SHORTHAND ? MARGIN_RIGHT : MARGIN_BOTTOM;
+    int start, end;
+    uint8_t axis;
+    if (logical_edges(p, &start, &end, &axis)) {
+        if (!logical_edge_values(start, tokens, count, values)) return 0;
         if (set_declaration(a, first, start, values[0], imp, NULL) ||
             set_declaration(a, first, end, values[1], imp, NULL)) return -1;
         return 0;
@@ -3142,11 +3164,12 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     for (size_t i = 0; i < sizeof properties / sizeof properties[0]; ++i)
                         if (set_pending(a, &first, properties[i], imp, v, true)) { *failed = 1; break; }
                 }
-            } else if ((p == MARGIN_INLINE_SHORTHAND || p == MARGIN_BLOCK_SHORTHAND) && contains_var(v)) {
+            } else if ((p == MARGIN_INLINE_SHORTHAND || p == MARGIN_BLOCK_SHORTHAND ||
+                        p == PADDING_INLINE_SHORTHAND || p == PADDING_BLOCK_SHORTHAND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
-                int start = p == MARGIN_INLINE_SHORTHAND ? MARGIN_LEFT : MARGIN_TOP;
-                int end = p == MARGIN_INLINE_SHORTHAND ? MARGIN_RIGHT : MARGIN_BOTTOM;
-                uint8_t axis = p == MARGIN_INLINE_SHORTHAND ? PENDING_LOGICAL_INLINE : PENDING_LOGICAL_BLOCK;
+                int start, end;
+                uint8_t axis;
+                (void)logical_edges(p, &start, &end, &axis);
                 if (syntax < 0) *failed = 1;
                 else if (syntax && (set_pending(a, &first, start, imp, v, axis) ||
                                     set_pending(a, &first, end, imp, v, axis))) *failed = 1;
@@ -3198,7 +3221,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             } else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
             else if ((p == MARGIN_SHORTHAND || p == MARGIN_INLINE_SHORTHAND ||
-                 p == MARGIN_BLOCK_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND ||
+                 p == MARGIN_BLOCK_SHORTHAND || p == PADDING_SHORTHAND ||
+                 p == PADDING_INLINE_SHORTHAND || p == PADDING_BLOCK_SHORTHAND || p == INSET_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
                  p == FLEX_FLOW || p == FLEX_SHORTHAND ||
                  p == OBJECT_POSITION ||
@@ -5034,8 +5058,9 @@ static int pending_spacing_value(int property, char *text, uint8_t shorthand, in
     int count = shorthand_tokens(text, tokens, 4), values[4];
     if (!count) return 0;
     if (shorthand == PENDING_LOGICAL_INLINE || shorthand == PENDING_LOGICAL_BLOCK) {
-        if (!logical_margin_values(tokens, count, values)) return 0;
-        int start = shorthand == PENDING_LOGICAL_INLINE ? MARGIN_LEFT : MARGIN_TOP;
+        if (!logical_edge_values(property, tokens, count, values)) return 0;
+        int first = property >= MARGIN_TOP && property <= MARGIN_LEFT ? MARGIN_TOP : PADDING_TOP;
+        int start = first + (shorthand == PENDING_LOGICAL_INLINE ? 3 : 0);
         *out = values[property == start ? 0 : 1];
         return 1;
     }
