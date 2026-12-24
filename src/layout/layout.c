@@ -2653,6 +2653,29 @@ static int snap_flex_size(int size, int fraction, bounds limits, bool reverse, i
     return (int)adjusted;
 }
 
+/* Replaced layout currently cannot consume a flexed main size. Accept only
+ * images whose used width cannot change during flex distribution. */
+static bool fixed_flex_image(const sb_node *n, const sb_style *container) {
+    const sb_style *s = &n->style;
+    if (container->flex_column || !n->tag || strcmp(n->tag, "img") || !n->pixels ||
+        n->image_width <= 0 || n->image_height <= 0 ||
+        s->position != SB_STATIC || s->float_side || s->clear_side || s->flex || s->flex_basis ||
+        s->width < 0 || s->width >= SB_WIDTH_CH || s->height < 0 ||
+        s->min_width < 0 || s->min_width >= SB_WIDTH_CH ||
+        s->max_width < 0 || s->max_width >= SB_WIDTH_CH ||
+        s->min_height < 0 || s->max_height < 0 ||
+        s->padding[0] < 0 || s->padding[1] < 0 ||
+        s->padding[2] < 0 || s->padding[3] < 0 || s->margin_percent ||
+        s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
+        s->margin[2] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
+        (item_alignment(container, s) == SB_ITEM_STRETCH && !s->height)) return false;
+    /* Natural size is also the automatic minimum. Specified sizes and
+     * clipping may permit shrinkage, so require shrink:0 for those. */
+    return !s->flex_shrink || (!s->width && !s->height && !s->min_width &&
+        !s->max_width && !s->min_height && !s->max_height &&
+        (!s->clip_overflow || s->overflow_clip_only));
+}
+
 /* Validate every child before emitting anything so an unsupported item
  * still selects ordinary block flow for the entire container. */
 static int flex_children(flow *f, size_t node) {
@@ -2672,11 +2695,12 @@ static int flex_children(flow *f, size_t node) {
             for (const char *p = n->text; *p; ++p) if (!whitespace((unsigned char)*p)) return 0;
             continue;
         }
-        if (n->style.display != SB_BLOCK ||
-            sb_control_node(n) || !strcmp(n->tag, "img") || !strcmp(n->tag, "br") ||
+        bool image = fixed_flex_image(n, style);
+        if ((!image && n->style.display != SB_BLOCK) ||
+            sb_control_node(n) || (!image && !strcmp(n->tag, "img")) || !strcmp(n->tag, "br") ||
             n->style.flex < 0) return 0;
         if (n->style.position == SB_ABSOLUTE || style->flex_column) continue;
-        if (!n->style.flex_basis && !n->style.width &&
+        if (!image && !n->style.flex_basis && !n->style.width &&
             !n->style.fit_content_width && !(n->style.grid && intrinsic_width(&n->style)) &&
             !zero_intrinsic_content(f->doc, i) &&
             !simple_intrinsic_text(f->doc, n) && !simple_block_children(f->doc, n)) return 0;
@@ -2684,8 +2708,18 @@ static int flex_children(flow *f, size_t node) {
         if (!item) return -1;
         item->node = i;
         int fraction = 0;
-        int status = flex_item_sizes(f, i, &item->extra, &item->base, item, &fraction, NULL);
-        if (status) return status < 0 ? -1 : 0;
+        if (image) {
+            int height, padding[4], margins[4], edge, vertical;
+            if (atomic_dimensions(f->layout, n, f->width, f->child_height, &item->base, &height) ||
+                box_edges(f->layout, &n->style, f->width, padding, &edge, &vertical) ||
+                box_margins(f->layout, &n->style, f->width, margins) ||
+                signed_coordinate(f->layout, (int64_t)edge + margins[1] + margins[3], &item->extra)) return -1;
+            item->raw = item->base;
+            item->limits = (bounds){item->base, item->base};
+        } else {
+            int status = flex_item_sizes(f, i, &item->extra, &item->base, item, &fraction, NULL);
+            if (status) return status < 0 ? -1 : 0;
+        }
         /* Break on the unrounded sum. Two halves of an odd width fit
          * exactly, even when each item would round up in isolation. */
         int64_t outer = (int64_t)item->extra + item->base;

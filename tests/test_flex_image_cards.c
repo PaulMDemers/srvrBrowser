@@ -184,7 +184,123 @@ static void broken_and_unsupported(void) {
     }
 }
 
+static void direct_images(int mode) {
+    const char *rules[] = {"", "width:80px;flex-shrink:0", "height:40px;flex-shrink:0"};
+    char html[900];
+    int len = snprintf(html, sizeof html,
+        "<style>body{margin:0;background:white}#g{display:flex;width:140px;gap:10px;"
+        "flex-wrap:wrap;align-content:start;align-items:flex-start;background:white}img{%s}</style>"
+        "<a id=g href=gallery><img id=ia src=tile.bmp><img id=ib src=tile.bmp>"
+        "<img id=ic src=tile.bmp></a>", rules[mode]);
+    assert(len > 0 && (size_t)len < sizeof html);
+    sb_view *view = load_site(html, 0, 3);
+    const char *ids[] = {"ia", "ib", "ic"};
+    int iw = mode ? 80 : 64, ih = mode ? 40 : 32;
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,140*z));
+        for (int j = 0; j < 3; ++j) {
+            const sb_command *image = command(view,ids[j],SB_IMAGE);
+            int x = !mode && j == 1 ? 74 : 0;
+            int y = mode ? j*50 : j == 2 ? 42 : 0;
+            if (image->x != x*z || image->y != y*z || image->w != iw*z || image->h != ih*z)
+                fprintf(stderr, "direct mode%d z%d item%d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        mode,z,j,image->x,image->y,image->w,image->h,x*z,y*z,iw*z,ih*z);
+            assert(image->x == x*z && image->y == y*z && image->w == iw*z && image->h == ih*z);
+        }
+        int height = (mode ? 140 : 74)*z;
+        for (int scale = 1; scale <= 2; ++scale) {
+            int width = 140*z, stride = width*scale+3;
+            uint32_t *pixels = malloc((size_t)stride*height*scale*sizeof *pixels);
+            assert(pixels);
+            for (size_t i = 0; i < (size_t)stride*height*scale; ++i) pixels[i] = 0xaaaaaaaa;
+            struct desk_canvas canvas;
+            assert(!desk_canvas_init_scaled(&canvas,pixels,width,height,stride,scale));
+            assert(!sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0));
+            for (int y=0; y<height*scale; ++y) for (int x=0; x<stride; ++x) {
+                int dx=x/scale, dy=y/scale;
+                uint32_t expected=x>=width*scale ? 0xaaaaaaaa : 0xffffff;
+                for (int j=0; j<3 && x<width*scale; ++j) {
+                    int left=(!mode && j==1 ? 74 : 0)*z;
+                    int top=(mode ? j*50 : j==2 ? 42 : 0)*z;
+                    if (dx>=left && dx<left+iw*z && dy>=top && dy<top+ih*z) expected=0x11aa22;
+                }
+                assert(pixels[(size_t)y*stride+x] == expected);
+                if (scale==1 && x<width) {
+                    size_t hit=sb_view_link_at(view,x,y);
+                    assert(hit && !strcmp(sb_view_link_href(view,hit),"gallery"));
+                }
+            }
+            free(pixels);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void direct_automatic_minimum(void) {
+    const char *html="<style>body{margin:0}#g{display:flex;width:40px;gap:10px;"
+        "align-items:flex-start}</style><a id=g href=gallery>"
+        "<img id=ia src=tile.bmp><img id=ib src=tile.bmp><img id=ic src=tile.bmp></a>";
+    sb_view *view=load_site(html,0,3);
+    const char *ids[]={"ia","ib","ic"};
+    for (int z=1; z<=2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,200*z));
+        for (int i=0; i<3; ++i) {
+            const sb_command *image=command(view,ids[i],SB_IMAGE);
+            assert(image->x==i*74*z && image->y==0 && image->w==64*z && image->h==32*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void direct_mixed_and_fallback(void) {
+    const char *styles[] = {
+        "#g{align-items:center;width:200px}div{width:20px;height:50px;background:red}",
+        "#g{align-items:flex-start}img{flex-grow:1}",
+        "#g{align-items:flex-start}img{width:80px}",
+        "#g{align-items:flex-start}img{width:50%;flex-shrink:0}",
+        "#g{align-items:stretch}"
+    };
+    for (int mode=0; mode<5; ++mode) {
+        char html[900];
+        int len=snprintf(html,sizeof html,
+            "<style>body{margin:0}#g{display:flex;width:140px;gap:10px;flex-wrap:wrap}%s</style>"
+            "<a id=g href=gallery><img id=ia src=tile.bmp>%s<img id=ib src=tile.bmp></a>",
+            styles[mode],mode==0 ? "<div id=box></div>" : "");
+        assert(len>0 && (size_t)len<sizeof html);
+        sb_view *view=load_site(html,0,2);
+        for (int z=1; z<=2; ++z) {
+            assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,200*z));
+            const sb_command *a=command(view,"ia",SB_IMAGE), *b=command(view,"ib",SB_IMAGE);
+            if (!mode) {
+                const sb_command *box=command(view,"box",SB_FILL);
+                assert(a->x==0 && a->y==9*z && a->w==64*z && a->h==32*z);
+                assert(box->x==74*z && box->y==0 && box->w==20*z && box->h==50*z);
+                assert(b->x==104*z && b->y==9*z && b->w==64*z && b->h==32*z);
+            } else {
+                /* Each unsupported combination retains the existing block fallback. */
+                assert(a->x==0 && a->y==0 && b->x==0 && b->y==a->h);
+            }
+        }
+        sb_view_destroy(view);
+    }
+    const char *broken="<style>body{margin:0}#g{display:flex;align-items:flex-start}</style>"
+        "<a id=g href=gallery><img src=tile.bmp alt=fallback></a>";
+    sb_view *view=load_site(broken,1,1);
+    assert(!sb_view_layout(view,200));
+    bool alt=false, image=false;
+    for (size_t i=0; i<view->layout.count; ++i) {
+        const sb_command *c=&view->layout.commands[i];
+        if (c->op==SB_TEXT && c->text && !strcmp(c->text,"fallback")) alt=true;
+        if (c->op==SB_IMAGE) image=true;
+    }
+    assert(alt && !image);
+    sb_view_destroy(view);
+}
+
 int main(void) {
+    direct_automatic_minimum();
+    direct_mixed_and_fallback();
+    for (int mode = 0; mode < 3; ++mode) direct_images(mode);
     broken_and_unsupported();
     image_only_cards();
     for (int mode = 0; mode < 14; ++mode) cards(mode);
