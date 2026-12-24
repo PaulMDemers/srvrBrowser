@@ -397,14 +397,14 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
                           void *payload, js_value *out) {
     if (payload) {
         if (payload_is(payload, DOM_PAYLOAD_EVENT)) return dom_read_event(p, key, base, payload, out);
+        if (node_list(base) && js_matches(p, key->offset, key->name.length, "forEach")) {
+            *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
+                              .method = JS_INTRINSIC_NODELIST_FOR_EACH, .instance = JS_INTRINSIC_NODELIST_FOR_EACH};
+            if (key->token == JS_LPAREN) { out->object_receiver = true; out->object = base.object; }
+            return true;
+        }
         if (payload_is(payload, DOM_PAYLOAD_LIVE_COLLECTION)) {
             const dom_live_collection *list = payload;
-            if (list->filter == LIVE_BY_NAME && js_matches(p, key->offset, key->name.length, "forEach")) {
-                *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
-                                  .method = JS_INTRINSIC_NODELIST_FOR_EACH, .instance = JS_INTRINSIC_NODELIST_FOR_EACH};
-                if (key->token == JS_LPAREN) { out->object_receiver = true; out->object = base.object; }
-                return true;
-            }
             if (js_matches(p, key->offset, key->name.length, "length"))
                 return live_collection_read(p, list, key->offset, LIVE_COLLECTION_COUNT, 0, NULL, out);
             if (js_matches(p, key->offset, key->name.length, "item") ||
@@ -420,12 +420,6 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         if (!payload_is(payload, DOM_PAYLOAD_NODELIST))
             return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "invalid host payload");
         const dom_node_list *list = payload;
-        if (js_matches(p, key->offset, key->name.length, "forEach")) {
-            *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
-                              .method = JS_INTRINSIC_NODELIST_FOR_EACH, .instance = JS_INTRINSIC_NODELIST_FOR_EACH};
-            if (key->token == JS_LPAREN) { out->object_receiver = true; out->object = base.object; }
-            return true;
-        }
         if (js_matches(p, key->offset, key->name.length, "length")) {
             *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)list->count};
             return true;
