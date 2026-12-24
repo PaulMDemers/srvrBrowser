@@ -164,6 +164,8 @@ enum {
     GRID_TEMPLATE_SHORTHAND,
     GRID_ROW_SHORTHAND, GRID_COLUMN_SHORTHAND, GRID_AREA_SHORTHAND
 };
+static bool sizing_property(int p) { return p >= WIDTH && p <= MAX_HEIGHT; }
+static bool pending_property(int p) { return p == COLOR || p == BACKGROUND || sizing_property(p); }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
@@ -1114,6 +1116,7 @@ static int value(int prop, const char *s, int *out) {
         *out = SIZE_INHERIT;
         return 1;
     }
+    if (prop == MAX_WIDTH && eq_ascii(s, "inherit")) { *out = SIZE_INHERIT; return 1; }
     if (prop == WIDTH && eq_ascii(s, "inherit")) { *out = WIDTH_INHERIT; return 1; }
     if (prop == WIDTH && (eq_ascii(s, "fit-content") || eq_ascii(s, "max-content") ||
                           eq_ascii(s, "min-content"))) {
@@ -1124,7 +1127,7 @@ static int value(int prop, const char *s, int *out) {
     if ((prop == WIDTH && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
         ((prop == WIDTH || prop == MIN_WIDTH) && eq_ascii(s, "auto")) ||
         (prop == MIN_WIDTH && (eq_ascii(s, "initial") || eq_ascii(s, "unset"))) ||
-        (prop == MAX_WIDTH && eq_ascii(s, "none"))) {
+        (prop == MAX_WIDTH && (eq_ascii(s, "none") || eq_ascii(s, "initial") || eq_ascii(s, "unset")))) {
         *out = 0;
         return 1;
     }
@@ -1408,7 +1411,7 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->value = n;
     (*slot)->important = imp;
     (*slot)->color_kind = kind;
-    if (p == COLOR || p == BACKGROUND) (*slot)->pending = NULL;
+    if (pending_property(p)) (*slot)->pending = NULL;
     if (tracks) {
         if (!(*slot)->tracks) {
             (*slot)->tracks = sb_alloc(a, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
@@ -2106,7 +2109,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
-            } else if ((p == COLOR || p == BACKGROUND) && contains_var(v)) {
+            } else if (pending_property(p) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
@@ -3239,7 +3242,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 }
 
 /* Custom properties are computed per element and live only in this restyle's
- * scratch arena. Color and background-color longhands support substitution. */
+ * scratch arena. Color, background-color and sizing longhands support substitution. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity;
@@ -3462,7 +3465,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->specificity = specificity;
         r->order = o;
         r->color_kind = d->color_kind;
-        if ((d->prop == COLOR || d->prop == BACKGROUND) && d->pending) {
+        int resolved_value = d->value;
+        if (pending_property(d->prop) && d->pending) {
             char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
             int expanded = custom_expand(custom, d->pending, d->pending + strlen(d->pending), buffer, &used, 0);
             if (expanded < 0) return -1;
@@ -3475,7 +3479,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 else if (eq_ascii(text, "initial")) s->color = 0;
                 else if (value(COLOR, text, &color)) s->color = (uint32_t)color;
                 else s->color = parent_color;
-            } else {
+            } else if (d->prop == BACKGROUND) {
                 r->color_kind = COLOR_EXPLICIT;
                 if (expanded && eq_ascii(text, "inherit")) r->color_kind = COLOR_INHERIT;
                 else if (expanded && eq_ascii(text, "currentcolor")) r->color_kind = COLOR_CURRENT;
@@ -3486,8 +3490,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     s->background_transparency = (uint8_t)((uint32_t)color >> 24);
                     s->has_background = s->background_transparency != 255;
                 }
-            }
-            continue;
+            } else if (!expanded || !value(d->prop, text, &resolved_value))
+                resolved_value = 0; /* Invalid at computed-value time uses the initial size. */
+            if (!sizing_property(d->prop)) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
@@ -3652,34 +3657,34 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             *indent_raw = d->value;
             break;
         case WIDTH:
-            s->fit_content_width = d->value == WIDTH_INHERIT ? parent && parent->fit_content_width : d->value == WIDTH_FIT_CONTENT;
-            s->max_content_width = d->value == WIDTH_INHERIT ? parent && parent->max_content_width : d->value == WIDTH_MAX_CONTENT;
-            s->min_content_width = d->value == WIDTH_INHERIT ? parent && parent->min_content_width : d->value == WIDTH_MIN_CONTENT;
-            s->width = d->value == WIDTH_INHERIT ? (parent ? parent->width : 0) :
-                       s->fit_content_width || s->max_content_width || s->min_content_width ? 0 : d->value;
+            s->fit_content_width = resolved_value == WIDTH_INHERIT ? parent && parent->fit_content_width : resolved_value == WIDTH_FIT_CONTENT;
+            s->max_content_width = resolved_value == WIDTH_INHERIT ? parent && parent->max_content_width : resolved_value == WIDTH_MAX_CONTENT;
+            s->min_content_width = resolved_value == WIDTH_INHERIT ? parent && parent->min_content_width : resolved_value == WIDTH_MIN_CONTENT;
+            s->width = resolved_value == WIDTH_INHERIT ? (parent ? parent->width : 0) :
+                       s->fit_content_width || s->max_content_width || s->min_content_width ? 0 : resolved_value;
             s->width_font = 0;
-            if (d->value == WIDTH_INHERIT && parent && parent->width >= SB_WIDTH_CH &&
+            if (resolved_value == WIDTH_INHERIT && parent && parent->width >= SB_WIDTH_CH &&
                 parent->width < SB_WIDTH_CH + 0x10000000)
                 s->width_font = parent->width_font ? parent->width_font : parent->font_size;
             break;
         case MIN_WIDTH:
-            s->min_width = d->value == SIZE_INHERIT ? (parent ? parent->min_width : 0) : d->value;
+            s->min_width = resolved_value == SIZE_INHERIT ? (parent ? parent->min_width : 0) : resolved_value;
             s->min_width_font = 0;
-            if (d->value == SIZE_INHERIT && parent && parent->min_width >= SB_WIDTH_CH &&
+            if (resolved_value == SIZE_INHERIT && parent && parent->min_width >= SB_WIDTH_CH &&
                 parent->min_width < SB_WIDTH_CH + 0x10000000)
                 s->min_width_font = parent->min_width_font ? parent->min_width_font : parent->font_size;
             break;
         case MAX_WIDTH:
-            s->max_width = d->value;
+            s->max_width = resolved_value == SIZE_INHERIT ? (parent ? parent->max_width : 0) : resolved_value;
             break;
         case HEIGHT:
-            s->height = d->value;
+            s->height = resolved_value;
             break;
         case MIN_HEIGHT:
-            s->min_height = d->value;
+            s->min_height = resolved_value;
             break;
         case MAX_HEIGHT:
-            s->max_height = d->value;
+            s->max_height = resolved_value;
             break;
         case OVERFLOW:
             s->clip_overflow = d->value < 0 ? (parent && parent->clip_overflow) : d->value != 0;
@@ -3957,7 +3962,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     bool uses_custom = false;
     for (r = rules; r && !uses_custom; r = r->next)
         for (decl *d = r->decls; d; d = d->next)
-            if (d->prop == -1 || ((d->prop == COLOR || d->prop == BACKGROUND) && d->pending)) {
+            if (d->prop == -1 || (pending_property(d->prop) && d->pending)) {
                 uses_custom = true; break;
             }
     for (i = 0; i < doc->count && !uses_custom; ++i)
