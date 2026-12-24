@@ -1811,19 +1811,19 @@ static void mixed_min_content_boundaries(void) {
         "<div style='height:20px;grid-column:span 2;min-width:0'>WWWW</div>",
         "<div style='height:20px;grid-column:span 2;overflow:hidden'>WWWW</div>",
         "<div style='height:20px;grid-column:span 2;overflow:hidden;min-width:120px'></div>",
-        "<div style='height:20px;width:120px;position:relative'>WWWW</div>",
-        "<div style='height:20px;width:120px;margin-left:auto;position:relative'>WWWW</div>",
+        "<div style='width:120px;position:relative'>WWWW</div>",
+        "<div style='height:50%;width:120px;margin-left:auto;position:relative'>WWWW</div>",
         "<div style='height:20px;width:120px;grid-column:span 2'>WWWW</div>",
         "<div style='height:20px;width:10ch'>WWWW</div>",
         "<div style='height:20px;padding-left:10%'>WWWW</div>",
         "<div style='height:20px;padding-top:10%'>WWWW</div>",
-        "<div style='height:20px;padding:5px;position:relative'>WWWW</div>",
+        "<div style='padding:5px;position:relative'>WWWW</div>",
         "<div style='height:20px;border:2px solid;grid-column:span 2;overflow:hidden'></div>",
         "<div style='height:20px;margin-left:10%'>WWWW</div>",
         "<div style='height:20px;margin-right:0%'>WWWW</div>",
         "<div style='height:20px;margin-left:auto;grid-column:span 2'>WWWW</div>",
         "<div style='height:20px;margin-left:12px;grid-column:span 2;min-width:0'></div>",
-        "<div style='height:20px;margin-left:-12px;position:relative'>WWWW</div>"
+        "<div style='margin-left:-12px;position:relative'>WWWW</div>"
     };
     for (int i = 0; i < 21; ++i) {
         char html[1200];
@@ -2352,6 +2352,118 @@ static void mixed_flex_auto_margin_edges(int content, int mode) {
     sb_view_destroy(view);
 }
 
+static void mixed_relative_item(int dense, int content, int offsets, int span, int auto_margin) {
+    const char *rules[] = {"left:10px;top:7px", "right:10px;bottom:7px", "left:10%;top:20%",
+                           "left:10px;right:50px;top:7px;bottom:50px"};
+    char html[1500];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;grid-template-columns:%s;"
+        "column-gap:2px;row-gap:4px;font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style>"
+        "<div id=g><div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='position:relative;width:120px;height:20px;%s%s%s'>"
+        "WWWWWWWWWWWWWWWWWWWW<span>WWWWWWWWWWWWWWWWWWWW</span></div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", content ? "minmax(min-content,1fr) 1fr 1fr" : "1fr 1fr 1fr",
+        rules[offsets], span ? ";grid-row:span 2" : "", auto_margin ? ";margin-left:auto" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    const int widths[] = {214,304,604}, first[] = {120,120,200}, other[] = {45,90,200};
+    const int cols[2][2][5] = {{{2,0,1,1,0},{2,0,1,0,1}},{{2,0,1,1,1},{2,0,1,1,0}}};
+    const int ys[2][2][5] = {{{0,47,0,47,84},{0,0,0,52,52}},{{0,52,0,52,84},{0,0,0,52,84}}};
+    const int heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,widths[v]*z));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view,ids[j]);
+            int col = cols[span][dense][j], x = (col ? first[v]+2+(col==2 ? other[v]+2 : 0) : 0)*z;
+            int y = ys[span][dense][j]*z, w = (col ? other[v] : first[v])*z;
+            if (j == 1) {
+                w = 120*z;
+                if (auto_margin) x += (first[v]-120)*z;
+                x += offsets == 1 ? -10*z : offsets == 2 ? first[v]*z/10 : 10*z;
+                if (offsets == 2) y += span ? (dense ? 16 : 12)*z :
+                                      dense ? (z == 1 ? 10 : 19) : (z == 1 ? 7 : 13);
+                else y += offsets == 1 ? -7*z : 7*z;
+            }
+            if (box->x != x || box->y != y || box->w != w)
+                fprintf(stderr,"relative dense%d content%d off%d span%d auto%d v%d z%d %s %d,%d %d expected %d,%d %d\n",
+                        dense,content,offsets,span,auto_margin,v,z,ids[j],box->x,box->y,box->w,x,y,w);
+            assert(box->x == x && box->y == y && box->w == w && box->h == heights[j]*z);
+        }
+        assert(fill(view,"g")->h == (span ? 144 : dense ? 130 : 144)*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_relative_edges(int dense, int content) {
+    char html[1300];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;grid-template-columns:%s;"
+        "column-gap:2px;row-gap:4px;font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style>"
+        "<div id=g><div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;width:120px;margin-left:auto;margin-right:4px;"
+        "padding-left:7px;padding-right:3px;border:2px solid;position:relative;left:10px;top:7px'>WWWWWWWWWW</div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", content ? "minmax(min-content,1fr) 1fr 1fr" : "1fr 1fr 1fr");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,604*z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        assert(a->x == 404*z && a->w == 200*z && b->x == 72*z && b->w == 134*z &&
+               b->y == (dense ? 7 : 52)*z && b->h == 24*z && c->x == 202*z && c->y == 0 &&
+               fill(view,"g")->h == (dense ? 130 : 144)*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_relative_link_hit(void) {
+    const char html[] = "<style>body{margin:0}#g{display:grid;grid-template-columns:1fr 1fr 1fr;"
+        "column-gap:2px;row-gap:4px;background:red}#g>div,#g>a{background:blue;display:block}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<a id=b href=target style='width:120px;height:20px;position:relative;left:10px;top:7px'></a>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,sizeof html - 1));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,214*z));
+        const sb_command *b = fill(view,"b");
+        assert(b->x == 10*z && b->y == 54*z && b->w == 120*z && b->h == 20*z);
+        size_t hit = sb_view_link_at(view,125*z,60*z);
+        assert(hit && !strcmp(sb_view_link_href(view,hit),"target"));
+        assert(!sb_view_link_at(view,5*z,50*z));
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_relative_subunit(int content) {
+    char html[1200];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:grid;justify-content:end;grid-template-columns:%s;"
+        "column-gap:2px;row-gap:4px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='width:120px;height:20px;position:relative;left:10px;top:7px'></div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        content ? "minmax(min-content,.25fr) .25fr .25fr" : ".25fr .25fr .25fr");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,304*z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c"), *e = fill(view,"e");
+        assert(a->x == 259*z && a->w == 45*z && b->x == 100*z && b->y == 54*z && b->w == 120*z &&
+               c->x == 212*z && e->x == 90*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
@@ -2378,6 +2490,16 @@ int main(void) {
                     for (int span = 0; span < 2; ++span)
                         for (int empty = 0; empty < 2; ++empty)
                             mixed_flex_fixed_item(dense,content,mode,align,span,empty);
+    mixed_relative_link_hit();
+    mixed_relative_subunit(0);
+    mixed_relative_subunit(1);
+    for (int dense = 0; dense < 2; ++dense)
+        for (int content = 0; content < 2; ++content) mixed_relative_edges(dense,content);
+    for (int dense = 0; dense < 2; ++dense)
+        for (int content = 0; content < 2; ++content)
+            for (int offsets = 0; offsets < 4; ++offsets)
+                for (int span = 0; span < 2; ++span)
+                    for (int margin = 0; margin < 2; ++margin) mixed_relative_item(dense,content,offsets,span,margin);
     for (int content = 0; content < 2; ++content)
         for (int mode = 0; mode < 3; ++mode) mixed_flex_auto_margin_edges(content,mode);
     for (int dense = 0; dense < 2; ++dense)

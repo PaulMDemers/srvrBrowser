@@ -3321,15 +3321,18 @@ static bool grid_mixed_flex_minimum(int value) {
  * horizontal contributions need general intrinsic sizing first. */
 static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
     const sb_style *s = &f->doc->nodes[node].style;
+    /* Auto-height relative boxes cannot use the deferred stretch pass yet. */
+    bool safe_position = s->position == SB_STATIC ||
+                         (s->position == SB_RELATIVE && has_height(s->height, -1));
     if (s->grid || s->flex_row || s->fit_content_width ||
         s->min_content_width || s->max_content_width ||
         (s->width && ((s->width < 0 && s->width != INT_MIN) ||
-                      s->width >= SB_WIDTH_CH || s->position != SB_STATIC)) ||
+                      s->width >= SB_WIDTH_CH || !safe_position)) ||
         (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
         (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
         s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
         ((s->border || s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) &&
-         s->position != SB_STATIC) || (s->margin_percent & 10u)) return false;
+         !safe_position) || (s->margin_percent & 10u)) return false;
     return zero_intrinsic_content(f->doc, node) || simple_intrinsic_text(f->doc, &f->doc->nodes[node]);
 }
 
