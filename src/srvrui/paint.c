@@ -46,20 +46,34 @@ static sample_map map_axis(int box, int source, int numerator, int denominator, 
     if (sb_object_is_length(position)) {
         pixels = sb_object_length_pixels(position);
         position = sb_object_length_far(position) ? 5000 : -5000;
-    }
+    } else if (sb_object_is_calc(position)) sb_object_calc_parts(position, &position, &pixels);
     int64_t span = (int64_t)source * numerator;
     int64_t extra = span - (int64_t)box * denominator;
     int percentage = 5000 + position;
     int64_t quotient = extra / 5000;
+    int64_t tail = (extra % 5000) * percentage - (int64_t)pixels * zoom * denominator;
+    /* Fold the fixed offset into the quotient before multiplying. This
+     * preserves cancellation near int64 limits for mixed percentages. */
+    int64_t remainder = (tail - (tail < 0 ? 4999 : 0)) / 5000;
+    if (percentage) {
+        int64_t shift = remainder / percentage;
+        quotient += shift;
+        remainder -= shift * percentage;
+        if (quotient && remainder) {
+            int product_sign = (quotient < 0) == (percentage < 0) ? 1 : -1;
+            if ((remainder < 0) != (product_sign < 0)) {
+                quotient -= percentage < 0 ? -product_sign : product_sign;
+                remainder += product_sign * (percentage < 0 ? -(int64_t)percentage : percentage);
+            }
+        }
+    }
     int64_t absolute_q = quotient < 0 ? -quotient : quotient;
     int64_t absolute_p = percentage < 0 ? -(int64_t)percentage : percentage;
     if (absolute_p && absolute_q > INT64_MAX / absolute_p)
         return (sample_map){.empty = true};
     int64_t bias = quotient * percentage;
-    int64_t tail = (extra % 5000) * percentage - (int64_t)pixels * zoom * denominator;
     /* Coordinates are doubled so the first sample falls at 0.5px.
      * Round toward -infinity even when the image is smaller than the box. */
-    int64_t remainder = (tail - (tail < 0 ? 4999 : 0)) / 5000;
     if ((remainder > 0 && bias > INT64_MAX - remainder) ||
         (remainder < 0 && bias < INT64_MIN - remainder)) return (sample_map){.empty = true};
     bias += remainder;

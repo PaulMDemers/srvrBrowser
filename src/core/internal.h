@@ -62,6 +62,22 @@ enum { SB_FLEX_ONE = 10000 };
  * signed hundredths of a CSS pixel. Plain values remain percentage offsets. */
 enum { SB_OBJECT_LENGTH_BASE = 0x20000000, SB_OBJECT_LENGTH_LIMIT = 3276700,
        SB_OBJECT_LENGTH_STRIDE = 2 * SB_OBJECT_LENGTH_LIMIT + 1 };
+enum { SB_OBJECT_CALC_MAX = SB_CALC_BASE + (2 * SB_CALC_PERCENT + 1) * (2 * SB_SIGNED_CALC_PX) - 1 };
+_Static_assert(SB_OBJECT_CALC_MAX < SB_OBJECT_LENGTH_BASE, "object-position tags must not overlap");
+/* Negative mixed tags use the near edge; their positive counterparts use
+ * the far edge and negate the enclosed offset at paint time. */
+static inline bool sb_object_is_calc(int value) {
+    return (value <= -SB_CALC_BASE && value >= -SB_OBJECT_CALC_MAX) ||
+           (value >= SB_CALC_BASE && value <= SB_OBJECT_CALC_MAX);
+}
+static inline void sb_object_calc_parts(int value, int *position, int *pixels) {
+    bool far_edge = value > 0;
+    int encoded = (far_edge ? value : -value) - SB_CALC_BASE;
+    int percentage = encoded / (2 * SB_SIGNED_CALC_PX) - SB_CALC_PERCENT;
+    int px = encoded % (2 * SB_SIGNED_CALC_PX) - SB_SIGNED_CALC_PX;
+    *position = far_edge ? 5000 - percentage : percentage - 5000;
+    *pixels = (far_edge ? -px : px) * 100;
+}
 static inline bool sb_object_is_length(int value) {
     return value >= SB_OBJECT_LENGTH_BASE && value < SB_OBJECT_LENGTH_BASE + 2 * SB_OBJECT_LENGTH_STRIDE;
 }

@@ -1847,13 +1847,19 @@ static int place_values(int shorthand, char *tokens[], int count, int values[2])
                        eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
     return value(align, tokens[0], &values[0]) && value(justify, tokens[count - 1], &values[1]);
 }
-enum { OBJECT_HORIZONTAL = 1, OBJECT_VERTICAL, OBJECT_CENTER, OBJECT_PERCENT, OBJECT_LENGTH };
+enum { OBJECT_HORIZONTAL = 1, OBJECT_VERTICAL, OBJECT_CENTER, OBJECT_PERCENT, OBJECT_LENGTH, OBJECT_CALC };
 static int object_position_part(const char *part, int *value) {
     if (eq_ascii(part, "left")) { *value = -5000; return OBJECT_HORIZONTAL; }
     if (eq_ascii(part, "right")) { *value = 5000; return OBJECT_HORIZONTAL; }
     if (eq_ascii(part, "top")) { *value = -5000; return OBJECT_VERTICAL; }
     if (eq_ascii(part, "bottom")) { *value = 5000; return OBJECT_VERTICAL; }
     if (eq_ascii(part, "center")) { *value = 0; return OBJECT_CENTER; }
+    int calculation;
+    if (calc_size(part, CALC_SIGNED, &calculation)) {
+        if (signed_calc(calculation)) { *value = calculation; return OBJECT_CALC; }
+        *value = sb_object_length(calculation * 100, false);
+        return OBJECT_LENGTH;
+    }
     bool negative = *part == '-';
     if (*part == '+' || *part == '-') ++part;
     int n;
@@ -1888,8 +1894,8 @@ static int object_position_values(char *tokens[], int count, int values[2]) {
         return 1;
     }
     if (count == 4) {
-        if ((kinds[1] != OBJECT_PERCENT && kinds[1] != OBJECT_LENGTH) ||
-            (kinds[3] != OBJECT_PERCENT && kinds[3] != OBJECT_LENGTH) ||
+        if ((kinds[1] != OBJECT_PERCENT && kinds[1] != OBJECT_LENGTH && kinds[1] != OBJECT_CALC) ||
+            (kinds[3] != OBJECT_PERCENT && kinds[3] != OBJECT_LENGTH && kinds[3] != OBJECT_CALC) ||
             !((kinds[0] == OBJECT_HORIZONTAL && kinds[2] == OBJECT_VERTICAL) ||
               (kinds[0] == OBJECT_VERTICAL && kinds[2] == OBJECT_HORIZONTAL))) return 0;
         for (int i = 0; i < 4; i += 2) {
@@ -1903,6 +1909,7 @@ static int object_position_values(char *tokens[], int count, int values[2]) {
     }
     if (kinds[0] != OBJECT_PERCENT && kinds[1] != OBJECT_PERCENT &&
         kinds[0] != OBJECT_LENGTH && kinds[1] != OBJECT_LENGTH &&
+        kinds[0] != OBJECT_CALC && kinds[1] != OBJECT_CALC &&
         (kinds[0] == OBJECT_VERTICAL || kinds[1] == OBJECT_HORIZONTAL)) {
         int temp = kinds[0]; kinds[0] = kinds[1]; kinds[1] = temp;
         temp = parts[0]; parts[0] = parts[1]; parts[1] = temp;
