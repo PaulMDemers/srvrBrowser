@@ -83,7 +83,7 @@ int main(void) {
                           "link.className==='true' && link.getAttribute('href')==='safe';}"
                           "function fail(){a.className=3;missing;}"
                           "function blocked(){heading.className=true;}"
-                          "function badText(){a.textContent=1;}"
+                          "function badText(){a.textContent={};}"
                           "function unsupported(){a.className={};}"
                           "function churn(){let i=0;while(i<400){a.className=i;i++;}return a.className==='399';}";
     sb_view *view = sb_view_create(measure, NULL, NULL);

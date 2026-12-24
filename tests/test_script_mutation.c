@@ -272,7 +272,7 @@ int main(void) {
         "function alternateB(){a.textContent='short B';}"
         "function stageCancel(){a.textContent='discard'; while(true){}}"
         "function writeNested(){nested.textContent='bad';}"
-        "function badNumber(){a.textContent=1;}"
+        "function badObjectText(){a.textContent={};}"
         "function badClass(){a.className={};}"
         "function badNul(){a.textContent='x\\0y';}"
         "function badSurrogate(){a.className='\\uD800';}"
@@ -317,7 +317,7 @@ int main(void) {
     call(writer, "two", SB_SCRIPT_REFERENCE);
     truth(writer, "changed");
     call(writer, "writeNested", SB_SCRIPT_TYPE);
-    call(writer, "badNumber", SB_SCRIPT_TYPE);
+    call(writer, "badObjectText", SB_SCRIPT_TYPE);
     call(writer, "badClass", SB_SCRIPT_TYPE);
     call(writer, "badNul", SB_SCRIPT_TYPE);
     call(writer, "badSurrogate", SB_SCRIPT_TYPE);

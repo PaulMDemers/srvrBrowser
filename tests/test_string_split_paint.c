@@ -12,20 +12,20 @@
     "height:10px;background:#cc0000}.item.wide{width:40px;background:#008800}"                                         \
     ".item a{display:block;width:100%;height:10px;background:inherit}</style>"
 static const char initial[] = STYLE "<div class=grid><div id=a class='item initial' true=wide false=initial><a href=first></a></div>"
-                                    "<div id=b class='item initial' true=wide false=initial><a href=second></a></div></div>";
+                                    "<div id=b class='item initial' true=wide false=initial><a href=second></a></div></div><span id=label>old</span>";
 static const char updated[] = STYLE "<div class=grid><div id=a class='item wide' true=wide false=initial><a href=first></a></div>"
-                                    "<div id=b class='item wide' true=wide false=initial><a href=second></a></div></div>";
+                                    "<div id=b class='item wide' true=wide false=initial><a href=second></a></div></div><span id=label>42</span>";
 static const char script_template[] =
-    "let saved=document.querySelectorAll('.initial');"
+    "let saved=document.querySelectorAll('.initial');let label=document.getElementById('label');"
     "function initial(){return saved.length===2 && saved[0]===document.getElementById('a') && "
-    "saved[1]===document.getElementById('b') && document.querySelectorAll('.wide').length===0;}"
-    "function widen(){%s"
+    "saved[1]===document.getElementById('b') && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}"
+    "function widen(){%s label.textContent=42;"
     "let q=document.querySelectorAll('.wide');return q.length===2 && q[0]===saved[0] && q[1]===saved[1] && "
-    "document.querySelectorAll('.initial').length===0;}"
+    "document.querySelectorAll('.initial').length===0 && label.textContent==='42';}"
     "function wide(){let q=document.querySelectorAll('.wide');return saved.length===2 && "
-    "q.length===2 && q[0]===saved[0] && q[1]===saved[1] && document.querySelectorAll('.initial').length===0;}"
-    "function restore(){%s"
-    "return saved.length===2 && document.querySelectorAll('.wide').length===0;}";
+    "q.length===2 && q[0]===saved[0] && q[1]===saved[1] && document.querySelectorAll('.initial').length===0 && label.textContent==='42';}"
+    "function restore(){%s label.textContent=null;if(label.textContent!=='')return false;label.textContent='old';"
+    "return saved.length===2 && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -55,6 +55,13 @@ static void compare(sb_view *view, sb_view *reference, int wide, int zoom, int d
     int width = WIDTH * zoom, height = HEIGHT * zoom, stride = width * density + 3;
     assert(!sb_view_set_zoom(view, zoom * 100) && !sb_view_layout(view, width));
     assert(!sb_view_set_zoom(reference, zoom * 100) && !sb_view_layout(reference, width));
+    bool found_text = false;
+    for (size_t i = 0; i < view->layout.count; ++i) {
+        const sb_command *command = &view->layout.commands[i];
+        if (command->op == SB_TEXT && command->text && !strcmp(command->text, wide ? "42" : "old"))
+            found_text = true;
+    }
+    assert(found_text);
     const sb_command *a = fill(view, "a"), *b = fill(view, "b");
     assert(a->x == 0 && b->x == 44 * zoom && a->y == 0 && b->y == 0);
     assert(a->w == (wide ? 40 : 20) * zoom && b->w == (wide ? 40 : 20) * zoom);

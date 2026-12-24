@@ -628,15 +628,15 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (classes ? !sb_class_update_target(document(p), index) :
                   !sb_text_update_target(document(p), index))
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
-    if (text && value.kind != SB_SCRIPT_STRING)
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a string");
-    js_value converted = value;
-    if (classes && !js_property_key(p, value, offset, &converted)) return false;
+    js_value converted;
+    if (text && (value.kind == SB_SCRIPT_NULL || value.kind == SB_SCRIPT_UNDEFINED)) {
+        if (!js_ascii_string(p, "", offset, &converted)) return false;
+    } else if (!js_property_key(p, value, offset, &converted)) return false;
     bool appended = false;
     bool ok = !classes || class_set_order(p, index, offset, &appended);
     dom_change *change = ok ? change_for(p, index, offset) : NULL;
     ok = change && copy_string(p, classes ? &change->classes : &change->text, converted.string, offset);
-    if (classes) js_release(p, converted);
+    js_release(p, converted);
     if (!ok) return false;
     if (classes) { change->classes_removed = false; change->classes_appended = appended; }
     return true;
