@@ -175,12 +175,13 @@ static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_
 static bool grid_track_property(int p) { return grid_template_property(p) || grid_auto_property(p); }
 static bool grid_line_property(int p) { return p >= GRID_ROW_START && p <= GRID_COLUMN_END; }
 static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT || p == TEXT_INDENT; }
+static bool flex_flow_property(int p) { return p == FLEX_DIRECTION || p == FLEX_WRAP; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) ||
-           grid_track_property(p) || grid_line_property(p);
+           grid_track_property(p) || grid_line_property(p) || flex_flow_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -1683,6 +1684,26 @@ static int gap_values(char *tokens[], int count, int values[2]) {
     values[1] = values[0];
     return count == 1 || value(COLUMN_GAP, tokens[1], &values[1]);
 }
+static int flex_flow_values(char *tokens[], int count, int values[2]) {
+    int direction = 0, wrap = FLOW_NOWRAP, have_direction = 0, have_wrap = 0;
+    if (count < 1 || count > 2) return 0;
+    if (count == 1 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
+                       eq_ascii(tokens[0], "unset"))) {
+        if (!value(FLEX_DIRECTION, tokens[0], &direction) || !value(FLEX_WRAP, tokens[0], &wrap)) return 0;
+    } else {
+        for (int i = 0; i < count; ++i) {
+            int n;
+            if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
+                eq_ascii(tokens[i], "unset")) return 0;
+            if (!have_direction && value(FLEX_DIRECTION, tokens[i], &n)) {
+                direction = n; have_direction = 1;
+            } else if (!have_wrap && value(FLEX_WRAP, tokens[i], &n)) {
+                wrap = n; have_wrap = 1;
+            } else return 0;
+        }
+    }
+    values[0] = direction; values[1] = wrap; return 1;
+}
 /* Tokenize the supported shorthands before applying any component. */
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     char *tokens[7];
@@ -1734,26 +1755,9 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return 0;
     }
     if (p == FLEX_FLOW) {
-        int direction = 0, wrap = FLOW_NOWRAP, have_direction = 0, have_wrap = 0;
-        if (count < 1 || count > 2) return 0;
-        if (count == 1 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
-                           eq_ascii(tokens[0], "unset"))) {
-            if (!value(FLEX_DIRECTION, tokens[0], &direction) ||
-                !value(FLEX_WRAP, tokens[0], &wrap)) return 0;
-        } else {
-            for (int i = 0; i < count; ++i) {
-                int n;
-                if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
-                    eq_ascii(tokens[i], "unset")) return 0;
-                if (!have_direction && value(FLEX_DIRECTION, tokens[i], &n)) {
-                    direction = n; have_direction = 1;
-                } else if (!have_wrap && value(FLEX_WRAP, tokens[i], &n)) {
-                    wrap = n; have_wrap = 1;
-                } else return 0;
-            }
-        }
-        if (set_declaration(a, first, FLEX_DIRECTION, direction, imp, NULL) ||
-            set_declaration(a, first, FLEX_WRAP, wrap, imp, NULL)) return -1;
+        if (!flex_flow_values(tokens, count, values)) return 0;
+        if (set_declaration(a, first, FLEX_DIRECTION, values[0], imp, NULL) ||
+            set_declaration(a, first, FLEX_WRAP, values[1], imp, NULL)) return -1;
         return 0;
     }
     if (p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT) {
@@ -2321,6 +2325,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if (p == FLEX_FLOW && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, FLEX_DIRECTION, imp, v, true) ||
+                                    set_pending(a, &first, FLEX_WRAP, imp, v, true))) *failed = 1;
             } else if (p == GRID_AREA_SHORTHAND && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -3687,6 +3696,10 @@ static int pending_spacing_value(int property, char *text, int *out) {
         if (!gap_values(tokens, count, values)) return 0;
         *out = values[property - ROW_GAP]; return 1;
     }
+    if (flex_flow_property(property)) {
+        if (!flex_flow_values(tokens, count, values)) return 0;
+        *out = values[property == FLEX_WRAP]; return 1;
+    }
     int margin = property >= MARGIN_TOP && property <= MARGIN_LEFT;
     int inset = inset_property(property);
     int first = margin ? MARGIN_TOP : inset ? INSET_TOP : PADDING_TOP;
@@ -3835,7 +3848,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
                 !inset_property(d->prop) && !typography_property(d->prop) && !grid_track_property(d->prop) &&
-                !grid_line_property(d->prop) &&
+                !grid_line_property(d->prop) && !flex_flow_property(d->prop) &&
                 d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
@@ -3934,17 +3947,17 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->order = d->order_inherit ? (parent ? parent->order : 0) : d->value;
             break;
         case FLEX_DIRECTION: {
-            int direction = d->value < 0 ? (parent ? (parent->flex_column ? 2 : 0) +
+            int direction = resolved_value < 0 ? (parent ? (parent->flex_column ? 2 : 0) +
                                                         (parent->flex_reverse ? 1 : 0) : 0)
-                                         : d->value;
+                                         : resolved_value;
             s->flex_column = direction >= 2;
             s->flex_reverse = (direction & 1) != 0;
             break;
         }
         case FLEX_WRAP: {
-            int wrap = d->value < 0 ? (parent && parent->flex_wrap
+            int wrap = resolved_value < 0 ? (parent && parent->flex_wrap
                                            ? (parent->wrap_reverse ? FLOW_WRAP_REVERSE : FLOW_WRAP)
-                                           : FLOW_NOWRAP) : d->value;
+                                           : FLOW_NOWRAP) : resolved_value;
             s->flex_wrap = wrap != FLOW_NOWRAP;
             s->wrap_reverse = wrap == FLOW_WRAP_REVERSE;
             break;

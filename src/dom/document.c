@@ -400,6 +400,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
     if (id >= 2 && js_matches(p, offset, length, "removeEventListener")) method = DOM_REMOVE_LISTENER;
+    if (id >= 2 && js_matches(p, offset, length, "setAttribute")) method = DOM_SET_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "getAttribute")) method = DOM_GET_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "hasAttribute")) method = DOM_HAS_ATTRIBUTE;
     if (method) {
@@ -620,6 +621,33 @@ static bool attribute_name(program *p, const char *name, const js_string *query,
         if (unit != cp) return true;
     }
     *match = index == query->length;
+    return true;
+}
+
+/* Class-only writes share the staged className transaction and target policy. */
+static bool set_class_attribute(program *p, js_value callee, const js_value *args,
+                                size_t argc, size_t offset, js_value *out) {
+    if (callee.receiver < 2 || callee.receiver >= CHILDREN_BASE ||
+        callee.receiver - 2 >= document(p)->count || !document(p)->nodes[callee.receiver - 2].tag)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    if (argc < 2) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing attribute arguments");
+    size_t index = callee.receiver - 2;
+    js_value name;
+    if (!js_property_key(p, args[0], offset, &name)) return false;
+    bool is_class;
+    bool ok = attribute_name(p, "class", name.string, document(p)->nodes[index].xml_attributes,
+                             offset, &is_class);
+    js_release(p, name);
+    if (!ok) return false;
+    if (!is_class || !sb_class_update_target(document(p), index))
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported attribute update");
+    js_value value;
+    if (!js_property_key(p, args[1], offset, &value)) return false;
+    dom_change *change = change_for(p, index, offset);
+    ok = change && copy_string(p, &change->classes, value.string, offset);
+    js_release(p, value);
+    if (!ok) return false;
+    *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
     return true;
 }
 
@@ -1431,6 +1459,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         return dom_enqueue(p, args, argc, offset, out);
     if (callee.method == DOM_SET_TIMEOUT || callee.method == DOM_CLEAR_TIMEOUT)
         return dom_timeout(p, callee, args, argc, offset, out);
+    if (callee.method == DOM_SET_ATTRIBUTE) return set_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_GET_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE)
         return attribute_method(p, callee, args, argc, offset, out);
     if (callee.method == DOM_QUERY_SELECTOR || callee.method == DOM_QUERY_ALL || callee.method == DOM_MATCHES || callee.method == DOM_CLOSEST)
