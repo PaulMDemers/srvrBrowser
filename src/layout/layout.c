@@ -3371,6 +3371,7 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
             needs_bases = true;
     if (!needs_bases) return 0;
     size_t ordinal = 0;
+    bool has_item[2] = {false};
     flow intrinsic = *f;
     intrinsic.width = 0;
     axis->contributions = sb_alloc(&f->layout->arena, (size_t)axis->count * sizeof(bounds));
@@ -3400,6 +3401,7 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
             nonnegative_size(f->layout, (int64_t)base + extra, &minimum) ||
             nonnegative_size(f->layout, (int64_t)preferred + extra, &maximum)) return -1;
         bounds *c = &axis->contributions[col];
+        if (col < 2) has_item[col] = true;
         if (minimum > c->min) c->min = minimum;
         /* For min-content floors the maximum comes from the track, not the item. */
         if (!content_min && maximum > c->max) c->max = maximum;
@@ -3436,7 +3438,7 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
          * remaining deficit beyond those limits (Grid 11.5.1). */
         int room[2], added[2] = {0, 0}, remaining = increase_min;
         for (int i = 0; i < 2; ++i)
-            room[i] = axis->contributions[i].max - axis->contributions[i].min;
+            room[i] = has_item[i] ? axis->contributions[i].max - axis->contributions[i].min : INT_MAX;
         while (remaining && (room[0] || room[1])) {
             int count = (room[0] > 0) + (room[1] > 0);
             int share = remaining / count, extra = remaining % count;

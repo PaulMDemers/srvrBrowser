@@ -66,12 +66,44 @@ static void mixed_text(const char *sizing, int span, int expected, int first) {
     sb_view_destroy(view);
 }
 
+static void empty_track(const char *sizing, int expected, int first) {
+    char html[1024];
+    snprintf(html, sizeof html,
+             "<style>body{margin:0}.grid{display:grid;width:%s;grid-template-columns:auto auto;"
+             "grid-template-rows:10px 10px;background:red}</style>"
+             "<div id=g class=grid><div id=a style='grid-row:1;grid-column:1;background:red'>"
+             "aa aa aa aa aa</div><div style='grid-row:2;grid-column:1 / 3;width:100px'></div></div>",
+             sizing);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    assert(fill(view, "g")->w == expected && fill(view, "a")->w == first);
+    sb_view_destroy(view);
+}
+
+static void many_auto_columns(void) {
+    const char html[] =
+        "<style>body{margin:0}</style><div id=g style='display:grid;width:max-content;"
+        "grid-auto-flow:column;grid-template-rows:10px;background:red'>"
+        "<div style='width:10px'></div><div style='width:10px'></div>"
+        "<div style='width:10px'></div><div style='width:10px'></div>"
+        "<div style='width:10px'></div><div style='width:10px'></div>"
+        "<div style='width:10px'></div><div style='width:10px'></div>"
+        "<div style='width:10px'></div><div id=last style='width:10px;background:blue'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    assert(fill(view, "g")->w == 100 && fill(view, "last")->x == 90);
+    sb_view_destroy(view);
+}
+
 int main(void) {
     mixed_text("max-content", 90, 90, 70);
     mixed_text("max-content", 100, 100, 75);
     mixed_text("max-content", 108, 108, 79);
     mixed_text("max-content", 140, 140, 95);
     mixed_text("min-content", 100, 100, 75);
+    empty_track("min-content", 100, 55);
+    empty_track("max-content", 115, 70);
+    many_auto_columns();
     for (int reverse = 0; reverse < 2; ++reverse) {
         check(168, reverse, "auto auto", 8, 168, 78, 156);
         check(208, reverse, "auto auto", 8, 208, 98, 196);
