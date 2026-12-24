@@ -95,10 +95,12 @@ static inline int sb_object_length_pixels(int value) {
 static inline bool sb_object_length_far(int value) {
     return value - SB_OBJECT_LENGTH_BASE >= SB_OBJECT_LENGTH_STRIDE;
 }
+enum { SB_TILE_REPEAT, SB_TILE_ONCE, SB_TILE_SPACE };
 typedef struct {
     /* Pack the bounded layout enums to keep physical border data inline. */
     sb_display display : 3;
     sb_background_clip background_clip : 3;
+    unsigned background_repeat : 4; /* Two bits per axis, horizontal first. */
     sb_fit object_fit : 4;
     sb_position position : 3;
     sb_float float_side : 3, clear_side : 3;

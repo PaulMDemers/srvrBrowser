@@ -1814,9 +1814,13 @@ static void mixed_min_content_boundaries(void) {
         "<div style='height:20px;width:120px;position:relative'>WWWW</div>",
         "<div style='height:20px;width:120px;margin-left:auto'>WWWW</div>",
         "<div style='height:20px;width:120px;grid-column:span 2'>WWWW</div>",
-        "<div style='height:20px;width:10ch'>WWWW</div>"
+        "<div style='height:20px;width:10ch'>WWWW</div>",
+        "<div style='height:20px;padding-left:10%'>WWWW</div>",
+        "<div style='height:20px;padding-top:10%'>WWWW</div>",
+        "<div style='height:20px;padding:5px;position:relative'>WWWW</div>",
+        "<div style='height:20px;border:2px solid;grid-column:span 2;overflow:hidden'></div>"
     };
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 16; ++i) {
         char html[1200];
         int n = snprintf(html, sizeof html,
             "<style>body{margin:0}#g{display:grid;grid-template-columns:minmax(min-content,1fr) 1fr 1fr;"
@@ -1988,6 +1992,132 @@ static void mixed_flex_zero_item(int content, int minimum) {
     sb_view_destroy(view);
 }
 
+static void mixed_flex_edges(int dense, int content, int mode, int align, int span) {
+    const char *rules[] = {"", "min-width:120px", "max-width:80px", "width:120px",
+                           "width:120px;box-sizing:border-box", "min-width:0", "overflow:hidden",
+                           "box-sizing:border-box;min-width:120px", "box-sizing:border-box;max-width:80px"};
+    const char *alignments[] = {"stretch", "center", "end"};
+    char html[1500];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;grid-template-columns:%s;"
+        "column-gap:2px;row-gap:4px;font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style>"
+        "<div id=g><div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;padding-left:7px;padding-right:3px;border:2px solid;justify-self:%s;%s%s'>"
+        "WWWWWWWWWWWWWWWWWWWW<span>WWWWWWWWWWWWWWWWWWWW</span></div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", content ? "minmax(min-content,1fr) 1fr 1fr" : "1fr 1fr 1fr",
+        alignments[align], rules[mode], span ? ";grid-row:span 2" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    const int widths[] = {244,304,604};
+    const int first214[] = {214,214,214}, other214[] = {13,43,193};
+    const int first134[] = {134,134,200}, other134[] = {53,83,200};
+    const int first94[] = {94,100,200}, other94[] = {73,100,200};
+    const int first120[] = {120,120,200}, other120[] = {60,90,200};
+    const int equal[] = {80,100,200};
+    const int cols[2][2][5] = {{{2,0,1,1,0},{2,0,1,0,1}}, {{2,0,1,1,1},{2,0,1,1,0}}};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,widths[v]*z));
+        int group = mode == 0 || (content && (mode == 1 || mode == 5 || mode == 6 || mode == 7)) ? 0 :
+                    mode == 1 || mode == 3 ? 1 : mode == 2 ? 2 : mode == 4 || mode == 7 ? 3 : 4;
+        int first = group == 0 ? first214[v] : group == 1 ? first134[v] : group == 2 ? first94[v] :
+                    group == 3 ? first120[v] : equal[v];
+        int other = group == 0 ? other214[v] : group == 1 ? other134[v] : group == 2 ? other94[v] :
+                    group == 3 ? other120[v] : equal[v];
+        const int ys[2][2][5] = {{{0, (mode == 4 || mode >= 7) ? 47 : 45,0, (mode == 4 || mode >= 7) ? 47 : 45,84}, {0,0,0,52,52}},
+                                  {{0,52,0,52,84}, {0,0,0,52,84}}};
+        const int heights[] = {80, (mode == 4 || mode >= 7) ? 20 : 24,30,10,60};
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view,ids[j]);
+            int col = cols[span][dense][j], x = col ? first+2+(col==2 ? other+2 : 0) : 0;
+            int w = col ? other : first;
+            if (j == 1) {
+                if (mode == 2 && w > 94) w = 94;
+                if (mode == 8 && w > 80) w = 80;
+                if (mode == 3) w = 134;
+                if (mode == 4) w = 120;
+                x += align == 1 ? (first-w)/2 : align == 2 ? first-w : 0;
+            }
+            if (box->x != x*z || box->y != ys[span][dense][j]*z || box->w != w*z || box->h != heights[j]*z)
+                fprintf(stderr,"edges dense%d content%d mode%d align%d v%d z%d %s %d,%d %dx%d expected %d,%d %dx%d\n",
+                        dense,content,mode,align,v,z,ids[j],box->x,box->y,box->w,box->h,x*z,ys[span][dense][j]*z,w*z,heights[j]*z);
+            assert(box->x == x*z && box->y == ys[span][dense][j]*z && box->w == w*z && box->h == heights[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_flex_edge_control(int border) {
+    char html[1100];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-template-columns:1fr 1fr 1fr;column-gap:2px;row-gap:4px;"
+        "font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;%s'>WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW</div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        border ? "border:2px solid" : "padding-left:7px;padding-right:3px");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,244*z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        assert(a->x == (border ? 226 : 229)*z && a->w == (border ? 18 : 15)*z &&
+               b->w == (border ? 204 : 210)*z && b->y == (border ? 45 : 47)*z &&
+               b->h == (border ? 24 : 20)*z && c->x == (border ? 206 : 212)*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_flex_edges_subunit(int content) {
+    char html[1100];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-template-columns:%s;column-gap:2px;row-gap:4px;"
+        "font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;padding-left:7px;padding-right:3px;border:2px solid'>"
+        "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW</div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        content ? "minmax(min-content,.25fr) .25fr .25fr" : ".25fr .25fr .25fr");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,318*z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        assert(a->x == 243*z && a->w == 25*z && b->w == 214*z && b->y == 45*z && b->h == 24*z &&
+               c->x == 216*z && c->w == 25*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_flex_empty_edges(int content) {
+    char html[1100];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-template-columns:%s;column-gap:2px;row-gap:4px;"
+        "background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;padding-left:7px;padding-right:3px;border:2px solid'></div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        content ? "minmax(min-content,1fr) 1fr 1fr" : "1fr 1fr 1fr");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,34*z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        assert(a->x == 26*z && a->w == 8*z && b->w == 14*z && b->y == 45*z && b->h == 24*z &&
+               c->x == 16*z && c->w == 8*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
@@ -2014,6 +2144,17 @@ int main(void) {
                     for (int span = 0; span < 2; ++span)
                         for (int empty = 0; empty < 2; ++empty)
                             mixed_flex_fixed_item(dense,content,mode,align,span,empty);
+    mixed_flex_empty_edges(0);
+    mixed_flex_empty_edges(1);
+    mixed_flex_edges_subunit(0);
+    mixed_flex_edges_subunit(1);
+    mixed_flex_edge_control(0);
+    mixed_flex_edge_control(1);
+    for (int dense = 0; dense < 2; ++dense)
+        for (int content = 0; content < 2; ++content)
+            for (int mode = 0; mode < 9; ++mode)
+                for (int align = 0; align < ((mode >= 2 && mode <= 4) || mode == 8 ? 3 : 1); ++align)
+                    for (int span = 0; span < 2; ++span) mixed_flex_edges(dense,content,mode,align,span);
     for (int content = 0; content < 2; ++content)
         for (int minimum = 0; minimum < 2; ++minimum) mixed_flex_zero_item(content, minimum);
     mixed_flex_fixed_subunit(0);
