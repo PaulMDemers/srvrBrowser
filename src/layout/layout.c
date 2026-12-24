@@ -3805,6 +3805,16 @@ static int measure_column_item(flow *f, const sb_node *container, size_t node,
     int inner = item->box.height - edge;
     if (!s->min_height && (!s->clip_overflow || s->overflow_clip_only)) {
         limits.min = item->box.natural_height;
+        const sb_node *n = &f->doc->nodes[node];
+        if (s->ratio_width && !s->width && s->height > 0 && !n->first &&
+            strcmp(n->tag, "img") && !sb_control_node(n) &&
+            s->min_width > 0 && s->min_width < SB_WIDTH_CH) {
+            bounds cross;
+            int transferred;
+            if (width_bounds(f->layout, s, f->width, horizontal, &cross) ||
+                aspect_transfer(f->layout, s, true, cross.min, horizontal, edge, &transferred)) return -1;
+            if (limits.min < transferred) limits.min = transferred;
+        }
         if (has_height(s->height, f->child_height)) {
             int specified;
             if (resolved_height(f->layout, s, s->height, f->child_height, edge, &specified)) return -1;
