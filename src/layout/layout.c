@@ -3220,7 +3220,10 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             fixed += (int64_t)(basis < 0 ? c.max : c.min) * GRID_UNITS;
             if (track >= 0 && track < count) room[track] = (int64_t)(c.max - c.min) * GRID_UNITS;
             if (c.max > c.min) grow = true;
-        } else if (track < 0 || track >= count) fixed += grid_length(l, value, basis);
+        } else if (track < 0 || track >= count) {
+            if (grid_content_track(value)) fixed += (int64_t)axis->contributions[i].min * GRID_UNITS;
+            else fixed += grid_length(l, value, basis);
+        }
         if (fixed > limit) return error(l, "grid track overflow");
     }
     int64_t remaining = (int64_t)basis * GRID_UNITS - fixed;
@@ -3245,7 +3248,9 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
         if (value == SB_GRID_AUTO) {
             bounds c = axis->contributions[i];
             size = (int64_t)(basis < 0 ? c.max : c.min) * GRID_UNITS;
-        } else size = explicit_track ? sizes[track] : grid_length(l, value, basis);
+        } else if (explicit_track) size = sizes[track];
+        else if (grid_content_track(value)) size = (int64_t)axis->contributions[i].min * GRID_UNITS;
+        else size = grid_length(l, value, basis);
         if (growth || extra) {
             int64_t capacity = growth_room(axis, room, count, i);
             size += growth < capacity ? growth : capacity;
@@ -4831,10 +4836,11 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
                              bool numbered, const grid_cell *cells) {
     const sb_style *s = &container->style;
     bool needs_bases = false;
-    for (int i = 0; i < axis->count; ++i)
-        if (grid_track_value(i - axis->leading, s->grid_columns, s->grid_count,
-                             s->grid_auto_columns, s->grid_auto_column_count) == SB_GRID_AUTO)
-            needs_bases = true;
+    for (int i = 0; i < axis->count; ++i) {
+        int value = grid_track_value(i - axis->leading, s->grid_columns, s->grid_count,
+                                     s->grid_auto_columns, s->grid_auto_column_count);
+        if (value == SB_GRID_AUTO || grid_content_track(value)) needs_bases = true;
+    }
     bool has_mixed_flex_span = false, has_mixed_row_span = false;
     if (cells) {
         const grid_cell *cell = cells;
@@ -4916,13 +4922,13 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         }
         int track = (int)col - axis->leading;
         int track_min = track >= 0 && track < s->grid_count ? s->grid_column_min[track] : 0;
-        int track_max = track >= 0 && track < s->grid_count ? s->grid_columns[track] : 0;
+        int track_max = grid_track_value(track, s->grid_columns, s->grid_count,
+                                         s->grid_auto_columns, s->grid_auto_column_count);
         bool content_track = grid_content_track(track_min) || grid_content_track(track_max);
         bool auto_floor = axis->auto_floor && track >= 0 && track < s->grid_count &&
                         grid_auto_floor(s->grid_columns[track], track_min);
         if (span == 1 && !content_track && track_min != SB_GRID_FIT && !auto_floor &&
-            grid_track_value(track, s->grid_columns, s->grid_count,
-                             s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
+            track_max != SB_GRID_AUTO) continue;
         if (auto_floor) {
             int minimum = 0, maximum = 0, padding[4], margins[4], edge, vertical;
             bounds limits;
@@ -5160,7 +5166,8 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
     bool implicit_rows = numbered ? (placed_rows.first < 0 || placed_rows.limit > style->grid_row_count) :
                                     lines > style->grid_row_count;
     if (implicit_rows) for (int j = 0; j < style->grid_auto_row_count; ++j)
-        if (style->grid_auto_rows[j] == SB_GRID_AUTO) plan->content_rows = true;
+        if (style->grid_auto_rows[j] == SB_GRID_AUTO || grid_content_track(style->grid_auto_rows[j]))
+            plan->content_rows = true;
     if (grid_axis_init(f->layout, &plan->x, columns, numbered ? -placed_columns.first : 0) ||
         grid_column_bases(f, container, lines, &plan->x, numbered, cells))
         return -1;
@@ -5336,7 +5343,7 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
         }
         int value = grid_track_value(y.first, s->grid_rows, s->grid_row_count,
                                      s->grid_auto_rows, s->grid_auto_row_count);
-        if (value == SB_GRID_AUTO) {
+        if (value == SB_GRID_AUTO || ((y.first < 0 || y.first >= s->grid_row_count) && grid_content_track(value))) {
             bounds *b = &rows->contributions[rows->leading + y.first];
             if (start >= 0 && start < SB_GRID_COLUMNS) occupied[start] = true;
             if (size > b->max) b->min = b->max = size;

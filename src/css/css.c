@@ -2904,10 +2904,13 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
     if (!grid_template_value(text, tracks, &count)) return 0;
     return set_declaration(a, first, prop, count, imp, tracks);
 }
-/* Fixed implicit tracks preserve the distinction between zero px and 0%. */
+/* Implicit patterns store intrinsic keywords directly alongside fixed sizes. */
 static int grid_auto_track(const char **cursor, int32_t *out) {
     const char *p = *cursor;
-    if (!grid_fixed_track(&p, out) || (*p && !ws(*p))) return 0;
+    if (css_word(&p, "min-content")) *out = SB_GRID_MIN_CONTENT;
+    else if (css_word(&p, "max-content")) *out = SB_GRID_MAX_CONTENT;
+    else if (!grid_fixed_track(&p, out)) return 0;
+    if (*p && !ws(*p)) return 0;
     *cursor = p;
     return 1;
 }

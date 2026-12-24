@@ -216,6 +216,45 @@ static void fit_minimum(sb_view *v) {
     }
 }
 
+/* Each implicit side repeats from its own edge of the explicit grid.
+ * The preceding column takes the last value, the next takes the first. */
+static void implicit_content(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;gap:4px;width:160px;height:120px;grid-template:12px / 10px;"
+        "grid-auto-columns:var(--pattern,min-content MAX-CONTENT);grid-auto-rows:10px max-content;"
+        "grid-auto-columns:min-contentx 12px;grid-auto-rows:max-content 22px!bad}"
+        "#g.swap{--pattern:max-content min-content;grid-auto-rows:min-content 8px}"
+        "#g>div{background:green}#a{grid-row:-3;grid-column:-3}#b{grid-row:1;grid-column:1}"
+        "#c{grid-row:2;grid-column:2}#d{grid-row:3;grid-column:3}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b></div><div id=c>aaa bb</div>"
+        "<div id=d>aaa bb</div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 180));
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), pass == 1 ? "swap" : "", NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *a = fill(v, "a"), *b = fill(v, "b"), *c = fill(v, "c"), *d = fill(v, "d");
+            assert(a->x == 0 && a->y == 0 && a->w == (pass == 1 ? 15 : 30) * z);
+            assert(a->h == (pass == 1 ? 8 : 16) * z);
+            assert(b->x == a->w + 4 * z && b->y == a->h + 4 * z && b->w == 10 * z && b->h == 12 * z);
+            assert(c->x == b->x + 14 * z && c->y == b->y + 16 * z);
+            assert(c->w == (pass == 1 ? 30 : 15) * z && c->h == (pass == 1 ? 16 : 10) * z);
+            assert(d->x == c->x + c->w + 4 * z && d->y == c->y + c->h + 4 * z);
+            assert(d->w == a->w && d->h == a->h);
+        }
+    }
+    const char flow[] =
+        "<style>#g{display:grid;width:90px;grid:40px / auto-flow min-content max-content;"
+        "grid-auto-columns:min-content max-content auto}#g>div{background:green}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b>aaa bb</div><div id=c>aaa bb</div></div>";
+    assert(!sb_view_load_html(v, flow, strlen(flow)) && !sb_view_layout(v, 180));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v, z * 100));
+        assert(fill(v, "a")->w == 15 * z && fill(v, "b")->w == 30 * z);
+        assert(fill(v, "c")->x == 45 * z && fill(v, "c")->w == 45 * z);
+    }
+}
+
 int main(void) {
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v);
@@ -227,6 +266,7 @@ int main(void) {
     content_range(v);
     fit_columns(v);
     fit_minimum(v);
+    implicit_content(v);
     sb_view_destroy(v);
     puts("intrinsic column and row tracks passed");
     return 0;
