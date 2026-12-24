@@ -77,11 +77,12 @@ typedef struct logical_branch {
 typedef struct rule {
     selector selector;
     decl *decls;
+    int layer;
     unsigned char *sibling_matches;
     struct rule *next;
 } rule;
 typedef struct {
-    int set, important, specificity;
+    int set, important, specificity, layer;
     color_kind color_kind;
     size_t order;
 } rank;
@@ -4394,14 +4395,73 @@ static int parse_group(sb_arena *a, char *prelude, selector selectors[SELECTOR_L
     return valid ? selector_count : 0;
 }
 
+enum { LAYER_LIMIT = 64, LAYER_INLINE = -1 };
+typedef struct { const char *name; size_t length; } layer_name;
+typedef struct { layer_name names[LAYER_LIMIT]; int count; } layer_registry;
+
+/* Parse and validate the entire list before registering any layer, so an
+ * invalid statement cannot change the order of later valid declarations. */
+static int layer_names(sb_arena *arena, char *text, bool list, layer_name names[], int *count) {
+    size_t length = strlen(text), cursor = 0;
+    if (arena->view->style_budget)
+        for (size_t i = 0; i < length; i += 64)
+            if (style_charge(arena->view, arena->view->style_budget)) return -1;
+    *count = 0;
+    for (;;) {
+        selector_trivia(text, length, &cursor, NULL);
+        if (*count == LAYER_LIMIT) return sb_fail(arena->view, "CSS layer limit exceeded");
+        layer_name *name = &names[(*count)++];
+        int parsed = selector_name(arena, text, length, &cursor, &name->name, &name->length);
+        if (parsed == -2) return -1;
+        if (parsed <= 0) return 0;
+        static const char *const reserved[] = {"initial", "inherit", "unset", "revert", "revert-layer", "default"};
+        for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; ++i) {
+            size_t n = strlen(reserved[i]), j = 0;
+            if (n != name->length) continue;
+            while (j < n && ascii_lower((unsigned char)name->name[j]) == reserved[i][j]) ++j;
+            if (j == n) return 0;
+        }
+        selector_trivia(text, length, &cursor, NULL);
+        if (cursor == length) return 1;
+        if (!list || text[cursor++] != ',') return 0;
+    }
+}
+
+static int layer_register(sb_arena *arena, layer_registry *layers, layer_name name) {
+    for (int i = 0; i < layers->count; ++i) {
+        if (arena->view->style_budget && style_charge(arena->view, arena->view->style_budget)) return -1;
+        if (layers->names[i].length == name.length) {
+            if (arena->view->style_budget)
+                for (size_t j = 0; j < name.length; j += 64)
+                    if (style_charge(arena->view, arena->view->style_budget)) return -1;
+            if (!memcmp(layers->names[i].name, name.name, name.length)) return i + 1;
+        }
+    }
+    if (layers->count == LAYER_LIMIT) return sb_fail(arena->view, "CSS layer limit exceeded");
+    layers->names[layers->count++] = name;
+    return layers->count;
+}
+
+/* Element-attached declarations precede all layers at equal importance.
+ * Unlayered rules occupy the implicit final layer; !important reverses the
+ * layer order while leaving specificity and source order unchanged. */
+static int layer_compare(int left, int right, bool important) {
+    if (left == right) return 0;
+    if (left == LAYER_INLINE) return 1;
+    if (right == LAYER_INLINE) return -1;
+    if (!left) left = INT_MAX;
+    if (!right) right = INT_MAX;
+    return (left > right) != important ? 1 : -1;
+}
+
 static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, size_t *count,
-                       int width, int zoom) {
+                       layer_registry *layers, int width, int zoom) {
     enum { MEDIA_DEPTH = 16 };
     struct {
         char *next;
-        int active;
+        int active, layer;
     } stack[MEDIA_DEPTH];
-    int depth = 0, active = 1;
+    int depth = 0, active = 1, layer = 0;
     if (!s) return -1;
     for (;;) {
         char *open = conditional_prelude(s) ? conditional_prelude_end(s) : prelude_end(s);
@@ -4414,9 +4474,28 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
             --depth;
             s = stack[depth].next;
             active = stack[depth].active;
+            layer = stack[depth].layer;
             continue;
         }
         if (*open != '{') {
+            if (*open == ';' && active && !layer) {
+                *open = 0;
+                size_t offset = 0;
+                selector_trivia(s, strlen(s), &offset, NULL);
+                char *prelude = s + offset;
+                if (*prelude == '@') {
+                    comments(prelude);
+                    const char *rest = prelude + 1;
+                    if (css_word(&rest, "layer")) {
+                        layer_name names[LAYER_LIMIT];
+                        int names_count = 0;
+                        int parsed = layer_names(a, (char *)rest, true, names, &names_count);
+                        if (parsed < 0) return -1;
+                        if (parsed) for (int i = 0; i < names_count; ++i)
+                            if (layer_register(a, layers, names[i]) < 0) return -1;
+                    }
+                }
+            }
             s = open + 1;
             continue;
         }
@@ -4434,20 +4513,36 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         if (*prelude == '@') {
             comments(prelude);
             const char *rest = prelude + 1;
-            bool media = css_word(&rest, "media"), supports = false, condition = false;
+            bool media = css_word(&rest, "media"), supports = false, layer_rule = false, condition = false;
             if (!media) supports = css_word(&rest, "supports");
-            if (media || supports) {
+            if (!media && !supports) layer_rule = css_word(&rest, "layer");
+            int next_layer = layer;
+            if (layer_rule) {
+                layer_name names[LAYER_LIMIT];
+                int names_count = 0;
+                int parsed = layer_names(a, (char *)rest, false, names, &names_count);
+                if (parsed < 0) return -1;
+                if (!parsed || layer) { s = close + 1; continue; }
+                if (active) {
+                    next_layer = layer_register(a, layers, names[0]);
+                    if (next_layer < 0) return -1;
+                }
+                condition = true;
+            }
+            if (media || supports || layer_rule) {
                 if (media) {
                     doc->has_media = 1;
                     condition = media_matches((char *)rest, width, zoom);
-                } else if (active && supports_matches(a, rest, &condition)) return -1;
+                } else if (supports && active && supports_matches(a, rest, &condition)) return -1;
                 if (depth == MEDIA_DEPTH)
                     return sb_fail(doc->arena.view, media ? "CSS media depth limit exceeded" :
                                    "CSS supports depth limit exceeded");
                 *close = 0;
                 stack[depth].next = close + 1;
                 stack[depth].active = active;
+                stack[depth].layer = layer;
                 ++depth;
+                layer = next_layer;
                 active = active && condition;
                 s = open + 1;
             } else
@@ -4481,6 +4576,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
                     return -1;
                 r->selector = selectors[j];
                 r->decls = ds;
+                r->layer = layer;
                 r->sibling_matches = NULL;
                 r->next = NULL;
                 **tail = r;
@@ -5447,7 +5543,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
  * font and grid-template longhands use this bounded substitution path. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
-    int important, specificity, resolving;
+    int important, specificity, resolving, layer;
     size_t order;
     bool cyclic;
     struct custom_value *next;
@@ -5472,7 +5568,7 @@ static custom_value *custom_find(custom_context *ctx, custom_value *entry, const
     }
     return NULL;
 }
-static int custom_collect(custom_context *ctx, decl *d, int specificity, size_t *order) {
+static int custom_collect(custom_context *ctx, decl *d, int specificity, int layer, size_t *order) {
     for (; d; d = d->next) {
         if (d->prop != -1) continue;
         if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
@@ -5492,10 +5588,12 @@ static int custom_collect(custom_context *ctx, decl *d, int specificity, size_t 
             entry->specificity = -1;
         }
         if (entry->specificity >= 0 && (entry->important > d->important ||
-            (entry->important == d->important && (entry->specificity > specificity ||
-            (entry->specificity == specificity && entry->order > o))))) continue;
+            (entry->important == d->important &&
+             (layer_compare(entry->layer, layer, d->important) > 0 ||
+              (entry->layer == layer && (entry->specificity > specificity ||
+               (entry->specificity == specificity && entry->order > o))))))) continue;
         entry->raw = d->custom->value; entry->important = d->important;
-        entry->specificity = specificity; entry->order = o;
+        entry->specificity = specificity; entry->layer = layer; entry->order = o;
     }
     return 0;
 }
@@ -5669,7 +5767,7 @@ static int pending_spacing_value(int property, char *text, uint8_t shorthand, in
     *out = values[property - first]; return 1;
 }
 
-static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
+static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
                  const sb_style *parent,
                  int *line_raw, int *indent_raw, int *border_width, int *border_solid, sb_view *view,
@@ -5683,11 +5781,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         if (r->set &&
             (r->important > d->important ||
              (r->important == d->important &&
-              (r->specificity > specificity || (r->specificity == specificity && r->order > o)))))
+              (layer_compare(r->layer, layer, d->important) > 0 ||
+               (r->layer == layer &&
+                (r->specificity > specificity || (r->specificity == specificity && r->order > o)))))))
             continue;
         r->set = 1;
         r->important = d->important;
         r->specificity = specificity;
+        r->layer = layer;
         r->order = o;
         r->color_kind = d->color_kind;
         int resolved_value = d->value;
@@ -6670,6 +6771,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     size_t i, count = 0;
     int result = -1;
     selector_state state = {0};
+    layer_registry layers = {0};
     doc->has_media = 0;
     doc->has_checked = 0;
     doc->has_validity = 0;
@@ -6682,7 +6784,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         else if (n->tag && !strcmp(n->tag, "style") && n->first)
             sheet = style_text(&scratch, doc, n->first);
         else continue;
-        if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
+        if (parse_sheet(doc, &scratch, sheet, &tail, &count, &layers, width, zoom) < 0) goto done;
     }
     if (prepare_selectors(doc, rules, &scratch, &state)) goto done;
     unsigned char *skipped = NULL;
@@ -6803,21 +6905,21 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 for (r = rules; r; r = r->next) {
                     int matched = matches(doc, i, r, view, budget, &state);
                     if (matched < 0) goto done;
-                    if (matched && custom_collect(&custom, r->decls, r->selector.specificity, &custom_order)) goto done;
+                    if (matched && custom_collect(&custom, r->decls, r->selector.specificity, r->layer, &custom_order)) goto done;
                 }
-                if (custom_collect(&custom, inline_decls, INT_MAX, &custom_order) || custom_compute(&custom)) goto done;
+                if (custom_collect(&custom, inline_decls, INT_MAX, LAYER_INLINE, &custom_order) || custom_compute(&custom)) goto done;
             }
             for (r = rules; r; r = r->next) {
                 int matched = matches(doc, i, r, view, budget, &state);
                 if (matched < 0)
                     goto done;
-                if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
+                if (matched && apply(s, ranks, r->decls, r->selector.specificity, r->layer, &order,
                                      parent_font, root_font, parent_color, parent_space, parent_wrap, parent,
                                      &line_raw, &indent_raw, border_width, border_solid, view, budget, &custom))
                     goto done;
             }
             if (inline_decls) {
-                if (apply(s, ranks, inline_decls, INT_MAX, &order, parent_font, root_font, parent_color,
+                if (apply(s, ranks, inline_decls, INT_MAX, LAYER_INLINE, &order, parent_font, root_font, parent_color,
                           parent_space, parent_wrap, parent,
                           &line_raw, &indent_raw, border_width, border_solid,
                           view, budget, &custom))
