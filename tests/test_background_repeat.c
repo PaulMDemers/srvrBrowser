@@ -56,7 +56,48 @@ static void pattern(const char *rules, int horizontal, int vertical, int mutate)
     sb_view_destroy(v);
 }
 
+/* A rounded axis spans the positioning area an integral number of times.
+ * Use integer pixel-center comparisons even when each period is fractional. */
+static void rounded(int vertical, int length, int request, int count, int origin) {
+    char html[640];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0;background:yellow}div{width:%dpx;height:%dpx;"
+        "background:linear-gradient(to %s,red 50%%,blue 50%%) %dpx %dpx/%dpx %dpx %s}"
+        "</style><div></div>",length,length,vertical ? "bottom" : "right",
+        vertical ? 2 : origin,vertical ? origin : 2,vertical ? 8 : request,
+        vertical ? request : 8,vertical ? "no-repeat round" : "round no-repeat");
+    assert(n > 0 && (size_t)n < sizeof html && length <= 40);
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, (size_t)n));
+    for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+        int s = z*d, w = length*z, stride = w*d;
+        uint32_t pixels[160*160] = {0};
+        struct desk_canvas canvas;
+        assert(!sb_view_set_zoom(v, z*100) && !sb_view_layout(v, w));
+        assert(!desk_canvas_init_scaled(&canvas, pixels, w, w, stride, d));
+        for (int i = 0; i < 2; ++i) {
+            canvas.clip = (struct desk_rect){i*7,0,i ? w-7 : 7,w};
+            assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){0,0,w,w}, 0));
+        }
+        for (int y = 0; y < stride; ++y) for (int x = 0; x < stride; ++x) {
+            int axis = vertical ? y : x, other = vertical ? x : y;
+            int phase = ((2*(axis-origin*s)+1)*count) % (2*stride);
+            if (phase < 0) phase += 2*stride;
+            uint32_t expected = other < 2*s || other >= 10*s ? 0xffff00 :
+                                phase < stride ? 0xff0000 : 0x0000ff;
+            assert(pixels[y*stride+x] == expected);
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        rounded(vertical,40,12,3,0);
+        rounded(vertical,40,16,3,3);
+        rounded(vertical,36,16,2,-4);
+        rounded(vertical,32,90,1,5);
+    }
     pattern("background-repeat:no-repeat", SINGLE, SINGLE, 0);
     pattern("background-repeat:repeat-x", REPEATED, SINGLE, 0);
     pattern("background-repeat:repeat-y", SINGLE, REPEATED, 0);

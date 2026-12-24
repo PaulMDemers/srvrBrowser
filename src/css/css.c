@@ -980,6 +980,7 @@ static int repeat_axis(const char **s) {
     if (css_word(s, "repeat")) return SB_TILE_REPEAT;
     if (css_word(s, "no-repeat")) return SB_TILE_ONCE;
     if (css_word(s, "space")) return SB_TILE_SPACE;
+    if (css_word(s, "round")) return SB_TILE_ROUND;
     return -1;
 }
 

@@ -3329,8 +3329,7 @@ static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
         (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
         s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
         ((s->border || s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) &&
-         s->position != SB_STATIC) || (s->margin_percent & 10u) ||
-        s->margin[1] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO) return false;
+         s->position != SB_STATIC) || (s->margin_percent & 10u)) return false;
     return zero_intrinsic_content(f->doc, node) || simple_intrinsic_text(f->doc, &f->doc->nodes[node]);
 }
 

@@ -570,6 +570,17 @@ typedef struct {
 static tile_axis tile_geometry(unsigned mode, int64_t origin, int64_t area, int64_t length,
                                int position, int zoom, int64_t scale) {
     tile_axis axis = {.length = length * scale, .mode = mode};
+    if (mode == SB_TILE_ROUND) {
+        /* CSS Backgrounds 3: choose a positive integral repeat count.
+         * Gradients have no intrinsic ratio to transfer to the other axis. */
+        int64_t count = (area + length / 2) / length;
+        if (count < 1) count = 1;
+        axis.spacing = (double)area * scale / count;
+        /* Match the phase of positioned gradients in Chrome: the offset
+         * is measured with the requested size, before fitting repeats. */
+        axis.origin = origin * scale + llround(gradient_axis(position, (area - length) * scale, zoom, scale));
+        return axis;
+    }
     if (mode == SB_TILE_SPACE) {
         int64_t count = area / length;
         if (count >= 2) {
@@ -585,12 +596,20 @@ static tile_axis tile_geometry(unsigned mode, int64_t origin, int64_t area, int6
     return axis;
 }
 
-/* A negative result or a sample beyond the tile is a gap. */
-static int64_t tile_sample(tile_axis axis, int at) {
-    if (axis.mode == SB_TILE_REPEAT) return gradient_offset(at, axis.origin, axis.length);
-    int64_t offset = at - axis.origin;
-    if (axis.mode == SB_TILE_SPACE) {
-        double index = floor((offset + 0.5) / axis.spacing);
+static double tile_extent(tile_axis axis) {
+    return axis.mode == SB_TILE_ROUND ? axis.spacing : axis.length;
+}
+
+/* Physical pixel centers relative to the tile. A negative result or a
+ * sample beyond the tile is a gap. Keep round periods fractional. */
+static double tile_sample(tile_axis axis, int at) {
+    if (axis.mode == SB_TILE_REPEAT) return gradient_offset(at, axis.origin, axis.length) + 0.5;
+    double offset = at - axis.origin + 0.5;
+    if (axis.mode == SB_TILE_ROUND) {
+        offset = fmod(offset, axis.spacing);
+        if (offset < 0) offset += axis.spacing;
+    } else if (axis.mode == SB_TILE_SPACE) {
+        double index = floor(offset / axis.spacing);
         offset -= llround(index * axis.spacing);
     }
     return offset;
@@ -618,21 +637,22 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                                  style->background_position[0], zoom, scale);
     tile_axis ay = tile_geometry(style->background_repeat >> 2, y0, h0, height,
                                  style->background_position[1], zoom, scale);
-    int64_t length = g->vertical ? height : width;
-    int64_t period = length * scale;
+    double w = tile_extent(ax), h = tile_extent(ay);
+    double extent = g->vertical ? h : w;
+    int64_t period = g->vertical ? ay.length : ax.length;
     double dx = 0, dy = 0, line = 0;
     bool projected = g->angle || g->radial;
     radial_geometry radial = {0};
     if (g->radial) {
-        radial = radial_box(g, width * scale, height * scale, zoom, scale);
+        radial = radial_box(g, w, h, zoom, scale);
         line = radial.radius;
     } else if (g->angle) {
         /* Project the rectangle onto the CSS direction. For keywords the
          * normal to the other diagonal has components (height, width). */
         if (g->corner) {
-            double norm = hypot((double)width, (double)height);
-            dx = height / norm;
-            dy = width / norm;
+            double norm = hypot(w, h);
+            dx = h / norm;
+            dy = w / norm;
             if (g->angle > 18000) dx = -dx;
             if (g->angle < 9000 || g->angle > 27000) dy = -dy;
         } else {
@@ -640,7 +660,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
             dx = sin(radians);
             dy = -cos(radians);
         }
-        line = (fabs(dx) * width + fabs(dy) * height) * scale;
+        line = fabs(dx) * w + fabs(dy) * h;
     }
     /* The parser supplies both endpoints. Fix decreasing positions before
      * spacing each run of omitted interior stops between its neighbors. */
@@ -657,9 +677,10 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
             } else stop = (int64_t)llround(line * (-1 - pos) * 100);
         } else if (pos <= -SB_CALC_BASE) {
             /* Resolve against the full gradient line, never the dirty tile. */
-            int64_t exact = sb_signed_calc_exact(pos, length, zoom) * scale;
-            stop = (exact + (exact < 0 ? -50 : 50)) / 100;
-        } else if (pos < 0) stop = period * (-1 - pos);
+            int64_t absolute = sb_signed_calc_exact(pos, 0, zoom);
+            int64_t percent = sb_signed_calc_exact(pos, 1, zoom) - absolute;
+            stop = llround((extent * percent + absolute * scale) / 100);
+        } else if (pos < 0) stop = llround(extent * (-1 - pos));
         else {
             if (pos >= SB_GRADIENT_NEGATIVE) pos = SB_GRADIENT_NEGATIVE - pos;
             stop = scale * pos * (zoom ? zoom : 100) * (projected ? 100 : 1);
@@ -674,13 +695,12 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     int64_t at = gradient_offset(g->vertical ? r.y : r.x, g->vertical ? ay.origin : ax.origin, period);
     uint32_t *first = canvas->pixels + (size_t)r.y * canvas->stride + r.x;
     if (projected || g->translucent || style->background_repeat) {
-        int64_t w = ax.length, h = ay.length;
-        int64_t start = tile_sample(ax, r.x);
+        double start = tile_sample(ax, r.x);
         for (int y = 0; y < r.h; ++y) {
-            int64_t v = tile_sample(ay, r.y + y);
+            double v = tile_sample(ay, r.y + y);
             uint32_t *row = first + (size_t)y * canvas->stride;
-            double ty = (dy < 0 ? h - v - 0.5 : v + 0.5) * fabs(dy);
-            int64_t u = start;
+            double ty = (dy < 0 ? h - v : v) * fabs(dy);
+            double u = start;
             for (int x = 0; x < r.w; ++x) {
                 if (ax.mode != SB_TILE_REPEAT) u = tile_sample(ax, r.x + x);
                 if (v < 0 || v >= h || u < 0 || u >= w) {
@@ -690,7 +710,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                 }
                 int64_t t;
                 if (g->radial) {
-                    double distance = hypot(u + 0.5 - radial.x, (v + 0.5 - radial.y) * radial.ratio);
+                    double distance = hypot(u - radial.x, (v - radial.y) * radial.ratio);
                     /* Extremely flat ellipses may project far beyond the
                      * representable stop range. Keep repeating phase finite. */
                     double sample = distance * 10000;
@@ -700,11 +720,11 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                     }
                     t = (int64_t)llround(sample);
                 } else if (g->angle) {
-                    double tx = (dx < 0 ? w - u - 0.5 : u + 0.5) * fabs(dx);
+                    double tx = (dx < 0 ? w - u : u) * fabs(dx);
                     t = (int64_t)llround((tx + ty) * 10000);
                 } else {
-                    t = (g->vertical ? v : u) * 100 + 50;
-                    if (g->reverse) t = period * 100 - t;
+                    double sample = g->vertical ? v : u;
+                    t = llround((g->reverse ? extent - sample : sample) * 100);
                 }
                 uint32_t backdrop = base;
                 if (g->translucent && transparency)
@@ -713,7 +733,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                     row[x] = g->repeating ? gradient_average(g, stops, stops[g->count - 1] - stops[0], backdrop)
                                           : gradient_stop(g->colors[g->count - 1], backdrop);
                 else row[x] = gradient_color(g, stops, t, backdrop);
-                if (++u == w) u = 0;
+                if (++u >= w) u = 0.5;
             }
         }
     } else if (g->vertical) {
