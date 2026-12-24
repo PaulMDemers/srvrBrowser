@@ -464,9 +464,104 @@ static void flexible_unequal(int mode, int first_double) {
     sb_view_destroy(view);
 }
 
+static void column_flow_spans(int automatic, int dense, int auto_columns) {
+    const char *definite =
+        "<div id=a></div><a id=b href=target style='display:block;background:blue;grid-column:1;grid-row:2/4'></a>"
+        "<div id=c style='grid-column:2'></div><div id=d style='grid-row:3'></div>"
+        "<div id=e></div><div id=f style='grid-column:2;grid-row:3'></div>";
+    const char *auto_span =
+        "<div id=a style='grid-row:span 2'></div><div id=b style='grid-column:1;grid-row:2'></div>"
+        "<div id=c></div><div id=d style='grid-row:span 2'></div>"
+        "<div id=e style='grid-column:2;grid-row:3'></div><div id=f></div>";
+    char html[1536];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-rows:10px 10px 10px;grid-auto-columns:%s;column-gap:3px;"
+        "row-gap:2px;background:red}#g>div{background:blue;%s}</style><div id=g>%s</div>",
+        dense ? "column dense" : "column", auto_columns ? "auto" : "10px",
+        auto_columns ? "width:10px" : "", automatic ? auto_span : definite);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int def_xs[] = {0,0,13,26,39,13}, def_ys[] = {0,12,0,24,0,24};
+    const int def_xd[] = {0,0,13,26,13,13}, def_yd[] = {0,12,0,24,12,24};
+    const int auto_xs[] = {13,0,26,26,13,39}, auto_ys[] = {0,12,0,12,24,0};
+    const int auto_xd[] = {13,0,0,26,13,0}, auto_yd[] = {0,12,0,0,24,24};
+    const char *ids[] = {"a","b","c","d","e","f"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 6; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int x = automatic ? (dense ? auto_xd[j] : auto_xs[j]) : (dense ? def_xd[j] : def_xs[j]);
+            int y = automatic ? (dense ? auto_yd[j] : auto_ys[j]) : (dense ? def_yd[j] : def_ys[j]);
+            int height = automatic ? (j == 0 || j == 3 ? 22 : 10) : (j == 1 ? 22 : 10);
+            if (box->x != x*z || box->y != y*z || box->w != 10*z || box->h != height*z)
+                fprintf(stderr,"column span %s auto%d dense%d z%d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        ids[j],automatic,dense,z,box->x,box->y,box->w,box->h,x*z,y*z,10*z,height*z);
+            assert(box->x == x*z && box->y == y*z && box->w == 10*z && box->h == height*z);
+        }
+        assert(fill(view,"g")->w == (dense ? 36 : 49)*z && fill(view,"g")->h == 34*z);
+        if (!automatic) {
+            size_t hit = sb_view_link_at(view, 5*z, 13*z);
+            assert(hit && !strcmp(sb_view_link_href(view, hit), "target"));
+            assert(!sb_view_link_at(view, 5*z, 11*z));
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void column_pure_spans(int dense, int implicit) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-rows:%s;grid-auto-rows:10px;grid-auto-columns:10px;"
+        "column-gap:3px;row-gap:2px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span %d'></div><div id=b%s></div>%s</div>",
+        dense ? "column dense" : "column", implicit ? "10px" : "10px 10px 10px",
+        implicit ? 3 : 2, implicit ? "" : " style='grid-row:span 2'", implicit ? "" : "<div id=c></div>");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->w == 23*z && fill(view,"g")->h == 34*z);
+        assert(fill(view,"a")->x == 0 && fill(view,"a")->y == 0 &&
+               fill(view,"a")->h == (implicit ? 34 : 22)*z);
+        assert(fill(view,"b")->x == 13*z && fill(view,"b")->y == 0);
+        if (!implicit) assert(fill(view,"c")->x == (dense ? 0 : 13)*z && fill(view,"c")->y == 24*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void column_eight_rows(void) {
+    const char html[] =
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:column;"
+        "grid-template-rows:repeat(8,10px);grid-auto-columns:10px;column-gap:3px;row-gap:2px;"
+        "background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 8'></div><div id=b></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->w == 23*z && fill(view,"g")->h == 94*z);
+        assert(fill(view,"a")->x == 0 && fill(view,"a")->y == 0 && fill(view,"a")->h == 94*z);
+        assert(fill(view,"b")->x == 13*z && fill(view,"b")->y == 0);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    column_eight_rows();
+    column_pure_spans(0, 0);
+    column_pure_spans(1, 0);
+    column_pure_spans(0, 1);
+    column_pure_spans(1, 1);
+    for (int automatic = 0; automatic < 2; ++automatic)
+        for (int dense = 0; dense < 2; ++dense)
+            for (int auto_columns = 0; auto_columns < 2; ++auto_columns)
+                column_flow_spans(automatic, dense, auto_columns);
     for (int mode = 0; mode < 4; ++mode)
         for (int first_double = 0; first_double < 2; ++first_double) flexible_unequal(mode, first_double);
     for (int mode = 0; mode < 6; ++mode) flexible_minimum(mode);
