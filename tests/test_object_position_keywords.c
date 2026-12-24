@@ -25,10 +25,10 @@ static void check(const char *value, int valid, int x, int y) {
     assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 100));
     const sb_style *fixed = &view->doc.nodes[index_of(view, "fixed")].style;
     const sb_style *variable = &view->doc.nodes[index_of(view, "variable")].style;
-    int fx = valid ? x : 30;
-    int fy = valid ? y : 20;
-    int vx = valid ? x : 0;
-    int vy = valid ? y : 0;
+    int fx = valid ? x * 100 : 3000;
+    int fy = valid ? y * 100 : 2000;
+    int vx = valid ? x * 100 : 0;
+    int vy = valid ? y * 100 : 0;
     if (fixed->object_x != fx || fixed->object_y != fy || variable->object_x != vx || variable->object_y != vy)
         fprintf(stderr, "%s fixed %d/%d expected %d/%d variable %d/%d expected %d/%d\n", value,
                 fixed->object_x, fixed->object_y, fx, fy, variable->object_x, variable->object_y, vx, vy);
@@ -66,7 +66,7 @@ int main(void) {
         {"right 100% bottom 0%", -50, 50}
     };
     static const char *invalid[] = {"top 25%", "25% left", "left right", "top bottom",
-        "right 25% bottom", "left top 25%", "left 0% right 0%", "left 101%",
+        "right 25% bottom", "left top 25%", "left 0% right 0%", "left 1001%",
         "left 10px", "right left 20% 30%", "garbage"};
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i)
         check(cases[i].value, 1, cases[i].x, cases[i].y);
@@ -84,13 +84,13 @@ int main(void) {
     sb_view *control = sb_srvrui_create(NULL);
     assert(control && !sb_view_load_html(control, cascade, strlen(cascade)) && !sb_view_layout(control, 100));
     const sb_style *s = &control->doc.nodes[index_of(control, "split")].style;
-    assert(s->object_x == 50 && s->object_y == -50);
+    assert(s->object_x == 5000 && s->object_y == -5000);
     s = &control->doc.nodes[index_of(control, "priority")].style;
-    assert(s->object_x == 50 && s->object_y == -50);
+    assert(s->object_x == 5000 && s->object_y == -5000);
     const char *left_bottom[] = {"fallback", "fixedPriority", "after"};
     for (size_t i = 0; i < sizeof left_bottom / sizeof *left_bottom; ++i) {
         s = &control->doc.nodes[index_of(control, left_bottom[i])].style;
-        assert(s->object_x == -50 && s->object_y == 50);
+        assert(s->object_x == -5000 && s->object_y == 5000);
     }
     sb_view_destroy(control);
 

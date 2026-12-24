@@ -75,9 +75,9 @@ typedef struct {
     int flex_basis; /* width encoding, with INT_MIN + 1 for zero percent */
     int font_size;
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
-    sb_line_kind line_kind;
-    sb_text_align text_align, text_align_last;
     int text_indent; /* Signed CSS pixels, whole percentage or signed calculation. */
+    sb_line_kind line_kind : 2;
+    sb_text_align text_align : 3, text_align_last : 3;
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     sb_gradient gradient;
@@ -107,7 +107,7 @@ typedef struct {
     uint8_t decoration_line, decorations; /* Own lines and those propagated through this box. */
     uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
     uint8_t border_transparency, inset_percent, grid_negative; /* line bits: row start/end, column start/end */
-    int8_t object_x, object_y; /* percentage points from the default 50% */
+    int32_t object_x, object_y; /* Hundredths of a percentage point from 50%. */
     /* Keep per-node flags compact. Gradient positions retain full
      * calculated lengths without growing the common style record. */
     bool invisible : 1; /* Inherited visibility:hidden preserves the box. */

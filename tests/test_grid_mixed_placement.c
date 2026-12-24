@@ -1533,6 +1533,75 @@ static void automatic_column_pattern_units(void) {
     sb_view_destroy(view);
 }
 
+/* Chrome freezes the first flexible column at the 200px text floor. */
+static void automatic_content_flex_floor(int dense, int mode, int text_span) {
+    char html[1400];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;"
+        "grid-template-columns:%s;column-gap:2px;row-gap:4px;"
+        "font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;%s%s'>WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW</div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", mode == 4 ? "minmax(80px,1fr) 1fr 1fr" :
+        mode == 5 ? "minmax(0,1fr) 1fr 1fr" : "1fr 1fr 1fr",
+        mode == 1 ? "min-width:0" : mode == 2 ? "overflow:hidden" :
+        mode == 3 ? "overflow:clip" : "", text_span ? ";grid-row:span 2" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int widths[] = {214,304,604}, release[] = {70,100,200}, others[] = {5,50,200};
+    const int cols[2][2][5] = {{{2,0,1,1,0}, {2,0,1,0,1}},
+                               {{2,0,1,1,1}, {2,0,1,1,0}}};
+    const int ys[2][2][5] = {{{0,47,0,47,84}, {0,0,0,52,52}},
+                             {{0,52,0,52,84}, {0,0,0,52,84}}};
+    const int heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100) && !sb_view_layout(view, widths[v] * z));
+        int first = mode == 4 ? (v == 0 ? 80 : release[v]) :
+                    mode == 1 || mode == 2 || mode == 5 ? release[v] : 200;
+        int other = mode == 4 ? (v == 0 ? 65 : release[v]) :
+                    mode == 1 || mode == 2 || mode == 5 ? release[v] : others[v];
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int col = cols[text_span][dense][j];
+            int x = col == 0 ? 0 : first + 2 + (col == 2 ? other + 2 : 0);
+            int w = col == 0 ? first : other;
+            if (box->x != x*z || box->y != ys[text_span][dense][j]*z || box->w != w*z)
+                fprintf(stderr, "floor dense%d mode%d v%d z%d %s %d,%d %d expected %d,%d %d\n",
+                        dense,mode,v,z,ids[j],box->x,box->y,box->w,x*z,ys[text_span][dense][j]*z,w*z);
+            assert(box->x == x*z && box->y == ys[text_span][dense][j]*z && box->w == w*z && box->h == heights[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void automatic_content_flex_floor_leading(void) {
+    const char html[] = "<style>body{margin:0}#g{display:grid;grid-template-columns:1fr 1fr 1fr;"
+        "grid-auto-columns:10px;column-gap:2px;row-gap:4px;font-size:10px;line-height:10px;"
+        "background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=lead style='grid-column:-5;grid-row:1;height:10px'></div>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;grid-column:1'>WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW</div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>";
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, sizeof html - 1));
+    const int x[] = {0,220,12,214,214,0}, y[] = {0,0,47,0,47,84};
+    const int w[] = {10,4,200,4,4,10}, h[] = {10,80,20,30,10,60};
+    const char *ids[] = {"lead","a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100) && !sb_view_layout(view, 224 * z));
+        for (int j = 0; j < 6; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            assert(box->x == x[j]*z && box->y == y[j]*z && box->w == w[j]*z && box->h == h[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
@@ -1546,6 +1615,10 @@ int main(void) {
         for (int dense = 0; dense < 2; ++dense)
             for (int v = 0; v < 2; ++v) automatic_column_patterns(dense, pattern, 0, v);
     for (int dense = 0; dense < 2; ++dense) automatic_column_patterns(dense, 1, 1, 0);
+    automatic_content_flex_floor_leading();
+    for (int dense = 0; dense < 2; ++dense)
+        for (int mode = 0; mode < 6; ++mode)
+            for (int span = 0; span < 2; ++span) automatic_content_flex_floor(dense, mode, span);
     automatic_column_pattern_units();
     automatic_column_pattern_leading();
     automatic_column_pattern_boundaries();

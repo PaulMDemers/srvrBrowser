@@ -1803,20 +1803,16 @@ static int place_values(int shorthand, char *tokens[], int count, int values[2])
 }
 enum { OBJECT_HORIZONTAL = 1, OBJECT_VERTICAL, OBJECT_CENTER, OBJECT_PERCENT };
 static int object_position_part(const char *part, int *value) {
-    if (eq_ascii(part, "left")) { *value = -50; return OBJECT_HORIZONTAL; }
-    if (eq_ascii(part, "right")) { *value = 50; return OBJECT_HORIZONTAL; }
-    if (eq_ascii(part, "top")) { *value = -50; return OBJECT_VERTICAL; }
-    if (eq_ascii(part, "bottom")) { *value = 50; return OBJECT_VERTICAL; }
+    if (eq_ascii(part, "left")) { *value = -5000; return OBJECT_HORIZONTAL; }
+    if (eq_ascii(part, "right")) { *value = 5000; return OBJECT_HORIZONTAL; }
+    if (eq_ascii(part, "top")) { *value = -5000; return OBJECT_VERTICAL; }
+    if (eq_ascii(part, "bottom")) { *value = 5000; return OBJECT_VERTICAL; }
     if (eq_ascii(part, "center")) { *value = 0; return OBJECT_CENTER; }
-    if (!isdigit((unsigned char)*part)) return 0;
-    int n = 0;
-    while (isdigit((unsigned char)*part)) {
-        int digit = *part++ - '0';
-        if (n > (100 - digit) / 10) return 0;
-        n = n * 10 + digit;
-    }
-    if (strcmp(part, "%")) return 0;
-    *value = n - 50;
+    bool negative = *part == '-';
+    if (*part == '+' || *part == '-') ++part;
+    int n;
+    if (!percentage_hundredths(part, &n)) return 0;
+    *value = (negative ? -n : n) - 5000;
     return OBJECT_PERCENT;
 }
 static int object_position_values(char *tokens[], int count, int values[2]) {

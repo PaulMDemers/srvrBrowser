@@ -1644,22 +1644,22 @@ int main(void) {
                nodes[2].style.object_fit == SB_FIT_FILL);
         nodes[6].text = "img {object-position:78% 50%}"
                         ".card {object-position:0% 100% !important}"
-                        "img {object-position:100% 0%; object-position:101% 50%;"
-                        "object-position:-1% 20%; object-position:50.5% 50%;"
+                        "img {object-position:100% 0%; object-position:1001% 50%;"
+                        "object-position:-1001% 20%; object-position:50.001% 50%;"
                         "object-position:top 40%; object-position:left right}"
                         "span {object-position:50% 50% 50%}";
         nodes[2].inline_css = "object-position:45% 65%";
         nodes[3].inline_css = "object-position:78% 50%";
         assert(sb_style_document(&images) == 0);
-        assert(nodes[2].style.object_x == -50 && nodes[2].style.object_y == 50);
-        assert(nodes[3].style.object_x == 28 && nodes[3].style.object_y == 0);
-        assert(nodes[7].style.object_x == 50 && nodes[7].style.object_y == -50);
+        assert(nodes[2].style.object_x == -5000 && nodes[2].style.object_y == 5000);
+        assert(nodes[3].style.object_x == 2800 && nodes[3].style.object_y == 0);
+        assert(nodes[7].style.object_x == 5000 && nodes[7].style.object_y == -5000);
         assert(nodes[4].style.object_x == 0 && nodes[4].style.object_y == 0);
         nodes[2].inline_css = "object-position:center !important";
         nodes[3].inline_css = "object-position:center 100%";
         assert(sb_style_document(&images) == 0);
         assert(nodes[2].style.object_x == 0 && nodes[2].style.object_y == 0);
-        assert(nodes[3].style.object_x == 0 && nodes[3].style.object_y == 50);
+        assert(nodes[3].style.object_x == 0 && nodes[3].style.object_y == 5000);
     }
     {
         sb_node nodes[8];

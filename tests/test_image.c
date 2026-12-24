@@ -247,13 +247,13 @@ static void check_object_position(unsigned scale) {
     assert(!desk_canvas_init_scaled(&canvas, pixels, 4, 4, stride, scale));
     for (int i = 0; i <= 2; ++i) {
         node.style.object_fit = SB_FIT_COVER;
-        node.style.object_x = i * 50 - 50;
+        node.style.object_x = i * 5000 - 5000;
         image.w = image.h = 2;
         assert(!sb_srvrui_paint(&v, &canvas, frame, 0));
         assert(pixels[0] == source[i] && pixels[scale] == source[i + 1]);
         assert(pixels[stride * scale] == source[i + 4]);
         node.style.object_fit = SB_FIT_CONTAIN;
-        node.style.object_y = i * 50 - 50;
+        node.style.object_y = i * 5000 - 5000;
         image.w = image.h = 4;
         assert(!sb_srvrui_paint(&v, &canvas, frame, 0));
         for (int row = 0; row < 4; ++row) {
@@ -262,7 +262,7 @@ static void check_object_position(unsigned scale) {
         }
     }
     /* 26% of two unused rows is just beyond the first sample center. */
-    node.style.object_y = -24;
+    node.style.object_y = -2400;
     assert(!sb_srvrui_paint(&v, &canvas, frame, 0));
     assert(pixels[0] == 0xffffff && pixels[stride * scale] == 1);
 }

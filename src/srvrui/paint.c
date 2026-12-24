@@ -37,21 +37,35 @@ static int draw_run(struct desk_canvas *canvas, const sb_fallback *provider,
  * the product before multiplying by a percentage to stay within int64_t. */
 typedef struct {
     int64_t bias, span, step, divisor;
+    bool empty;
 } sample_map;
 
 static sample_map map_axis(int box, int source, int numerator, int denominator, int position) {
     int64_t span = (int64_t)source * numerator;
     int64_t extra = span - (int64_t)box * denominator;
-    int percentage = 50 + position;
-    int64_t tail = (extra % 50) * percentage;
+    int percentage = 5000 + position;
+    int64_t quotient = extra / 5000;
+    int64_t absolute_q = quotient < 0 ? -quotient : quotient;
+    int64_t absolute_p = percentage < 0 ? -(int64_t)percentage : percentage;
+    if (absolute_p && absolute_q > INT64_MAX / absolute_p)
+        return (sample_map){.empty = true};
+    int64_t bias = quotient * percentage;
+    int64_t tail = (extra % 5000) * percentage;
     /* Coordinates are doubled so the first sample falls at 0.5px.
      * Round toward -infinity even when the image is smaller than the box. */
-    int64_t bias = (extra / 50) * percentage + (tail - (tail < 0 ? 49 : 0)) / 50;
-    return (sample_map){bias + denominator, 2 * span, 2LL * denominator, 2LL * numerator};
+    int64_t remainder = (tail - (tail < 0 ? 4999 : 0)) / 5000;
+    if ((remainder > 0 && bias > INT64_MAX - remainder) ||
+        (remainder < 0 && bias < INT64_MIN - remainder)) return (sample_map){.empty = true};
+    bias += remainder;
+    if (bias > INT64_MAX - denominator) return (sample_map){.empty = true};
+    return (sample_map){bias + denominator, 2 * span, 2LL * denominator, 2LL * numerator, false};
 }
 
 static int sample_axis(sample_map map, int offset) {
-    int64_t point = offset * map.step + map.bias;
+    if (map.empty) return -1;
+    int64_t delta = offset * map.step;
+    if (map.bias > INT64_MAX - delta) return -1;
+    int64_t point = delta + map.bias;
     if (point < 0 || point >= map.span) return -1;
     return (int)(point / map.divisor);
 }

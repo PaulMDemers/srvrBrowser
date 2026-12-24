@@ -237,12 +237,15 @@ static bool computed_key(program *p, size_t offset, js_value base, js_value key,
 }
 
 static unsigned array_method_key(const js_string *key) {
-    static const char *const names[] = {"push", "pop"};
+    static const struct { const char *name; unsigned method; } names[] = {
+        {"push", JS_INTRINSIC_ARRAY_PUSH}, {"pop", JS_INTRINSIC_ARRAY_POP},
+        {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF}
+    };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
-        size_t length = strlen(names[n]), i = 0;
+        size_t length = strlen(names[n].name), i = 0;
         if (key->length != length) continue;
-        while (i < length && key->units[i] == (unsigned char)names[n][i]) ++i;
-        if (i == length) return n ? JS_INTRINSIC_ARRAY_POP : JS_INTRINSIC_ARRAY_PUSH;
+        while (i < length && key->units[i] == (unsigned char)names[n].name[i]) ++i;
+        if (i == length) return names[n].method;
     }
     return 0;
 }
@@ -319,12 +322,77 @@ bool js_write_computed(program *p, size_t offset, js_value base, js_value key, j
     return true;
 }
 
+/* Equality is strict except that includes considers NaN equal to NaN. */
+static bool array_search_equal(program *p, js_value left, js_value right, bool same_zero,
+                               size_t offset, bool *equal) {
+    if (left.kind == SB_SCRIPT_STRING && right.kind == SB_SCRIPT_STRING) {
+        if (left.string->length != right.string->length) { *equal = false; return true; }
+        for (size_t i = 0; i < left.string->length; ++i) {
+            if (!(i % 64) && !js_step(&p->s, offset)) return false;
+            if (left.string->units[i] != right.string->units[i]) { *equal = false; return true; }
+        }
+        *equal = true; return true;
+    }
+    if (same_zero && left.kind == SB_SCRIPT_NUMBER && right.kind == SB_SCRIPT_NUMBER &&
+        isnan(left.number) && isnan(right.number)) { *equal = true; return true; }
+    *equal = js_binary(JS_EQ, left, right).number != 0;
+    return true;
+}
+static bool array_search(program *p, js_object *object, unsigned method, const js_value *args,
+                         size_t argc, size_t offset, js_value *out) {
+    bool includes = method == JS_INTRINSIC_ARRAY_INCLUDES;
+    *out = includes ? (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = 0} :
+                      (js_value){.kind = SB_SCRIPT_NUMBER, .number = -1};
+    uint32_t length = object->array_length;
+    if (!length) return true;
+    double from = 0;
+    if (argc > 1) {
+        switch (args[1].kind) {
+            case SB_SCRIPT_NUMBER: from = args[1].number; break;
+            case SB_SCRIPT_BOOLEAN: from = args[1].number != 0; break;
+            case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: break;
+            case SB_SCRIPT_STRING:
+                if (!js_string_number(p, args[1].string, offset, &from)) return false;
+                break;
+            default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+        }
+    }
+    if (isnan(from)) from = 0;
+    else if (isinf(from)) { if (from > 0) return true; from = 0; }
+    else from = trunc(from);
+    if (from >= length) return true;
+    if (from < 0) { from += length; if (from < 0) from = 0; }
+    uint32_t start = (uint32_t)from;
+    js_value search = argc ? args[0] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    for (uint32_t i = start; i < length; ++i) {
+        if (!js_step(&p->s, offset)) return false;
+        const property *found = NULL;
+        for (const property *f = object->fields; f; f = f->next) {
+            if (!js_step(&p->s, offset)) return false;
+            uint32_t index;
+            if (stored_array_index(p, f, &index) && index == i) { found = f; break; }
+        }
+        if (!found && !includes) continue;
+        js_value value = found ? found->value : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        bool equal;
+        if (!array_search_equal(p, search, value, includes, offset, &equal)) return false;
+        if (equal) {
+            *out = includes ? (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = 1} :
+                              (js_value){.kind = SB_SCRIPT_NUMBER, .number = i};
+            return true;
+        }
+    }
+    return true;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_INCLUDES || callee.method == JS_INTRINSIC_ARRAY_INDEX_OF)
+        return array_search(p, object, callee.method, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_PUSH) {
         if (argc > (size_t)UINT32_MAX - object->array_length)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "array length exceeded");
@@ -404,6 +472,8 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
     if (!field && base.object->array) {
         if (js_matches(p, key->offset, key->name.length, "push")) method = JS_INTRINSIC_ARRAY_PUSH;
         else if (js_matches(p, key->offset, key->name.length, "pop")) method = JS_INTRINSIC_ARRAY_POP;
+        else if (js_matches(p, key->offset, key->name.length, "includes")) method = JS_INTRINSIC_ARRAY_INCLUDES;
+        else if (js_matches(p, key->offset, key->name.length, "indexOf")) method = JS_INTRINSIC_ARRAY_INDEX_OF;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

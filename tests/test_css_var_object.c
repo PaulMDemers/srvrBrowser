@@ -66,7 +66,7 @@ int main(void) {
         "#malformed{object-fit:cover;object-fit:var(nope);object-position:0% 100%;object-position:var(nope)}"
         "#parent{object-fit:cover;object-position:0% 100%}"
         "#inherit{object-fit:var(--missing,inherit);object-position:var(--missing,inherit)}"
-        "#bad{object-fit:var(--missing,invalid);object-position:var(--missing,101% 50%)}"
+        "#bad{object-fit:var(--missing,invalid);object-position:var(--missing,1001% 50%)}"
         "</style><div id=ref></div><div id=var></div><div id=split></div><div id=invalid></div>"
         "<div id=initialRef></div><div id=initial></div><div id=priority></div><div id=fixedPriority></div>"
         "<div id=after></div><div id=center></div><div id=wide></div>"
