@@ -245,7 +245,7 @@ typedef struct {
     sb_node *nodes;
     size_t count, capacity;
     const char *title;
-    int has_media, has_checked, has_validity;
+    int has_media, has_checked, has_validity, has_placeholder;
 } sb_document;
 
 /* Class writes do not alter descendants, link destinations or cached control
@@ -425,7 +425,7 @@ typedef struct {
     size_t target;
     size_t old_anchor, old_focus;
     size_t old_selected;
-    bool choice, old_checked, old_has_checked, old_has_validity, clear_selection, active;
+    bool choice, old_checked, old_has_checked, old_has_validity, old_has_placeholder, clear_selection, active;
 } sb_control_transaction;
 
 int sb_checkbox_begin(sb_view *view, size_t target, sb_control_transaction *transaction);

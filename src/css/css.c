@@ -30,7 +30,7 @@ enum {
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
-    TERM_CHECKED, TERM_DEFAULT, TERM_INDETERMINATE, TERM_VALID, TERM_INVALID,
+    TERM_CHECKED, TERM_DEFAULT, TERM_INDETERMINATE, TERM_VALID, TERM_INVALID, TERM_PLACEHOLDER,
     TERM_READ_ONLY, TERM_READ_WRITE, TERM_DEFINED,
     TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
@@ -3530,6 +3530,16 @@ static bool selector_has_validity(const selector *sel) {
     }
     return false;
 }
+static bool selector_has_placeholder(const selector *sel) {
+    for (int i = 0; i < sel->term_count; ++i) {
+        const term *t = &sel->terms[i];
+        if (t->kind == TERM_PLACEHOLDER) return true;
+        if (list_kind(t->kind))
+            for (const logical_branch *b = t->list->branches; b; b = b->next)
+                if (selector_has_placeholder(&b->sel)) return true;
+    }
+    return false;
+}
 static relation_kind combinator(char c) {
     return c == '>' ? REL_CHILD : c == '+' ? REL_ADJACENT :
            c == '~' ? REL_SUBSEQUENT : REL_DESCENDANT;
@@ -3696,6 +3706,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     {"default", TERM_DEFAULT},
                     {"indeterminate", TERM_INDETERMINATE},
                     {"valid", TERM_VALID}, {"invalid", TERM_INVALID},
+                    {"placeholder-shown", TERM_PLACEHOLDER},
                     {"required", TERM_REQUIRED}, {"optional", TERM_OPTIONAL},
                     {"read-only", TERM_READ_ONLY}, {"read-write", TERM_READ_WRITE},
                     {"defined", TERM_DEFINED},
@@ -3997,6 +4008,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
             for (int j = 0; j < selector_count; ++j) {
                 if (selector_has_checked(&selectors[j])) doc->has_checked = 1;
                 if (selector_has_validity(&selectors[j])) doc->has_validity = 1;
+                if (selector_has_placeholder(&selectors[j])) doc->has_placeholder = 1;
             }
             comments(open + 1);
             decl *ds = declarations(a, open + 1, &failed);
@@ -4281,6 +4293,37 @@ static int checked_state(sb_view *view, sb_style_budget *budget, const selector_
         if (ordinal++ == select->choice->selected) return child == index;
     }
     return 0;
+}
+
+/* The host edits text inputs, while other HTML input types and textarea have
+ * only their parsed initial values. Placeholder matching does not depend on
+ * disabled or readonly, and an empty placeholder attribute still counts. */
+static int placeholder_state(sb_view *view, sb_style_budget *budget, const selector_state *state,
+                             size_t index) {
+    const sb_document *doc = state->doc;
+    const sb_node *node = &doc->nodes[index];
+    bool input = !strcmp(node->tag, "input"), textarea = !strcmp(node->tag, "textarea");
+    if (!input && !textarea) return 0;
+    if (input && node->type) {
+        static const char *const unsupported[] = {"hidden", "date", "month", "week", "time", "datetime-local",
+            "range", "color", "file", "checkbox", "radio", "submit", "image", "reset", "button"};
+        for (size_t i = 0; i < sizeof unsupported / sizeof unsupported[0]; ++i)
+            if (eq_ascii(node->type, unsupported[i])) return 0;
+    }
+    bool placeholder = false;
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (budget && style_charge(view, budget)) return -1;
+        if (!strcmp(a->name, "placeholder")) { placeholder = true; break; }
+    }
+    if (!placeholder) return 0;
+    if (node->field) return !node->field->data[0];
+    if (input) return !node->value || !node->value[0];
+    for (size_t child = node->first; child; child = doc->nodes[child].next) {
+        if (budget && style_charge(view, budget)) return -1;
+        const sb_node *text = &doc->nodes[child];
+        if (!text->tag && text->text && *text->text) return 0;
+    }
+    return 1;
 }
 
 /* Source attributes remain stable when a checkbox or single-select changes. */
@@ -4655,6 +4698,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
         case TERM_LANG: matched = language_matches(view, budget, state, index, t); break;
         case TERM_CHECKED: matched = checked_state(view, budget, state, index); break;
+        case TERM_PLACEHOLDER: matched = placeholder_state(view, budget, state, index); break;
         case TERM_DEFAULT: matched = default_state(view, budget, state, index); break;
         case TERM_INDETERMINATE: matched = indeterminate_state(view, budget, state, index); break;
         case TERM_VALID: case TERM_INVALID:
@@ -6168,6 +6212,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     doc->has_media = 0;
     doc->has_checked = 0;
     doc->has_validity = 0;
+    doc->has_placeholder = 0;
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
         char *sheet;

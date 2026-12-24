@@ -326,6 +326,7 @@ static int control_state_begin(sb_view *v, size_t target, bool choice, size_t se
     tx->old_nodes = shadow.nodes;
     tx->old_has_checked = v->doc.has_checked;
     tx->old_has_validity = v->doc.has_validity;
+    tx->old_has_placeholder = v->doc.has_placeholder;
     tx->old_anchor = v->anchor;
     tx->old_focus = v->focus;
     if (tx->clear_selection) v->anchor = v->focus = 0;
@@ -339,6 +340,7 @@ static int control_state_begin(sb_view *v, size_t target, bool choice, size_t se
     else v->doc.nodes[target].checked = !tx->old_checked;
     v->doc.has_checked = shadow.has_checked;
     v->doc.has_validity = shadow.has_validity;
+    v->doc.has_placeholder = shadow.has_placeholder;
     v->layout = next;
     tx->active = true;
     return 0;
@@ -378,6 +380,7 @@ void sb_control_end(sb_view *v, sb_control_transaction *tx, bool commit) {
         else v->doc.nodes[tx->target].checked = tx->old_checked;
         v->doc.has_checked = tx->old_has_checked;
         v->doc.has_validity = tx->old_has_validity;
+        v->doc.has_placeholder = tx->old_has_placeholder;
         if (tx->clear_selection) {
             v->anchor = tx->old_anchor;
             v->focus = tx->old_focus;
@@ -488,6 +491,7 @@ int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_
     v->doc.has_media = shadow.has_media;
     v->doc.has_checked = shadow.has_checked;
     v->doc.has_validity = shadow.has_validity;
+    v->doc.has_placeholder = shadow.has_placeholder;
     sb_release(&scratch);
     sb_arena previous = v->replacements;
     v->replacements = replacements;
@@ -536,6 +540,7 @@ static int reflow(sb_view *v, int width, int zoom) {
         for (size_t i = 0; i < v->doc.count; i++) v->doc.nodes[i].style = shadow.nodes[i].style;
         v->doc.has_checked = shadow.has_checked;
         v->doc.has_validity = shadow.has_validity;
+        v->doc.has_placeholder = shadow.has_placeholder;
     }
     sb_release(&scratch);
     publish_layout(v, next, check_visibility);

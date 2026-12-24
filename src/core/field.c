@@ -161,7 +161,7 @@ static int commit(sb_view *v, sb_field *field, sb_field *candidate) {
         candidate->dirty = true;
         candidate->user_edited = true;
     }
-    if (changed && v->doc.has_validity) {
+    if (changed && (v->doc.has_validity || v->doc.has_placeholder)) {
         sb_control_transaction tx;
         v->dispatching = true;
         if (sb_field_begin(v, candidate, &tx)) {
