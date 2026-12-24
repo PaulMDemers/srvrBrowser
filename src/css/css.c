@@ -4015,10 +4015,34 @@ typedef struct {
     const sb_document_change *changes;
 } selector_state;
 
+/* The supported identifier language ranges use ASCII alphabetic primary
+ * subtags, followed by alphanumeric subtags, each one to eight bytes. */
+static int language_well_formed(sb_view *view, sb_style_budget *budget,
+                                const char *text, size_t length, bool terminated) {
+    size_t part = 0;
+    bool primary = true;
+    for (size_t i = 0; terminated ? text[i] != 0 : i < length; ++i) {
+        if (budget && !(i % 64) && style_charge(view, budget)) return -1;
+        unsigned char c = (unsigned char)text[i];
+        if (c == '-') {
+            if (!part) return 0;
+            part = 0;
+            primary = false;
+        } else {
+            bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            if (!alpha && (primary || c < '0' || c > '9')) return 0;
+            if (++part > 8) return 0;
+        }
+    }
+    return part != 0;
+}
+
 /* Language is inherited independently of CSS properties. HTML's literal
  * xml:lang attribute has no such meaning. Charge each ancestor and scan. */
 static int language_matches(sb_view *view, sb_style_budget *budget, const selector_state *state,
                             size_t index, const term *t) {
+    int valid = language_well_formed(view, budget, t->name, t->length, false);
+    if (valid <= 0) return valid;
     for (;;) {
         if (budget && style_charge(view, budget)) return -1;
         const sb_node *node = &state->doc->nodes[index];
@@ -4028,6 +4052,8 @@ static int language_matches(sb_view *view, sb_style_budget *budget, const select
             if (!strcmp(a->name, "lang")) { actual = a->value; break; }
         }
         if (actual) {
+            valid = language_well_formed(view, budget, actual, 0, true);
+            if (valid <= 0) return valid;
             for (size_t i = 0; i < t->length; ++i) {
                 if (budget && !(i % 64) && style_charge(view, budget)) return -1;
                 if (!actual[i] || ascii_lower((unsigned char)actual[i]) != ascii_lower((unsigned char)t->name[i]))
