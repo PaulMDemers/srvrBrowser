@@ -92,7 +92,7 @@ static bool invoke(program *p, const instruction *code) {
         } else if (callee.method == JS_INTRINSIC_IS_ARRAY) {
             bool array = code->argc && js_is_array(caller->stack[base + 1]);
             result = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
-        } else if (callee.method >= JS_INTRINSIC_STRING_AT && callee.method <= JS_INTRINSIC_STRING_PAD_END) {
+        } else if (callee.method >= JS_INTRINSIC_STRING_AT && callee.method <= JS_INTRINSIC_STRING_CONCAT) {
             /* String intrinsic IDs occupy a contiguous range in program.h. */
             if (!js_string_method(p, callee, caller->stack + base + 1, code->argc, code->offset, &result)) return false;
         } else if (callee.method == JS_INTRINSIC_ARRAY_PUSH || callee.method == JS_INTRINSIC_ARRAY_POP ||

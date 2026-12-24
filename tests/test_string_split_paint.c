@@ -19,7 +19,8 @@ static const char script_template[] =
     "let saved=document.querySelectorAll('.initial');let label=document.getElementById('label');"
     "function initial(){return saved.length===2 && saved[0]===document.getElementById('a') && "
     "saved[1]===document.getElementById('b') && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}"
-    "function widen(){%s label.textContent=42;"
+    "function widen(){%s label.textContent=42;if(label.textContent!=='42')return false;"
+    "label.textContent='4'.concat(2);"
     "let q=document.querySelectorAll('.wide');return q.length===2 && q[0]===saved[0] && q[1]===saved[1] && "
     "document.querySelectorAll('.initial').length===0 && label.textContent==='42';}"
     "function wide(){let q=document.querySelectorAll('.wide');return saved.length===2 && "
@@ -159,5 +160,9 @@ int main(void) {
                           "saved[1].className='item'.padEnd(9,' wide');",
         "saved[0].className='initial'.padStart(12,'item ');"
         "saved[1].className='item'.padEnd(12,' initial');");
+    run("string concat", "saved[0].className='item'.concat(' ','wide');"
+                         "saved[1].className='item'.concat(' ','wide');",
+        "saved[0].className='item'.concat(' ','initial');"
+        "saved[1].className='item'.concat(' ','initial');");
     return 0;
 }

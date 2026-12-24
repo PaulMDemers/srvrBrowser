@@ -315,7 +315,7 @@ static unsigned string_method_key(const program *p, size_t offset, size_t source
         {"trimEnd", JS_INTRINSIC_STRING_TRIM_END}, {"trimLeft", JS_INTRINSIC_STRING_TRIM_START},
         {"trimRight", JS_INTRINSIC_STRING_TRIM_END}, {"replace", JS_INTRINSIC_STRING_REPLACE},
         {"replaceAll", JS_INTRINSIC_STRING_REPLACE_ALL}, {"padStart", JS_INTRINSIC_STRING_PAD_START},
-        {"padEnd", JS_INTRINSIC_STRING_PAD_END}
+        {"padEnd", JS_INTRINSIC_STRING_PAD_END}, {"concat", JS_INTRINSIC_STRING_CONCAT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         if (!key) {

@@ -425,6 +425,51 @@ static bool string_pad(program *p, js_value callee, const js_value *args, size_t
     return true;
 }
 
+/* Convert each argument before allocating the final UTF-16 string. */
+static bool string_concat(program *p, js_value callee, const js_value *args, size_t argc,
+                          size_t offset, js_value *out) {
+    if (argc > SIZE_MAX / sizeof(js_value))
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many arguments");
+    js_value *parts = argc ? js_reserve(p, argc, sizeof(*parts), offset) : NULL;
+    if (argc && !parts) return false;
+    size_t used = 0, length = callee.string->length;
+    size_t max_units = (SIZE_MAX - sizeof(js_string)) / sizeof(uint16_t);
+    bool ok = true;
+    for (size_t i = 0; i < argc; ++i) {
+        if (!js_step(&p->s, offset) || !js_property_key(p, args[i], offset, &parts[i])) { ok = false; break; }
+        ++used;
+        if (parts[i].string->length > max_units - length) {
+            ok = js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+            break;
+        }
+        length += parts[i].string->length;
+    }
+    if (ok && length == callee.string->length) {
+        *out = js_retain((js_value){.kind = SB_SCRIPT_STRING, .string = callee.string});
+    } else if (ok) {
+        js_string *result = js_create_string(p, length, offset);
+        if (!result) ok = false;
+        else {
+            js_value value = {.kind = SB_SCRIPT_STRING, .string = result};
+            size_t written = 0;
+            for (size_t i = 0; ok && i <= argc; ++i) {
+                const js_string *part = i ? parts[i - 1].string : callee.string;
+                for (size_t j = 0; j < part->length; j += TEXT_BLOCK) {
+                    if (!js_step(&p->s, offset)) { ok = false; break; }
+                    size_t n = part->length - j < TEXT_BLOCK ? part->length - j : TEXT_BLOCK;
+                    memcpy(result->units + written, part->units + j, n * sizeof(uint16_t));
+                    written += n;
+                }
+            }
+            if (ok) *out = value;
+            else js_release(p, value);
+        }
+    }
+    for (size_t i = 0; i < used; ++i) js_release(p, parts[i]);
+    if (parts) { p->live_bytes -= argc * sizeof(*parts); free(parts); }
+    return ok;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -437,6 +482,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
         callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF)
         return string_search(p, callee, args, argc, offset, out);
+    if (callee.method == JS_INTRINSIC_STRING_CONCAT)
+        return string_concat(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_PAD_START || callee.method == JS_INTRINSIC_STRING_PAD_END)
         return string_pad(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_REPLACE || callee.method == JS_INTRINSIC_STRING_REPLACE_ALL)
