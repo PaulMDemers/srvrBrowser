@@ -58,10 +58,10 @@ int main(void) {
     static const char html[] =
         "<style>body{margin:0;background:white}.card{height:10px;width:20px;background:red}"
         ".card.wide{width:40px;background:green}a{display:block;width:100%;height:10px;background:inherit}</style>"
-        "<div id=card class=card data-next=wide><a href=target></a></div>"
-        "<input id=trigger type=checkbox><span></span><script>document.getElementById('card').className='wide'</script>";
+        "<div id=42 class=card data-next=wide><a href=target></a></div>"
+        "<input id=trigger type=checkbox><span></span><script>document.getElementById('42').className='wide'</script>";
     static const char script[] =
-        "let card=document.getElementById('card');let box=document.getElementById('trigger');let probe=document.querySelector('span');let touched=0;"
+        "let card=document.getElementById(42);let box=document.getElementById('trigger');let probe=document.querySelector('span');let touched=0;"
         "function click(e){if(!box.checked || probe.hasAttributes())throw 1;probe.className='x';"
         "let key='next';if(card.getAttributeNS(null,'data-next')!==card.dataset[key])throw 2;"
         "card.className=probe.hasAttributes()?'card '+card.dataset[key]:'card';"

@@ -1599,8 +1599,7 @@ static bool query_cancelled(void *context) {
 
 static bool query_method(program *p, js_value callee, const js_value *args, size_t argc,
                          size_t offset, js_value *out) {
-    if (!argc || args[0].kind != SB_SCRIPT_STRING)
-        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a selector string");
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing selector");
     bool root = callee.receiver == 1;
     size_t scope = root ? 0 : callee.receiver - 2;
     if (scope >= document(p)->count || (root && callee.method != DOM_QUERY_SELECTOR &&
@@ -1614,7 +1613,10 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
     size_t *matches = NULL;
     bool all = callee.method == DOM_QUERY_ALL;
     int status = -1;
-    bool prepared = copy_string(p, &selector, args[0].string, offset);
+    js_value converted;
+    if (!js_property_key(p, args[0], offset, &converted)) return false;
+    bool prepared = copy_string(p, &selector, converted.string, offset);
+    js_release(p, converted);
     if (prepared && all) {
         size_t needed = document(p)->count;
         matches = js_reserve(p, needed, sizeof(*matches), offset);
@@ -1792,22 +1794,26 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
     if (callee.method != DOM_GET_ELEMENT)
         return dom_listen(p, callee, args, argc, offset, out);
     if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing element ID");
-    if (args[0].kind != SB_SCRIPT_STRING)
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a string ID");
-    const js_string *name = args[0].string;
+    js_value converted;
+    if (!js_property_key(p, args[0], offset, &converted)) return false;
+    const js_string *name = converted.string;
+    size_t found = SIZE_MAX;
+    bool ok = true;
     if (name->length) {
         const sb_document *doc = document(p);
         size_t i = 0;
         do {
-            if (!js_step(&p->s, offset)) return false;
+            if (!js_step(&p->s, offset)) { ok = false; break; }
             const sb_node *node = &doc->nodes[i];
             if (!node->tag || !*node->id) continue;
             text_cursor c = {.expected = name};
-            if (!append_text(p, &c, node->id, offset)) return false;
-            if (!c.mismatch && c.length == name->length)
-                return js_host_object(p, i + 2, offset, out);
+            if (!append_text(p, &c, node->id, offset)) { ok = false; break; }
+            if (!c.mismatch && c.length == name->length) { found = i; break; }
         } while ((i = sb_next_node(doc, 0, i)) != 0);
     }
+    js_release(p, converted);
+    if (!ok) return false;
+    if (found != SIZE_MAX) return js_host_object(p, found + 2, offset, out);
     *out = (js_value){.kind = SB_SCRIPT_NULL};
     return true;
 }
