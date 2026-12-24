@@ -158,6 +158,87 @@ static bool string_extract(program *p, js_value callee, const js_value *args, si
     return true;
 }
 
+/* Append a copied range while the array remains rooted in the caller's temporary frame. */
+static bool split_append(program *p, js_value array, const js_string *text, size_t start, size_t end,
+                         uint32_t index, size_t offset) {
+    js_string *part = js_create_string(p, end - start, offset);
+    if (!part) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = part};
+    bool ok = true;
+    for (size_t i = 0; i < end - start; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { ok = false; break; }
+        part->units[i] = text->units[start + i];
+    }
+    if (ok) {
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = index};
+        ok = js_write_computed(p, offset, array, key, value);
+    }
+    js_release(p, value);
+    return ok;
+}
+
+static bool string_split(program *p, js_value callee, const js_value *args, size_t argc,
+                         size_t offset, js_value *out) {
+    const js_string *text = callee.string;
+    uint32_t limit = UINT32_MAX;
+    if (argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED) {
+        double number;
+        if (!string_extract_index(p, args[1], offset, &number)) return false;
+        if (!isfinite(number) || number == 0) limit = 0;
+        else {
+            number = fmod(number, 4294967296.0);
+            if (number < 0) number += 4294967296.0;
+            limit = (uint32_t)number;
+        }
+    }
+    js_value separator = {.kind = SB_SCRIPT_UNDEFINED};
+    bool defined = argc && args[0].kind != SB_SCRIPT_UNDEFINED;
+    if (defined && !js_property_key(p, args[0], offset, &separator)) return false;
+    js_value array = {0};
+    if (!js_new_array(p, offset, &array)) { js_release(p, separator); return false; }
+    frame root = {.caller = p->active, .stack = &array, .top = 1};
+    p->active = &root;
+    bool ok = true;
+    uint32_t count = 0;
+    if (!limit) goto done;
+    if (!defined) {
+        ok = split_append(p, array, text, 0, text->length, count, offset);
+        goto done;
+    }
+    size_t n = separator.string->length;
+    if (!n) {
+        for (size_t i = 0; i < text->length && count < limit; ++i) {
+            if (!js_step(&p->s, offset) || !split_append(p, array, text, i, i + 1, count, offset)) {
+                ok = false;
+                goto done;
+            }
+            ++count;
+        }
+        goto done;
+    }
+    size_t start = 0, pos = 0;
+    while (pos <= text->length && n <= text->length - pos) {
+        if (!js_step(&p->s, offset)) { ok = false; goto done; }
+        size_t i = 0;
+        while (i < n) {
+            if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { ok = false; goto done; }
+            if (text->units[pos + i] != separator.string->units[i]) break;
+            ++i;
+        }
+        if (i != n) { ++pos; continue; }
+        if (!split_append(p, array, text, start, pos, count, offset)) { ok = false; goto done; }
+        if (++count == limit) goto done;
+        pos += n;
+        start = pos;
+    }
+    ok = split_append(p, array, text, start, text->length, count, offset);
+done:
+    p->active = root.caller;
+    js_release(p, separator);
+    if (ok) *out = array;
+    return ok;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -170,6 +251,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
         callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF)
         return string_search(p, callee, args, argc, offset, out);
+    if (callee.method == JS_INTRINSIC_STRING_SPLIT)
+        return string_split(p, callee, args, argc, offset, out);
     if (callee.method >= JS_INTRINSIC_STRING_SLICE && callee.method <= JS_INTRINSIC_STRING_CHAR_CODE_AT)
         return string_extract(p, callee, args, argc, offset, out);
     double index = 0;

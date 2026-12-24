@@ -2605,3 +2605,9 @@ For atomic inline boxes, [vertical alignment](https://www.w3.org/TR/CSS22/visude
 ### Flex card galleries
 
 [Fixed-width child blocks](../tests/test_flex_block_cards.c) contribute their largest outer width to simple row flex items. Three cards with 90px contents and 10px gaps now wrap after two items in a 220px gallery. Previously each card occupied a full row. With only 70px available, `overflow:clip` keeps the 90px automatic minimum and `overflow:hidden` allows shrinking to 70px.
+
+### Primitive strings and class updates
+
+Trusted scripts can [read strings](../tests/test_script_string_at.c) using `at` and `codePointAt`, [extract ranges](../tests/test_script_string_extract.c) using `slice` and `substring`, and access a code unit with `charAt` or `charCodeAt`. Positions count UTF-16 units. The [matching](../tests/test_script_string_search.c) and [index](../tests/test_script_string_index.c) cases exercise empty strings, surrogate halves, forward and reverse search. [Literal split](../tests/test_script_string_split.c) produces arrays and preserves empty fields. [Array concatenation](../tests/test_script_array_concat.c) preserves holes.
+
+A [scripted grid test](../tests/test_string_split_paint.c) splits a class name, stages the edit and checks the resulting paint and links across zoom and density changes. Failed commits preserve the previous rendering. Long copies and searches consume the script work budget. These methods currently support direct primitive string receivers and a subset of primitive conversions. Regular expression separators and custom split protocols remain open.

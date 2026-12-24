@@ -1,0 +1,122 @@
+#include "core/internal.h"
+#include <srvr_browser/script_dom.h>
+#include <srvr_browser/srvrui.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#define STYLE                                                                                                          \
+    "<style>body{margin:0;background:white}.grid{display:grid;"                                                        \
+    "grid-template-columns:40px 40px;grid-template-rows:10px;gap:4px;"                                                 \
+    "width:84px;height:10px;background:#eeeeee}.item{display:block;width:20px;"                                        \
+    "height:10px;background:#cc0000}.item.wide{width:40px;background:#008800}"                                         \
+    ".item a{display:block;width:100%;height:10px;background:inherit}</style>"
+static const char initial[] = STYLE "<div class=grid><div id=a class='item initial'><a href=first></a></div>"
+                                    "<div id=b class='item initial'><a href=second></a></div></div>";
+static const char updated[] = STYLE "<div class=grid><div id=a class='item wide'><a href=first></a></div>"
+                                    "<div id=b class='item wide'><a href=second></a></div></div>";
+static const char script[] =
+    "let saved=document.querySelectorAll('.initial');"
+    "function initial(){return saved.length===2 && saved[0]===document.getElementById('a') && "
+    "saved[1]===document.getElementById('b') && document.querySelectorAll('.wide').length===0;}"
+    "function widen(){let parts='item wide'.split(' ');saved[0].className=parts[0]+' "
+    "'+parts[1];saved[1].className=parts[0]+' '+parts[1];"
+    "let q=document.querySelectorAll('.wide');return q.length===2 && q[0]===saved[0] && q[1]===saved[1] && "
+    "document.querySelectorAll('.initial').length===0;}"
+    "function wide(){let q=document.querySelectorAll('.wide');return saved.length===2 && "
+    "q.length===2 && q[0]===saved[0] && q[1]===saved[1] && document.querySelectorAll('.initial').length===0;}"
+    "function restore(){let parts='item initial'.split(' ');saved[0].className=parts[0]+' "
+    "'+parts[1];saved[1].className=parts[0]+' '+parts[1];"
+    "return saved.length===2 && document.querySelectorAll('.wide').length===0;}";
+static void call(sb_script_realm *realm, const char *name) {
+    sb_script_result result = {0};
+    sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
+    if (status != SB_SCRIPT_OK)
+        fprintf(stderr, "%s: %s (%s)\n", name, sb_script_status_name(status), result.message);
+    assert(status == SB_SCRIPT_OK);
+    assert(result.kind == SB_SCRIPT_BOOLEAN && result.number == 1);
+    sb_script_result_dispose(&result);
+}
+static sb_view *page(const char *html) {
+    sb_view *view = sb_srvrui_create(NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 100));
+    return view;
+}
+static const sb_command *fill(sb_view *view, const char *id) {
+    for (size_t n = 0; n < view->doc.count; ++n)
+        if (!strcmp(view->doc.nodes[n].id, id))
+            for (size_t i = 0; i < view->layout.count; ++i)
+                if (view->layout.commands[i].node == n && view->layout.commands[i].op == SB_FILL)
+                    return &view->layout.commands[i];
+    assert(!"missing fill");
+    return NULL;
+}
+static void compare(sb_view *view, sb_view *reference, int wide, int zoom, int density) {
+    enum { WIDTH = 100, HEIGHT = 20, MAX_STRIDE = 403, MAX_ROWS = 80 };
+    uint32_t actual[MAX_STRIDE * MAX_ROWS], expected[MAX_STRIDE * MAX_ROWS];
+    int width = WIDTH * zoom, height = HEIGHT * zoom, stride = width * density + 3;
+    assert(!sb_view_set_zoom(view, zoom * 100) && !sb_view_layout(view, width));
+    assert(!sb_view_set_zoom(reference, zoom * 100) && !sb_view_layout(reference, width));
+    const sb_command *a = fill(view, "a"), *b = fill(view, "b");
+    assert(a->x == 0 && b->x == 44 * zoom && a->y == 0 && b->y == 0);
+    assert(a->w == (wide ? 40 : 20) * zoom && b->w == (wide ? 40 : 20) * zoom);
+    assert(a->h == 10 * zoom && b->h == 10 * zoom);
+    size_t count = (size_t)stride * height * density;
+    assert(count <= sizeof actual / sizeof actual[0]);
+    for (size_t i = 0; i < count; ++i)
+        actual[i] = expected[i] = 0xaaaaaaaa;
+    struct desk_canvas x, y;
+    assert(!desk_canvas_init_scaled(&x, actual, width, height, stride, density));
+    assert(!desk_canvas_init_scaled(&y, expected, width, height, stride, density));
+    assert(!sb_srvrui_paint(view, &x, x.clip, 0) && !sb_srvrui_paint(reference, &y, y.clip, 0));
+    assert(!memcmp(actual, expected, count * sizeof actual[0]));
+    int scale = zoom * density;
+    assert(actual[5 * scale * stride + 5 * scale] == (wide ? 0x008800 : 0xcc0000));
+    assert(actual[5 * scale * stride + 30 * scale] == (wide ? 0x008800 : 0xeeeeee));
+    assert(actual[5 * scale * stride + 74 * scale] == (wide ? 0x008800 : 0xeeeeee));
+    assert(actual[5 * scale * stride + 42 * scale] == 0xeeeeee);
+    size_t first = sb_view_link_at(view, 5 * zoom, 5 * zoom);
+    size_t second = sb_view_link_at(view, 49 * zoom, 5 * zoom);
+    assert(first && !strcmp(sb_view_link_href(view, first), "first"));
+    assert(second && !strcmp(sb_view_link_href(view, second), "second"));
+    assert((sb_view_link_at(view, 30 * zoom, 5 * zoom) == first) == !!wide);
+    assert((sb_view_link_at(view, 74 * zoom, 5 * zoom) == second) == !!wide);
+    assert(!sb_view_link_at(view, 42 * zoom, 5 * zoom));
+}
+static void all(sb_view *view, sb_view *reference, int wide) {
+    for (int zoom = 1; zoom <= 2; ++zoom)
+        for (int density = 1; density <= 2; ++density)
+            compare(view, reference, wide, zoom, density);
+}
+int main(void) {
+    sb_view *view = page(initial), *before = page(initial), *after = page(updated);
+    sb_script_realm *realm = NULL;
+    sb_script_result result = {0};
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "initial");
+    all(view, before, 0);
+    call(realm, "widen");
+    all(view, before, 0);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "wide");
+    all(view, after, 1);
+    call(realm, "restore");
+    all(view, after, 1);
+    size_t limit = view->limits.commands;
+    view->limits.commands = 1;
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_LIMIT);
+    view->limits.commands = limit;
+    call(realm, "wide");
+    all(view, after, 1);
+    call(realm, "restore");
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "initial");
+    all(view, before, 0);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(after);
+    sb_view_destroy(before);
+    sb_view_destroy(view);
+    puts("split class grid mutation and rollback passed");
+    return 0;
+}

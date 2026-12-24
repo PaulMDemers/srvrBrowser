@@ -310,7 +310,7 @@ static unsigned string_method_key(const program *p, size_t offset, size_t source
         {"includes", JS_INTRINSIC_STRING_INCLUDES}, {"indexOf", JS_INTRINSIC_STRING_INDEX_OF},
         {"lastIndexOf", JS_INTRINSIC_STRING_LAST_INDEX_OF}, {"slice", JS_INTRINSIC_STRING_SLICE},
         {"substring", JS_INTRINSIC_STRING_SUBSTRING}, {"charAt", JS_INTRINSIC_STRING_CHAR_AT},
-        {"charCodeAt", JS_INTRINSIC_STRING_CHAR_CODE_AT}
+        {"charCodeAt", JS_INTRINSIC_STRING_CHAR_CODE_AT}, {"split", JS_INTRINSIC_STRING_SPLIT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         if (!key) {
