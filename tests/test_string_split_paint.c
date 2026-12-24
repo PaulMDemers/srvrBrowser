@@ -41,7 +41,9 @@ static const char script_template[] =
     "function first(v,i){return i===0;}function second(v,i){return i===1;}"
     "function failedFilter(){return Array.from(saved).filter(failEach);}"
     "function failedSome(){return Array.from(saved).some(failEach);}"
-    "function failedEvery(){return Array.from(saved).every(failEach);}";
+    "function failedEvery(){return Array.from(saved).every(failEach);}"
+    "function failedFind(){return Array.from(saved).find(failEach);}"
+    "function failedFindIndex(){return Array.from(saved).findIndex(failEach);}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -124,7 +126,8 @@ static void run(const char *label, const char *widen, const char *restore) {
         !strcmp(label, "array flat") || !strcmp(label, "array toSorted") ||
         !strcmp(label, "array sort") || !strcmp(label, "array forEach") ||
         !strcmp(label, "array map") || !strcmp(label, "array filter") ||
-        !strcmp(label, "array some") || !strcmp(label, "array every")) {
+        !strcmp(label, "array some") || !strcmp(label, "array every") ||
+        !strcmp(label, "array find") || !strcmp(label, "array findIndex")) {
         const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
                            !strcmp(label, "array splice") ? "failedSplice" :
                            !strcmp(label, "array flat") ? "failedFlat" :
@@ -133,11 +136,14 @@ static void run(const char *label, const char *widen, const char *restore) {
                            !strcmp(label, "array forEach") ? "failedEach" :
                            !strcmp(label, "array map") ? "failedMap" :
                            !strcmp(label, "array filter") ? "failedFilter" :
-                           !strcmp(label, "array some") ? "failedSome" : "failedEvery";
+                           !strcmp(label, "array some") ? "failedSome" :
+                           !strcmp(label, "array every") ? "failedEvery" :
+                           !strcmp(label, "array find") ? "failedFind" : "failedFindIndex";
         sb_script_result failure = {0};
         sb_script_status expected = (!strcmp(label, "array forEach") || !strcmp(label, "array map") ||
                                      !strcmp(label, "array filter") || !strcmp(label, "array some") ||
-                                     !strcmp(label, "array every")) ?
+                                     !strcmp(label, "array every") || !strcmp(label, "array find") ||
+                                     !strcmp(label, "array findIndex")) ?
                                     SB_SCRIPT_UNCAUGHT : SB_SCRIPT_LIMIT;
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == expected);
         sb_script_result_dispose(&failure);
@@ -282,6 +288,14 @@ int main(void) {
                        "saved[0].className='item wide';saved[1].className='item wide';",
         "if(Array.from(saved).every(second))return false;"
         "saved[0].className='item initial';saved[1].className='item initial';");
+    run("array find", "let a=Array.from(saved);a.find(first).className='item wide';"
+                      "a.find(second).className='item wide';",
+        "let a=Array.from(saved);a.find(first).className='item initial';"
+        "a.find(second).className='item initial';");
+    run("array findIndex", "let a=Array.from(saved);a[a.findIndex(first)].className='item wide';"
+                           "a[a.findIndex(second)].className='item wide';",
+        "let a=Array.from(saved);a[a.findIndex(first)].className='item initial';"
+        "a[a.findIndex(second)].className='item initial';");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"

@@ -78,7 +78,8 @@ static bool invoke(program *p, const instruction *code) {
         js_value result;
         if (callee.method == JS_INTRINSIC_ARRAY_FOR_EACH || callee.method == JS_INTRINSIC_ARRAY_MAP ||
             callee.method == JS_INTRINSIC_ARRAY_FILTER || callee.method == JS_INTRINSIC_ARRAY_SOME ||
-            callee.method == JS_INTRINSIC_ARRAY_EVERY) {
+            callee.method == JS_INTRINSIC_ARRAY_EVERY || callee.method == JS_INTRINSIC_ARRAY_FIND ||
+            callee.method == JS_INTRINSIC_ARRAY_FIND_INDEX) {
             js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
             if (!callee.object_receiver || !js_is_array(array))
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid array receiver");
@@ -109,9 +110,12 @@ static bool invoke(program *p, const instruction *code) {
                 if (iteration->method == JS_INTRINSIC_ARRAY_MAP &&
                     !js_array_literal_length(p, f->stack[2], iteration->length, code->offset)) return false;
             } else {
-                f->stack[2] = iteration->method == JS_INTRINSIC_ARRAY_FOR_EACH ?
-                    (js_value){.kind = SB_SCRIPT_UNDEFINED} :
-                    (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = iteration->method == JS_INTRINSIC_ARRAY_EVERY};
+                if (iteration->method == JS_INTRINSIC_ARRAY_SOME || iteration->method == JS_INTRINSIC_ARRAY_EVERY)
+                    f->stack[2] = (js_value){.kind = SB_SCRIPT_BOOLEAN,
+                                             .number = iteration->method == JS_INTRINSIC_ARRAY_EVERY};
+                else if (iteration->method == JS_INTRINSIC_ARRAY_FIND_INDEX)
+                    f->stack[2] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = -1};
+                else f->stack[2] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
                 f->top = 3;
             }
             f->stack[3] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
@@ -295,6 +299,15 @@ static bool execute(program *p) {
             if (!js_step(&p->s, offset)) return false;
             if (iteration->waiting_callback) {
                 bool truth = js_truthy(f->stack[f->top - 1]);
+                if (truth && (iteration->method == JS_INTRINSIC_ARRAY_FIND ||
+                              iteration->method == JS_INTRINSIC_ARRAY_FIND_INDEX)) {
+                    js_value result = iteration->method == JS_INTRINSIC_ARRAY_FIND ?
+                        js_retain(f->stack[3]) :
+                        (js_value){.kind = SB_SCRIPT_NUMBER, .number = iteration->index - 1};
+                    pop_frame(p);
+                    p->active->stack[p->active->top++] = result;
+                    continue;
+                }
                 if ((iteration->method == JS_INTRINSIC_ARRAY_SOME && truth) ||
                     (iteration->method == JS_INTRINSIC_ARRAY_EVERY && !truth)) {
                     js_value result = {.kind = SB_SCRIPT_BOOLEAN, .number = truth};
@@ -325,10 +338,12 @@ static bool execute(program *p) {
             bool present;
             js_value value = {0};
             if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
-            if (!present) continue;
-            /* Slot 3 holds filter's original value across the callback;
+            if (!present && iteration->method != JS_INTRINSIC_ARRAY_FIND &&
+                iteration->method != JS_INTRINSIC_ARRAY_FIND_INDEX) continue;
+            /* Slot 3 holds filter/find's original value across the callback;
              * slots 4-7 form the ordinary callback call and its arguments. */
-            if (iteration->method == JS_INTRINSIC_ARRAY_FILTER) f->stack[3] = js_retain(value);
+            if (iteration->method == JS_INTRINSIC_ARRAY_FILTER || iteration->method == JS_INTRINSIC_ARRAY_FIND)
+                f->stack[3] = js_retain(value);
             f->stack[4] = js_retain(f->stack[1]);
             f->stack[5] = value;
             f->stack[6] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
