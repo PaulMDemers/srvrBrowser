@@ -1,10 +1,20 @@
 # srvrBrowser parallel session
 
-## Kickoff prompt
+## December 24 follow-up
+
+The session starting at `25f2477` finished at `2c8e7a9`. Its schedule and dispatch table below are historical. The next pass landed parent and first-child top margins, fractional gap and grid item sizing, repeated gradient positioning and array-like `Array.from` sources. See the [implementation record](implementation-plan.md#signed-margins-and-overflow) and [grid tests](../tests/test_grid_item_percent_area.c).
+
+The follow-up through `3dd7837` passed 444 Debug, 444 ASan/UBSan, 441 atlas, 409 viewer-disabled and 453 XPC desktop tests on macOS. All five runs retained every test from `2c8e7a9` and passed 330 pinned reftest pairs without skips. The portable archive passed 409 tests and standalone Release passed 60.
+
+The **next rendering priority** is to preserve grid edges through display scaling. Use a 65px grid with two equal columns, a 4px gap and a 60% item in either column. Compare the painted edges with Chrome at 1× and 2× density. Also run 200% zoom at 1× with twice the layout viewport so the effective CSS width stays fixed. The four-grid minimum and maximum control matched at 1× and at 200% zoom, but the 2× canvas differed in eight 1px-wide stripes. Keep layout, clipping and link hits consistent.
+
+Independent work can check the 17px gradient tile seams and the two centered percentage-height cases in the [grid comparison](implementation-plan.md#percentage-grid-tracks). Preserve the 330 pinned pairs, 13 focused pages, 29 older pages and 1,920 placements. Track the extra density and gradient probes separately. Keep browser default margins and the PNG dependency decision separate from these fixes.
+
+## Previous kickoff prompt
 
 > Execute the next three-hour session below, starting from the current srvrBrowser HEAD. Prioritize rendering compatibility. Use one coordinator and all available independent worker slots. Keep commits local. Leave SrvrOS, SrvrUI, dependency pins and accessibility work alone. Preserve existing worktrees and evidence. Report the integrated SHA, measured changes, remaining failures and any detached work. Do not push.
 
-## Next three-hour session
+## Completed three-hour session
 
 **First visible result.** In a wrapping column, a square flex item grows from 50px to 100px tall. Its width currently stays at 50px. Make the item and its 100%-wide child both reach 100px while the outer inline flex container stays 50px wide. Keep the [previous interactive card](../tests/test_card_reflow.c) passing through expansion and restoration.
 
