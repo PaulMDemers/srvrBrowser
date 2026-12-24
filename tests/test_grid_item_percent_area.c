@@ -23,17 +23,17 @@ static const sb_command *fill(const sb_view *view, uint32_t color) {
     return NULL;
 }
 
-static void check(const case_data *test) {
+static void check(const case_data *test, int width, int height) {
     char html[1024];
     int length = snprintf(html, sizeof html,
         "<!doctype html><style>body{margin:0;background:white}"
-        "#g{display:grid;width:65px;height:65px;grid-template-columns:%s;"
+        "#g{display:grid;width:%dpx;height:%dpx;grid-template-columns:%s;"
         "grid-template-rows:%s;gap:%dpx}"
         "#a{display:block;grid-column:%s;grid-row:%s;width:%d%%;height:%d%%;"
         "justify-self:%s;align-self:%s;background:green}"
         "#b{width:100%%;height:100%%;background:blue}</style>"
         "<div id=g><a id=a href=target><div id=b></div></a></div>",
-        test->columns, test->rows, test->gap, test->column, test->row,
+        width, height, test->columns, test->rows, test->gap, test->column, test->row,
         test->width_percent, test->height_percent, test->alignment, test->alignment);
     assert(length > 0 && (size_t)length < sizeof html);
     sb_view *view = sb_srvrui_create(NULL);
@@ -165,10 +165,19 @@ int main(int argc, char **argv) {
         char *end = NULL;
         long index = strtol(argv[1], &end, 10);
         assert(end && !*end && index >= 0 && (size_t)index < count);
-        check(&cases[index]);
+        check(&cases[index], 65, 65);
     } else {
         assert(argc == 1);
-        for (size_t i = 0; i < count; ++i) check(&cases[i]);
+        /* The last two tracks straddle a rounding tie. A 79px axis at
+         * 100% zoom starts the centered box at 39.5px. In the 65px
+         * control with gaps at 200%, the origin stays below 66.5px. */
+        const case_data centered = {"center half of later span", "1fr 1fr 1fr", "1fr 1fr 1fr",
+            "2 / 4", "2 / 4", "center", 0, 50, 50, {{50,40,83,66}, {100,79,167,132}}};
+        const case_data gapped = {"center half of gapped span", "1fr 1fr 1fr", "1fr 1fr 1fr",
+            "2 / 4", "2 / 4", "center", 3, 50, 50, {{33,33,54,54}, {66,66,109,109}}};
+        check(&centered, 100, 79);
+        check(&gapped, 65, 65);
+        for (size_t i = 0; i < count; ++i) check(&cases[i], 65, 65);
         for (size_t i = 0; i < sizeof constraints / sizeof constraints[0]; ++i)
             check_constraint(&constraints[i]);
     }

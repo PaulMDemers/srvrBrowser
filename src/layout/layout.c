@@ -3292,6 +3292,21 @@ static bool grid_auto_floor(int track, int minimum) {
     return minimum == SB_GRID_AUTO || (!minimum && flexible_track(track));
 }
 
+/* Keep a fractional track's share as a CSS pixel value, accumulating
+ * shares before truncating a line to 1/64px. Keep the checked integer
+ * allocation authoritative if float precision cannot represent that
+ * resolution or would move the already snapped line. */
+static int8_t grid_line_offset(int64_t ticks, int64_t snapped, int64_t allocated, double shares) {
+    int64_t units = ticks / (GRID_UNITS / 64);
+    if (allocated) {
+        double edge = (ticks - allocated) / (double)(GRID_UNITS / 64) + shares * 64;
+        int64_t candidate = (int64_t)edge;
+        if (candidate >= units - 1 && candidate <= units + 1 && (candidate + 32) / 64 == snapped)
+            units = candidate;
+    }
+    return (int8_t)(units - snapped * 64);
+}
+
 /* Percentages use the inner container size before gaps. Only fr tracks
  * divide what remains after gaps and all fixed and percentage tracks. */
 static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, const int32_t *minima,
@@ -3433,6 +3448,7 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
     int scale = partial ? SB_FLEX_ONE : 1;
     int64_t spare = partial ? remaining * (SB_FLEX_ONE - (int)total) : total ? 0 : remaining;
     int64_t cursor = 0, previous = 0, stretched = 0;
+    double shares = 0;
     int auto_count = 0;
     for (int i = 0; i < length; ++i) {
         int track = i - axis->leading;
@@ -3458,6 +3474,8 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             size += through - stretched;
             stretched = through;
         }
+        int64_t before = previous;
+        double prior_shares = shares;
         if (explicit_track && flexible_track(value) && !(frozen & (1u << track))) {
             if (partial) size = remaining * value;
             else {
@@ -3465,6 +3483,7 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
                 prefix += (unsigned)value;
                 int64_t through = (int64_t)weighted_share(remaining, prefix, total, &rest);
                 size = through - previous;
+                shares += (float)((double)remaining * value / total / GRID_UNITS);
                 previous = through;
             }
         }
@@ -3473,8 +3492,8 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
         int64_t right = ((start + size) / scale + GRID_UNITS / 2) / GRID_UNITS;
         if (right > INT_MAX) return error(l, "grid track overflow");
         axis->spans[i].start = (int)left;
-        axis->spans[i].near_offset = (int8_t)(start / scale / (GRID_UNITS / 64) - left * 64);
-        axis->spans[i].far_offset = (int8_t)((start + size) / scale / (GRID_UNITS / 64) - right * 64);
+        axis->spans[i].near_offset = grid_line_offset(start / scale, left, before, prior_shares);
+        axis->spans[i].far_offset = grid_line_offset((start + size) / scale, right, previous, shares);
         bool intrinsic = basis < 0 && (value >= SB_GRID_PERCENT || (explicit_track && flexible_track(value)));
         axis->spans[i].size = intrinsic ? -1 : (int)(right - left);
         cursor += size;
@@ -4255,8 +4274,8 @@ static bool simple_percent(int value) {
     return value < 0 && value > -SB_CALC_BASE;
 }
 /* A percentage item and its percentage limits use the same unsnapped
- * area. Keep the percentage product through centering, then snap both
- * edges relative to the fractional grid line for child layout. */
+ * area. Quantize the used size to the same 1/64px unit as the lines
+ * before centering, then snap both edges for child layout. */
 static int grid_percentage(sb_layout *l, const sb_style *s, grid_span area, bool vertical,
                            sb_item_align align, int edges, int64_t margins, int *forced, int *shift,
                            int8_t *near_edge, int8_t *far_edge) {
@@ -4283,7 +4302,7 @@ static int grid_percentage(sb_layout *l, const sb_style *s, grid_span area, bool
     if (units < 0) units = 0;
     int64_t size = units / 10000;
     int64_t available = basis - border - margins * 64;
-    int64_t offset = align == SB_ITEM_CENTER ? (available * 10000 - units) / 20000 :
+    int64_t offset = align == SB_ITEM_CENTER ? (available - size) / 2 :
                      align == SB_ITEM_END || align == SB_ITEM_FLEX_END ? available - size : 0;
     int64_t start = area.near_offset + offset;
     int64_t end = start + size;
