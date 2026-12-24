@@ -3344,7 +3344,8 @@ static int grid_mixed_place(const sb_style *grid, grid_cell *cells, size_t count
         if (locked != INT_MIN) {
             if (!grid->grid_dense && locked < col) ++row;
             col = locked;
-            while (row < GRID_MIXED_MAJOR && (occupied[row] & (1u << col))) ++row;
+            unsigned mask = ((1u << span) - 1u) << col;
+            while (row < GRID_MIXED_MAJOR && (occupied[row] & mask)) ++row;
         } else {
             while (row < GRID_MIXED_MAJOR) {
                 if (col + span > minor) { col = 0; ++row; continue; }
@@ -3407,10 +3408,15 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         grid_range x, y;
         if (grid_auto_unit(s->grid_row_start, s->grid_row_end, s->grid_negative)) {
             if (!grid_line_range(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2,
-                                 grid->grid_count, &x) || x.first < 0 ||
-                x.limit != x.first + 1 || x.limit > MIXED_COLUMNS) return 0;
-            *cell = (grid_cell){.line = INT_MIN, .slot = x.first};
+                                 grid->grid_count, &x) || x.first < 0 || x.limit > MIXED_COLUMNS) return 0;
+            int width = x.limit - x.first;
+            *cell = (grid_cell){.line = INT_MIN, .slot = x.first, .slot_span = width};
             has_auto = has_column = true;
+            if (width > 1) {
+                has_auto_span = true;
+                if (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only) &&
+                    !zero_intrinsic_content(f->doc, node)) spanning_text_floor = true;
+            }
             if (x.limit > x_extent.limit) x_extent.limit = x.limit;
             continue;
         }
@@ -3501,10 +3507,11 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
         grid_range x, y;
         if (grid_auto_unit(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2)) {
             if (!grid_line_range(s->grid_row_start, s->grid_row_end, s->grid_negative,
-                                 grid->grid_row_count, &y) || y.first < 0 ||
-                y.limit != y.first + 1 || y.limit > GRID_MIXED_MINOR) return 0;
-            *cell = (grid_cell){.line = INT_MIN, .slot = y.first};
+                                 grid->grid_row_count, &y) || y.first < 0 || y.limit > GRID_MIXED_MINOR) return 0;
+            int height = y.limit - y.first;
+            *cell = (grid_cell){.line = INT_MIN, .slot = y.first, .slot_span = height};
             has_auto = has_minor = true;
+            if (height > 1) has_span = true;
             if (y.limit > y_extent.limit) y_extent.limit = y.limit;
             continue;
         }
