@@ -197,7 +197,45 @@ static void failed_resize(void) {
         sb_view_destroy(v);
     }
 }
+static void calculated_spacing(void) {
+    /* The two 50.625px paddings add 101.25px, not 102px, to each axis. */
+    const char *html =
+        "<div style='width:285px;--p:15px'><div id=a style='width:23px;height:9px;"
+        "padding:calc(12.5% + var(--p));background:#aa0000'></div></div>";
+    sb_view *v = page(html, 340);
+    rect(v, "a", 0, 0, 124, 110);
+    assert(!sb_view_set_zoom(v, 200) && !sb_view_layout(v, 680));
+    rect(v, "a", 0, 0, 249, 221);
+    sb_view_destroy(v);
+
+    /* A negative margin can grow a box. Negative calculated padding
+     * clamps to zero. The 36.5px right margin snaps the far edge up. */
+    html = "<div style='width:215px;padding-left:20px;--m:15px'>"
+           "<div id=a style='margin:0 calc(10% + var(--m)) 0 calc(0% - 5px);"
+           "padding:calc(1% - 10px);height:9px;background:#aa0000'></div></div>";
+    v = page(html, 340);
+    rect(v, "a", 15, 0, 184, 9);
+    assert(!sb_view_set_zoom(v, 200) && !sb_view_layout(v, 680));
+    rect(v, "a", 30, 0, 367, 18);
+    sb_view_destroy(v);
+
+    /* Inherited percentages take their basis from the new parent. */
+    html = "<div style='width:200px'><div style='width:100px;padding-left:calc(10% + 5px);"
+           "margin-left:calc(10% - 5px)'><div id=a style='margin-left:inherit;"
+           "padding-left:inherit;width:10px;height:9px;background:#aa0000'></div></div></div>";
+    v = page(html, 320);
+    rect(v, "a", 45, 0, 25, 9);
+    sb_view_destroy(v);
+
+    html = "<div style='width:100px'><div id=a style='height:9px;background:#aa0000;"
+           "margin-left:7px;margin-left:calc(2% + 1024px);padding:calc(-3px);"
+           "padding-right:calc(2% + 4096px)'></div></div>";
+    v = page(html, 320);
+    rect(v, "a", 7, 0, 93, 9);
+    sb_view_destroy(v);
+}
 int main(void) {
+    calculated_spacing();
     block_margins();
     flex_margins_and_gaps();
     grid_spacing();

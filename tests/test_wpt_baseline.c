@@ -122,7 +122,33 @@ static void calc_offsets(const pair *p, const uint32_t *ref, int height) {
         }
     }
 }
+/* Count distinct yellow paragraphs inside the green borders. Font metrics
+ * may change the line height, but the horizontal offsets are fixed. */
+static void calc_spacing(const pair *p, const uint32_t *ref, int height) {
+    int width = strstr(p->test, "padding") ? 500 : 506;
+    int bands = 0, previous = 0;
+    for (int y = 0; y < height; ++y) {
+        const uint32_t *row = ref + y * WIDTH;
+        int yellow = 0;
+        for (int x = 0; x < width; ++x) yellow |= row[x] == 0xffff00;
+        if (yellow && !previous) ++bands;
+        if (yellow) {
+            int left = bands == 5 ? 25 : bands == 4 ? 15 : 0;
+            int right = bands == 5 ? 25 : bands == 2 ? 15 : 0;
+            assert(row[0] == 0x008000 && row[width - 1] == 0x008000);
+            assert(row[width - 4 - right] == 0xffff00);
+            if (left) assert(row[2 + left] == 0xffffff);
+            if (right) assert(row[width - 3 - right] == 0xffffff);
+        }
+        previous = yellow;
+    }
+    assert(bands == 5);
+}
 static const pair cases[] = {
+    {"css/css-values/calc-margin-block-1.html", "css/css-values/calc-margin-block-1-ref.html",
+     PASS, NULL, calc_spacing, 0, 0, 0, 0},
+    {"css/css-values/calc-padding-block-1.html", "css/css-values/calc-padding-block-1-ref.html",
+     PASS, NULL, calc_spacing, 0, 0, 0, 0},
     {"css/css-values/calc-offsets-relative-left-1.html", "css/css-values/calc-offsets-relative-left-1-ref.html",
      PASS, NULL, calc_offsets, 0, 0, 0, 0},
     {"css/css-values/calc-offsets-relative-right-1.html", "css/css-values/calc-offsets-relative-left-1-ref.html",

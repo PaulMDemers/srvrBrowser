@@ -111,13 +111,35 @@ static int add(sb_layout *l, int a, int b, int *out) {
     return 0;
 }
 static int resolved_size(sb_layout *, int, int, int *);
+static int64_t size_exact(const sb_layout *, int, int, bool);
+static int64_t signed_length_exact(const sb_layout *, int, int);
+static int signed_coordinate(sb_layout *, int64_t, int *);
+/* Half-pixel ties snap toward the greater physical coordinate. */
+static int64_t snap_length(int64_t n, bool far) {
+    return n >= 0 ? (n + (far ? 4999 : 5000)) / 10000
+                  : (n - (far ? 5000 : 4999)) / 10000;
+}
 /* Padding percentages resolve against the containing inline size. */
 static int box_edges(sb_layout *l, const sb_style *style, int basis, int padding[4],
                      int *horizontal, int *vertical) {
-    int border, i, twice;
+    int border, twice;
     if (style->border < 0) return error(l, "invalid box dimensions");
     border = sb_scaled(l, style->border);
-    for (i = 0; i < 4; ++i) {
+    /* Resolve top and left first. When padding grows the box, carry
+     * their fractional parts into the bottom and right edges. */
+    static const unsigned sides[] = {0, 3, 2, 1};
+    int64_t residual[2] = {0};
+    for (unsigned j = 0; j < 4; ++j) {
+        unsigned i = sides[j];
+        if (style->padding[i] <= -SB_CALC_BASE && style->padding[i] != INT_MIN) {
+            int64_t n = size_exact(l, style->padding[i], basis, false);
+            if (n < 0) return error(l, "invalid box dimensions");
+            bool grows = (i & 1u) ? style->width && !style->border_box : !style->height || !style->border_box;
+            if (grows) n += residual[i & 1u];
+            if (signed_coordinate(l, snap_length(n, !grows && j >= 2), &padding[i])) return -1;
+            residual[i & 1u] = n - (int64_t)padding[i] * 10000;
+            continue;
+        }
         if (style->padding[i] < -1000 && style->padding[i] != INT_MIN)
             return error(l, "invalid box dimensions");
         if (resolved_size(l, style->padding[i], basis, &padding[i])) return -1;
@@ -141,7 +163,10 @@ static int box_margins(sb_layout *l, const sb_style *s, int basis, int out[4]) {
     for (unsigned side = 0; side < 4; ++side) {
         int value = s->margin[side];
         if (s->margin_percent & (1u << side)) {
-            if (signed_coordinate(l, (int64_t)basis * value / 100, &out[side])) return -1;
+            if (value <= -SB_CALC_BASE) {
+                int64_t n = signed_length_exact(l, value, basis);
+                if (signed_coordinate(l, snap_length(n, side == 1), &out[side])) return -1;
+            } else if (signed_coordinate(l, (int64_t)basis * value / 100, &out[side])) return -1;
         } else if (value == SB_MARGIN_AUTO) out[side] = 0;
         else out[side] = value < 0 ? -sb_scaled(l, -value) : sb_scaled(l, value);
     }
@@ -199,11 +224,11 @@ static int constrained(int value, bounds limits) {
 }
 /* Resolve percentage-bearing offsets in 1/10000px. Only the absolute
  * component needs zoom. Preserve both terms until final edge snapping. */
-static int64_t inset_exact(const sb_layout *l, int value, int basis) {
+static int64_t signed_length_exact(const sb_layout *l, int value, int basis) {
     if (value > -SB_CALC_BASE) return (int64_t)basis * value;
-    int encoded = -value - SB_CALC_BASE;
-    int percent = encoded / (2 * SB_INSET_CALC_PX) - SB_CALC_PERCENT;
-    int px = encoded % (2 * SB_INSET_CALC_PX) - SB_INSET_CALC_PX;
+    int encoded = -(value + SB_CALC_BASE);
+    int percent = encoded / (2 * SB_SIGNED_CALC_PX) - SB_CALC_PERCENT;
+    int px = encoded % (2 * SB_SIGNED_CALC_PX) - SB_SIGNED_CALC_PX;
     return (int64_t)basis * percent + (int64_t)px * (l->zoom ? l->zoom : 100) * 100;
 }
 /* The percentage basis is already zoomed. Round the physical edge,
@@ -212,11 +237,9 @@ static int64_t inset_exact(const sb_layout *l, int value, int basis) {
 static int scaled_inset(sb_layout *l, const sb_style *s, unsigned side, int basis, int *result) {
     int value = s->inset[side];
     if (s->inset_percent & (1u << side)) {
-        int64_t n = inset_exact(l, value, basis);
+        int64_t n = signed_length_exact(l, value, basis);
         bool far = side == 1 || side == 2;
-        int64_t rounded = n >= 0 ? (n + (far ? 4999 : 5000)) / 10000
-                                 : (n - (far ? 5000 : 4999)) / 10000;
-        return signed_coordinate(l, rounded, result);
+        return signed_coordinate(l, snap_length(n, far), result);
     }
     int64_t zoom = l->zoom ? l->zoom : 100;
     int64_t magnitude = value < 0 ? -(int64_t)value : value;
@@ -251,7 +274,7 @@ static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int64
         unsigned i = side ? far : near;
         if (!(mask & (1u << i))) continue;
         int64_t inset;
-        if (s->inset_percent & (1u << i)) inset = inset_exact(l, s->inset[i], basis);
+        if (s->inset_percent & (1u << i)) inset = signed_length_exact(l, s->inset[i], basis);
         else {
             int px;
             if (scaled_inset(l, s, i, basis, &px)) return -1;
@@ -284,7 +307,7 @@ static int64_t size_exact(const sb_layout *l, int value, int basis, bool vertica
         int percent = vertical ? -value - 1 : width_hundredths(value);
         return percent <= 100000 ? (int64_t)basis * percent : -1;
     }
-    int encoded = -value - SB_CALC_BASE;
+    int encoded = -(value + SB_CALC_BASE);
     int percent = encoded / (2 * SB_CALC_PX) - SB_CALC_PERCENT;
     int pixels = encoded % (2 * SB_CALC_PX) - SB_CALC_PX;
     if (percent > SB_CALC_PERCENT) return -1;
@@ -1701,9 +1724,9 @@ static int64_t inset_margin(const sb_layout *l, const sb_style *s, bool vertical
     unsigned start = vertical ? 0 : 3, end = vertical ? 2 : 1;
     if (s->margin[start] != SB_MARGIN_AUTO) return 0;
     int64_t a = (s->inset_percent & (1u << start)) ?
-        inset_exact(l, s->inset[start], basis) - (int64_t)near_edge * 10000 : 0;
+        signed_length_exact(l, s->inset[start], basis) - (int64_t)near_edge * 10000 : 0;
     int64_t b = (s->inset_percent & (1u << end)) ?
-        inset_exact(l, s->inset[end], basis) - (int64_t)far_edge * 10000 : 0;
+        signed_length_exact(l, s->inset[end], basis) - (int64_t)far_edge * 10000 : 0;
     /* Keep the start edge when opposing insets cross. The end then
      * coincides with the start, including its fractional residue. */
     int64_t gap = (int64_t)basis - near_edge - far_edge;
