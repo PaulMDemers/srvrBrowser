@@ -169,7 +169,8 @@ static bool spacing_property(int p) {
     return (p >= MARGIN_TOP && p <= MARGIN_LEFT) || (p >= PADDING_TOP && p <= PADDING_LEFT);
 }
 static bool pending_property(int p) {
-    return p == COLOR || p == BACKGROUND || sizing_property(p) || spacing_property(p);
+    return p == COLOR || p == BACKGROUND || p == ROW_GAP || p == COLUMN_GAP ||
+           sizing_property(p) || spacing_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -1522,6 +1523,14 @@ static int spacing_values(int p, char *tokens[], int count, int values[4]) {
     else if (count == 3) values[3] = values[1];
     return 1;
 }
+static int gap_values(char *tokens[], int count, int values[2]) {
+    if (count < 1 || count > 2 || !value(ROW_GAP, tokens[0], &values[0])) return 0;
+    if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
+        eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
+        eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
+    values[1] = values[0];
+    return count == 1 || value(COLUMN_GAP, tokens[1], &values[1]);
+}
 /* Tokenize the supported shorthands before applying any component. */
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     char *tokens[7];
@@ -1642,14 +1651,7 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return 0;
     }
     if (p == GAP_SHORTHAND) {
-        if (count < 1 || count > 2 || !value(ROW_GAP, tokens[0], &values[0]))
-            return 0;
-        if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
-                           eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
-                           eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
-        values[1] = values[0];
-        if (count == 2 && !value(COLUMN_GAP, tokens[1], &values[1]))
-            return 0;
+        if (!gap_values(tokens, count, values)) return 0;
         if (set_declaration(a, first, ROW_GAP, values[0], imp, NULL) ||
             set_declaration(a, first, COLUMN_GAP, values[1], imp, NULL))
             return -1;
@@ -2133,12 +2135,14 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
-            } else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND) && contains_var(v)) {
+            } else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == GAP_SHORTHAND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
-                    int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP : PADDING_TOP;
-                    for (int i = 0; i < 4; ++i)
+                    int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP :
+                                         p == PADDING_SHORTHAND ? PADDING_TOP : ROW_GAP;
+                    int components = p == GAP_SHORTHAND ? 2 : 4;
+                    for (int i = 0; i < components; ++i)
                         if (set_pending(a, &first, first_property + i, imp, v, true)) { *failed = 1; break; }
                 }
             } else if (pending_property(p) && contains_var(v)) {
@@ -3268,7 +3272,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 }
 
 /* Custom properties are computed per element and live only in this restyle's
- * scratch arena. Color, background-color, size and spacing longhands support substitution. */
+ * scratch arena. Color, size, spacing and gap properties support substitution. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity, resolving;
@@ -3464,6 +3468,10 @@ static int pending_spacing_value(int property, char *text, int *out) {
         }
         if (*text) *text++ = 0;
     }
+    if (property == ROW_GAP || property == COLUMN_GAP) {
+        if (!gap_values(tokens, count, values)) return 0;
+        *out = values[property - ROW_GAP]; return 1;
+    }
     int margin = property >= MARGIN_TOP && property <= MARGIN_LEFT;
     int first = margin ? MARGIN_TOP : PADDING_TOP;
     if (!spacing_values(margin ? MARGIN_SHORTHAND : PADDING_SHORTHAND, tokens, count, values)) return 0;
@@ -3520,7 +3528,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                       ? pending_spacing_value(d->prop, text, &resolved_value)
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = 0; /* Invalid at computed-value time uses the initial size. */
-            if (!sizing_property(d->prop) && !spacing_property(d->prop)) continue;
+            if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
+                d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
@@ -3553,12 +3562,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->display = s->flex_row || s->grid || s->flow_root ? SB_BLOCK : (sb_display)d->value;
             break;
         case ROW_GAP:
-            s->row_gap_percent = box_percent(d->value);
-            s->row_gap = s->row_gap_percent ? d->value - BOX_PERCENT - BOX_PERCENT_OFFSET : d->value;
+            s->row_gap_percent = box_percent(resolved_value);
+            s->row_gap = s->row_gap_percent ? resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET : resolved_value;
             break;
         case COLUMN_GAP:
-            s->gap_percent = box_percent(d->value);
-            s->gap = s->gap_percent ? d->value - BOX_PERCENT - BOX_PERCENT_OFFSET : d->value;
+            s->gap_percent = box_percent(resolved_value);
+            s->gap = s->gap_percent ? resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET : resolved_value;
             break;
         case GRID_COLUMNS:
             s->grid_count = d->value < 0 ? (parent ? parent->grid_count : 0) : (uint8_t)d->value;
