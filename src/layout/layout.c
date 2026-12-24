@@ -3430,11 +3430,9 @@ static bool grid_mixed_fixed_tracks(const sb_style *grid, bool rows, int first, 
     return true;
 }
 
-/* The content-row pass measures up to eight auto/fixed rows with absolute
- * gutters. Default implicit rows are auto; explicit auto-row patterns
- * remain outside this placement increment. */
+/* The content-row pass measures up to eight auto/fixed rows with absolute gutters. */
 static bool grid_mixed_content_rows(const sb_style *grid, int first, int limit) {
-    if (grid->grid_auto_row_count || grid->row_gap_percent || limit - first > SB_GRID_COLUMNS) return false;
+    if (grid->row_gap_percent || limit - first > SB_GRID_COLUMNS) return false;
     bool any_auto = false;
     for (int i = first; i < limit; ++i) {
         int value = grid_track_value(i, grid->grid_rows, grid->grid_row_count,
@@ -4121,8 +4119,7 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
         if (style->grid_rows[i] == SB_GRID_AUTO || style->grid_row_min[i] == SB_GRID_MIN_CONTENT)
             plan->content_rows = true;
     numbered = numbered && children_count;
-    /* Without a grid-auto-rows pattern, rows outside the explicit template
-     * size to content. Retain their assigned lines when measuring them. */
+    /* Retain assigned lines when implicit rows need content measurement. */
     bool implicit_auto = !style->grid_auto_row_count &&
                          (placed_rows.first || placed_rows.limit > style->grid_row_count);
     if (numbered && f->child_height < 0) {
@@ -4151,6 +4148,12 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
         if (lines < needed) lines = needed;
         if (!children_count && !style->grid_count) columns = 0;
     }
+    /* Patterned auto tracks need contributions even when placement falls
+     * back to sequential order or the template exceeds the span limit. */
+    bool implicit_rows = numbered ? (placed_rows.first < 0 || placed_rows.limit > style->grid_row_count) :
+                                    lines > style->grid_row_count;
+    if (implicit_rows) for (int j = 0; j < style->grid_auto_row_count; ++j)
+        if (style->grid_auto_rows[j] == SB_GRID_AUTO) plan->content_rows = true;
     if (grid_axis_init(f->layout, &plan->x, columns, numbered ? -placed_columns.first : 0) ||
         grid_column_bases(f, container, lines, &plan->x, numbered, cells))
         return -1;

@@ -1302,16 +1302,122 @@ static void automatic_content_dense_holes(int dense, int fixed) {
     sb_view_destroy(view);
 }
 
+/* Explicit implicit-row patterns, compared with Chrome in sparse and dense flow. */
+static void automatic_content_patterns(int dense, int pattern, int variable) {
+    const char *patterns[] = {"auto", "20px auto", "auto 20px"};
+    char html[1100];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:10px 10px 10px;--rows:%s;grid-auto-rows:%s;"
+        "column-gap:2px;row-gap:4px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px'></div><div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", patterns[pattern], variable ? "var(--rows)" : patterns[pattern]);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int xs[2][5] = {{24,0,12,12,0}, {24,0,12,0,12}};
+    const int ys[3][2][5] = {{{0,47,0,47,84}, {0,0,0,52,52}},
+                             {{0,24,0,24,84}, {0,0,0,24,24}},
+                             {{0,60,0,60,84}, {0,0,0,60,60}}};
+    const int total[3][2] = {{144,130}, {144,104}, {144,120}};
+    const int heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            if (box->x != xs[dense][j]*z || box->y != ys[pattern][dense][j]*z)
+                fprintf(stderr, "pattern %d dense %d z%d %s at %d,%d expected %d,%d\n",
+                        pattern,dense,z,ids[j],box->x,box->y,xs[dense][j]*z,ys[pattern][dense][j]*z);
+            assert(box->x == xs[dense][j]*z && box->y == ys[pattern][dense][j]*z &&
+                   box->w == 10*z && box->h == heights[j]*z);
+        }
+        assert(fill(view,"g")->w == 34*z && fill(view,"g")->h == total[pattern][dense]*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void automatic_pattern_unit_items(void) {
+    const char html[] = "<style>body{margin:0}#g{display:grid;width:max-content;"
+        "grid-template-columns:10px 10px 10px;grid-auto-rows:20px auto;"
+        "column-gap:2px;row-gap:4px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='height:80px'></div><div id=b style='height:20px'></div>"
+        "<div id=c style='height:30px'></div><div id=d style='height:10px'></div>"
+        "<div id=e style='height:60px'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, sizeof html - 1) && !sb_view_layout(view, 320));
+    const int x[] = {0,12,24,0,12}, y[] = {0,0,0,24,24}, h[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            assert(box->x == x[j]*z && box->y == y[j]*z && box->w == 10*z && box->h == h[j]*z);
+        }
+        assert(fill(view,"g")->w == 34*z && fill(view,"g")->h == 84*z);
+    }
+    sb_view_destroy(view);
+}
+
+/* Unsupported span sizing families must remain safe on the fallback path. */
+static void automatic_pattern_boundaries(void) {
+    const char *styles[] = {"row-gap:5%;", "grid-template-rows:repeat(8,10px);"};
+    for (int i = 0; i < 2; ++i) {
+        char html[1200];
+        int n = snprintf(html, sizeof html,
+            "<style>body{margin:0}#g{display:grid;grid-template-columns:10px;"
+            "grid-auto-rows:20px auto;%sbackground:red}#g>div{background:blue}</style><div id=g>"
+            "<div style='grid-row:span 2;height:80px'></div><div></div><div></div><div></div>"
+            "<div></div><div></div><div></div><div></div><div></div><div></div></div>", styles[i]);
+        assert(n > 0 && (size_t)n < sizeof html);
+        sb_view *view = sb_view_create(measure, NULL, NULL);
+        assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+        assert(!sb_view_set_zoom(view, 200));
+        sb_view_destroy(view);
+    }
+}
+
+/* A leading implicit track uses the end of the auto-row pattern. */
+static void automatic_pattern_leading(void) {
+    const char html[] = "<style>body{margin:0}#g{display:grid;width:max-content;"
+        "grid-template-columns:10px 10px 10px;grid-template-rows:10px;grid-auto-rows:20px auto;"
+        "column-gap:2px;row-gap:4px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:-3 / span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px'></div><div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, sizeof html - 1) && !sb_view_layout(view, 320));
+    const int x[] = {24,0,12,12,0}, y[] = {0,0,70,0,70}, h[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            assert(box->x == x[j]*z && box->y == y[j]*z && box->w == 10*z && box->h == h[j]*z);
+        }
+        assert(fill(view,"g")->w == 34*z && fill(view,"g")->h == 104*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
     leading_default_auto(0);
     leading_default_auto(1);
+    automatic_pattern_leading();
+    automatic_pattern_unit_items();
+    automatic_pattern_boundaries();
     automatic_major_content_rows(0);
     automatic_major_content_rows(1);
     for (int fixed = 0; fixed < 2; ++fixed)
         for (int dense = 0; dense < 2; ++dense) automatic_content_dense_holes(dense, fixed);
+    for (int pattern = 0; pattern < 3; ++pattern)
+        for (int dense = 0; dense < 2; ++dense)
+            for (int v = 0; v < 2; ++v) automatic_content_patterns(dense, pattern, v);
     for (int transpose = 0; transpose < 2; ++transpose)
         for (int major = 0; major < 2; ++major) leading_boundary(transpose, major);
     for (int transpose = 0; transpose < 2; ++transpose)
