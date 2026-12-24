@@ -3808,35 +3808,104 @@ static void media_space(const char **p) {
     while (ws(**p))
         ++*p;
 }
-static int media_feature(const char **cursor, int width, int zoom, int *matched) {
+typedef enum { MEDIA_LT = -2, MEDIA_LE = -1, MEDIA_EQ = 0, MEDIA_GE = 1, MEDIA_GT = 2 } media_op;
+
+/* Width accepts absolute lengths and unitless zero. Negative thresholds
+ * remain valid comparisons even though viewport width itself is nonnegative. */
+static int media_length(const char **cursor, int64_t *num, int64_t *den) {
     const char *p = *cursor;
-    if (*p++ != '(')
-        return 0;
-    media_space(&p);
-    int op;
-    if (css_word(&p, "min-width"))
-        op = 1;
-    else if (css_word(&p, "max-width"))
-        op = -1;
-    else if (css_word(&p, "width"))
-        op = 0;
-    else
-        return 0;
-    media_space(&p);
-    if (*p++ != ':')
-        return 0;
-    media_space(&p);
-    if (*p == '+') ++p;
-    int64_t num, den;
-    if (!sb_css_absolute(&p, INT_MAX, &num, &den)) return 0;
-    media_space(&p);
-    if (*p++ != ')' || zoom <= 0) return 0;
-    /* Compare whole parts first so only fractional remainders need
-     * cross-multiplication, even for a maximal viewport and zoom. */
+    int sign = 1;
+    if (*p == '+' || *p == '-') {
+        if (*p == '-') sign = -1;
+        ++p;
+    }
+    const char *end = p;
+    if (sb_css_absolute(&end, INT_MAX, num, den)) {
+        *num *= sign;
+        *cursor = end;
+        return 1;
+    }
+    /* CSS permits unitless zero, including a decimal fraction of zeroes. */
+    bool digits = false;
+    while (*p == '0') { digits = true; ++p; }
+    if (*p == '.') {
+        ++p;
+        if (*p != '0') return 0;
+        while (*p == '0') { digits = true; ++p; }
+    }
+    if (!digits) return 0;
+    *num = 0;
+    *den = 1;
+    *cursor = p;
+    return 1;
+}
+static int media_operator(const char **cursor, media_op *op) {
+    const char *p = *cursor;
+    if (*p == '=') { *op = MEDIA_EQ; ++p; }
+    else if (*p == '<' || *p == '>') {
+        bool less = *p++ == '<';
+        bool inclusive = *p == '=';
+        if (inclusive) ++p;
+        *op = less ? (inclusive ? MEDIA_LE : MEDIA_LT) : (inclusive ? MEDIA_GE : MEDIA_GT);
+    } else return 0;
+    *cursor = p;
+    return 1;
+}
+static bool media_compare(int comparison, media_op op) {
+    return op == MEDIA_LT ? comparison < 0 : op == MEDIA_LE ? comparison <= 0 :
+           op == MEDIA_GT ? comparison > 0 : op == MEDIA_GE ? comparison >= 0 : comparison == 0;
+}
+static int media_width_comparison(int width, int zoom, int64_t num, int64_t den) {
+    if (num < 0) return 1;
     int64_t viewport = (int64_t)width * 100;
     int64_t delta = viewport / zoom - num / den;
     if (!delta) delta = (viewport % zoom) * den - (num % den) * zoom;
-    *matched = width > 0 && (op > 0 ? delta >= 0 : op < 0 ? delta <= 0 : delta == 0);
+    return delta < 0 ? -1 : delta > 0 ? 1 : 0;
+}
+static int media_feature(const char **cursor, int width, int zoom, int *matched) {
+    const char *p = *cursor;
+    if (*p++ != '(' || zoom <= 0) return 0;
+    media_space(&p);
+    bool minimum = css_word(&p, "min-width"), maximum = false, feature = false;
+    if (!minimum) maximum = css_word(&p, "max-width");
+    if (!minimum && !maximum) feature = css_word(&p, "width");
+    int64_t num, den;
+    media_op op;
+    bool result;
+    if (minimum || maximum || feature) {
+        media_space(&p);
+        if (feature && *p == ')') {
+            result = width > 0;
+        } else {
+            if (*p == ':') {
+                ++p;
+                op = minimum ? MEDIA_GE : maximum ? MEDIA_LE : MEDIA_EQ;
+            } else if (minimum || maximum || !media_operator(&p, &op)) return 0;
+            media_space(&p);
+            if (!media_length(&p, &num, &den)) return 0;
+            result = media_compare(media_width_comparison(width, zoom, num, den), op);
+            media_space(&p);
+        }
+    } else {
+        if (!media_length(&p, &num, &den)) return 0;
+        media_space(&p);
+        if (!media_operator(&p, &op)) return 0;
+        media_space(&p);
+        if (!css_word(&p, "width")) return 0;
+        result = media_compare(-media_width_comparison(width, zoom, num, den), op);
+        media_space(&p);
+        if (*p != ')') {
+            media_op second;
+            if (!media_operator(&p, &second) || op == MEDIA_EQ || second == MEDIA_EQ ||
+                (op < 0) != (second < 0)) return 0;
+            media_space(&p);
+            if (!media_length(&p, &num, &den)) return 0;
+            result &= media_compare(media_width_comparison(width, zoom, num, den), second);
+            media_space(&p);
+        }
+    }
+    if (*p++ != ')') return 0;
+    *matched = width > 0 && result;
     *cursor = p;
     return 1;
 }
