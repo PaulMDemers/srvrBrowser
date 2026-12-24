@@ -45,11 +45,16 @@ static int run_case(const char *source, const char *selector, int occurrence, in
             element += strlen(selector);
     }
     const char *end = element;
-    for (int i = 0; i < children + 2; ++i) { /* children, nested fixed-width div, grid */
-        end = strstr(end, "</div>");
-        assert(end);
-        end += strlen("</div>");
-    }
+    /* Count nested divs in these upstream fragments. Some items contain
+     * an extra fixed-width child, others contain only text. */
+    int depth = 0;
+    do {
+        const char *open = strstr(end, "<div");
+        const char *close = strstr(end, "</div>");
+        assert(close);
+        if (open && open < close) { ++depth; end = open + 4; }
+        else { --depth; end = close + 6; }
+    } while (depth > 0);
     const char support[] = "<style>.grid{display:grid}.sizedToGridArea{font-size:10px;line-height:10px;"
                            "width:100%;height:100%}.firstRowFirstColumn{grid-column:1;grid-row:1}"
                            ".firstRowSecondColumn{grid-column:2;grid-row:1}</style>";
@@ -111,9 +116,13 @@ int main(int argc, char **argv) {
     errors += run_case(source, mixed, 2, 400, 4, c);
     errors += run_case(source, "<div class=\"grid gridWithIntrinsicSizeBiggerThanFlex\"", 0, 220, 2, half);
     errors += run_case(source, "<div class=\"grid gridShrinkBelowItemsIntrinsicSize\"", 0, 120, 2, zero);
+    const char *maximum = "<div class=\"grid gridMaxMaxContent\"";
+    errors += run_case(source, maximum, 0, 10, 2, (int[]){10, 10});
+    errors += run_case(source, maximum, 1, 40, 2, (int[]){30, 10});
+    errors += run_case(source, maximum, 2, 110, 2, (int[]){50, 60});
     if (errors)
         fprintf(stderr, "%d WPT flexible column geometry mismatches\n", errors);
     else
-        puts("WPT flexible column subset: 16 children at 100% and 200%");
+        puts("WPT flexible column subset: 22 children at 100% and 200%");
     return errors ? 1 : 0;
 }

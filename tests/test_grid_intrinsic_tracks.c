@@ -88,12 +88,57 @@ static void minmax(sb_view *v) {
     }
 }
 
+/* Intrinsic maxima cap growth at the longest word or the full line.
+ * A fixed floor can exceed the cap and an auto track takes the surplus. */
+static void intrinsic_caps(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:140px;grid-template-columns:"
+        "minmax(10px,min-content) minmax(10px,max-content) minmax(40px,max-content) auto;"
+        "grid-template-columns:minmax(10px,min-contentX)}#g.tight{width:70px}"
+        "#g>div{background:green}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b>aaa bb</div>"
+        "<div id=c>aaa bb</div><div id=d></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), pass == 1 ? "tight" : "", NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *a = fill(v, "a"), *b = fill(v, "b"), *c = fill(v, "c");
+            assert(a->w == 15 * z && b->w == (pass == 1 ? 15 : 30) * z);
+            assert(c->x == a->w + b->w && c->w == 40 * z);
+            if (pass != 1) assert(fill(v, "d")->w == 55 * z);
+        }
+    }
+}
+
+/* A stretched item's maximum applies after its track resolves. A
+ * short row can shrink the box and a tall row can grow it up to the cap. */
+static void measured_height(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:50px;height:30px;row-gap:4px;"
+        "grid-template-rows:minmax(0px,max-content) 10px}"
+        "#g.tall{height:90px;grid-template-rows:minmax(40px,min-content) 10px}"
+        "#a{max-height:25px;background:green}#b{background:blue}</style>"
+        "<div id=g><div id=a><div style='height:46px'></div></div><div id=b></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), pass == 1 ? "tall" : "", NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            assert(fill(v, "a")->h == (pass == 1 ? 25 : 16) * z);
+            assert(fill(v, "b")->y == (pass == 1 ? 44 : 20) * z);
+        }
+    }
+}
+
 int main(void) {
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v);
     columns(v);
     rows(v);
     minmax(v);
+    intrinsic_caps(v);
+    measured_height(v);
     sb_view_destroy(v);
     puts("intrinsic column and row tracks passed");
     return 0;
