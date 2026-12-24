@@ -114,6 +114,7 @@ sb_script_status js_realm_flush(sb_script_realm *realm);
 sb_script_status js_realm_enter(sb_script_realm *realm, void (*task)(program *, void *),
                                 void *context, js_exception *reported, sb_script_result *result);
 bool js_host_object(program *p, size_t host_id, size_t offset, js_value *out);
+size_t js_host_id(js_value value);
 /* Host payloads contain only native data and no pointers to GC objects. */
 void *js_new_host_payload(program *p, size_t bytes, size_t offset, js_value *out);
 void *js_host_payload(js_value base);

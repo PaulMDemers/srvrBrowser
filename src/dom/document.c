@@ -334,6 +334,10 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         return true;
     }
     if (id == 1) {
+        if (js_matches(p, offset, length, "parentElement")) {
+            *out = (js_value){.kind = SB_SCRIPT_NULL};
+            return true;
+        }
         if (js_matches(p, offset, length, "documentElement") ||
             js_matches(p, offset, length, "firstElementChild") ||
             js_matches(p, offset, length, "lastElementChild"))
@@ -348,6 +352,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
     if (js_matches(p, offset, length, "querySelector")) method = DOM_QUERY_SELECTOR;
     if (js_matches(p, offset, length, "querySelectorAll")) method = DOM_QUERY_ALL;
+    if (js_matches(p, offset, length, "contains")) method = DOM_NODE_CONTAINS;
     if (id >= 2 && js_matches(p, offset, length, "matches")) method = DOM_MATCHES;
     if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
@@ -366,6 +371,13 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     size_t index = id - 2;
     const sb_node *node = &document(p)->nodes[index];
     if (node->tag) {
+        if (js_matches(p, offset, length, "parentElement")) {
+            if (!index) { *out = (js_value){.kind = SB_SCRIPT_NULL}; return true; }
+            size_t parent = node->parent;
+            if (parent >= document(p)->count || !document(p)->nodes[parent].tag)
+                return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document parent");
+            return js_host_object(p, parent + 2, offset, out);
+        }
         if (js_matches(p, offset, length, "firstElementChild"))
             return element_traversal(p, index, offset, ELEMENT_FIRST, 0, out);
         if (js_matches(p, offset, length, "lastElementChild"))
@@ -1075,8 +1087,44 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
     return true;
 }
 
+/* Both receiver and argument must be document/element wrappers from this
+ * realm. Parent links are walked rather than assuming array order. */
+static bool node_contains(program *p, js_value callee, const js_value *args, size_t argc,
+                          size_t offset, js_value *out) {
+    size_t receiver = callee.receiver;
+    if (receiver != 1 && (receiver < 2 || receiver >= CHILDREN_BASE ||
+        receiver - 2 >= document(p)->count || !document(p)->nodes[receiver - 2].tag))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid Node receiver");
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing Node argument");
+    bool result = false;
+    if (args[0].kind != SB_SCRIPT_NULL && args[0].kind != SB_SCRIPT_UNDEFINED) {
+        size_t target = js_host_id(args[0]);
+        if (target == 1) result = receiver == 1;
+        else {
+            if (target < 2 || target >= CHILDREN_BASE || target - 2 >= document(p)->count ||
+                !document(p)->nodes[target - 2].tag)
+                return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a Node or null");
+            size_t cursor = target - 2, visited = 0;
+            for (;;) {
+                if (!js_step(&p->s, offset)) return false;
+                const sb_document *doc = document(p);
+                if (cursor >= doc->count || ++visited > doc->count)
+                    return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document parent links");
+                if ((receiver == 1 && cursor == 0) || (receiver >= 2 && cursor == receiver - 2)) {
+                    result = true; break;
+                }
+                if (!cursor) break;
+                cursor = doc->nodes[cursor].parent;
+            }
+        }
+    }
+    *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = result};
+    return true;
+}
+
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
+    if (callee.method == DOM_NODE_CONTAINS) return node_contains(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CHILDREN_NAMED_ITEM) return children_named_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CHILDREN_ITEM) return children_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_NODELIST_ITEM) return node_list_item(p, callee, args, argc, offset, out);

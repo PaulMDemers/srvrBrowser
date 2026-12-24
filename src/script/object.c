@@ -52,6 +52,10 @@ bool js_host_object(program *p, size_t host_id, size_t offset, js_value *out) {
     return true;
 }
 
+size_t js_host_id(js_value value) {
+    return value.kind == SB_SCRIPT_OBJECT && value.object ? value.object->host_id : 0;
+}
+
 void *js_new_host_payload(program *p, size_t bytes, size_t offset, js_value *out) {
     if (bytes > SIZE_MAX - sizeof(host_payload)) {
         js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "host payload too large");
