@@ -54,7 +54,8 @@ static const char script_template[] =
     "function failedFlatMap(){return Array.from(saved).flatMap(failEach);}"
     "function hugeMapped(v){v.className='item wide';return Array(4294967295);}"
     "function failedFlatMapLimit(){return [saved[0]].flatMap(hugeMapped);}"
-    "function failedFromMap(){return Array.from(saved,failEach);}";
+    "function failedFromMap(){return Array.from(saved,failEach);}"
+    "function failedNodeList(){return saved.forEach(failEach);}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -141,7 +142,8 @@ static void run(const char *label, const char *widen, const char *restore) {
         !strcmp(label, "array find") || !strcmp(label, "array findIndex") ||
         !strcmp(label, "array findLast") || !strcmp(label, "array findLastIndex") ||
         !strcmp(label, "array reduce") || !strcmp(label, "array reduceRight") ||
-        !strcmp(label, "array flatMap") || !strcmp(label, "array from mapper")) {
+        !strcmp(label, "array flatMap") || !strcmp(label, "array from mapper") ||
+        !strcmp(label, "nodelist forEach")) {
         const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
                            !strcmp(label, "array splice") ? "failedSplice" :
                            !strcmp(label, "array flat") ? "failedFlat" :
@@ -158,7 +160,8 @@ static void run(const char *label, const char *widen, const char *restore) {
                            !strcmp(label, "array findLastIndex") ? "failedFindLastIndex" :
                            !strcmp(label, "array reduce") ? "failedReduce" :
                            !strcmp(label, "array reduceRight") ? "failedReduceRight" :
-                           !strcmp(label, "array flatMap") ? "failedFlatMap" : "failedFromMap";
+                           !strcmp(label, "array flatMap") ? "failedFlatMap" :
+                           !strcmp(label, "array from mapper") ? "failedFromMap" : "failedNodeList";
         sb_script_result failure = {0};
         sb_script_status expected = (!strcmp(label, "array forEach") || !strcmp(label, "array map") ||
                                      !strcmp(label, "array filter") || !strcmp(label, "array some") ||
@@ -166,7 +169,7 @@ static void run(const char *label, const char *widen, const char *restore) {
                                      !strcmp(label, "array findIndex") || !strcmp(label, "array findLast") ||
                                      !strcmp(label, "array findLastIndex") || !strcmp(label, "array reduce") ||
                                      !strcmp(label, "array reduceRight") || !strcmp(label, "array flatMap") ||
-                                     !strcmp(label, "array from mapper")) ?
+                                     !strcmp(label, "array from mapper") || !strcmp(label, "nodelist forEach")) ?
                                     SB_SCRIPT_UNCAUGHT : SB_SCRIPT_LIMIT;
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == expected);
         sb_script_result_dispose(&failure);
@@ -350,6 +353,7 @@ int main(void) {
                              "saved[0].className=n[0];saved[1].className=n[1];",
         "let n=Array.from(saved,initialName);"
         "saved[0].className=n[0];saved[1].className=n[1];");
+    run("nodelist forEach", "saved.forEach(markWide);", "saved['forEach'](markInitial);");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"

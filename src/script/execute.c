@@ -78,7 +78,8 @@ static bool invoke(program *p, const instruction *code) {
         js_value result;
         bool from_map = callee.method == JS_INTRINSIC_ARRAY_FROM && code->argc > 1 &&
                         caller->stack[base + 2].kind != SB_SCRIPT_UNDEFINED;
-        if (from_map || callee.method == JS_INTRINSIC_ARRAY_FOR_EACH || callee.method == JS_INTRINSIC_ARRAY_MAP ||
+        bool node_list = callee.method == JS_INTRINSIC_NODELIST_FOR_EACH;
+        if (from_map || node_list || callee.method == JS_INTRINSIC_ARRAY_FOR_EACH || callee.method == JS_INTRINSIC_ARRAY_MAP ||
             callee.method == JS_INTRINSIC_ARRAY_FILTER || callee.method == JS_INTRINSIC_ARRAY_SOME ||
             callee.method == JS_INTRINSIC_ARRAY_EVERY || callee.method == JS_INTRINSIC_ARRAY_FIND ||
             callee.method == JS_INTRINSIC_ARRAY_FIND_INDEX || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST ||
@@ -87,8 +88,11 @@ static bool invoke(program *p, const instruction *code) {
             bool reduce = callee.method == JS_INTRINSIC_ARRAY_REDUCE || callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT;
             js_value array = from_map ? caller->stack[base + 1] :
                 (js_value){.kind = SB_SCRIPT_OBJECT, .object = callee.object};
-            if (!from_map && (!callee.object_receiver || !js_is_array(array)))
+            if (!from_map && !node_list && (!callee.object_receiver || !js_is_array(array)))
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid array receiver");
+            if (node_list && (!callee.object_receiver || !p->host.static_node_list ||
+                              !p->host.static_node_list(array) || !p->host.indexed_length || !p->host.read_index))
+                return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid NodeList receiver");
             size_t callback = base + (from_map ? 2 : 1);
             if ((!from_map && !code->argc) || caller->stack[callback].kind != SB_SCRIPT_FUNCTION)
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "callback is not callable");
@@ -97,6 +101,7 @@ static bool invoke(program *p, const instruction *code) {
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported callback thisArg");
             bool from_indexed = false;
             uint32_t source_length = 0;
+            if (node_list && !p->host.indexed_length(p, array, code->offset, &source_length)) return false;
             if (from_map && !js_is_array(array) && array.kind != SB_SCRIPT_STRING) {
                 size_t id = js_host_id(array);
                 if (!id || !p->host.indexed_length || !p->host.read_index)
@@ -115,7 +120,7 @@ static bool invoke(program *p, const instruction *code) {
                          .frame_bytes = sizeof(*iteration), .pc = SIZE_MAX};
             iteration->method = callee.method;
             iteration->from_indexed = from_indexed;
-            iteration->length = from_map ? source_length : js_array_length(array);
+            iteration->length = (from_map || node_list) ? source_length : js_array_length(array);
             if (callee.method == JS_INTRINSIC_ARRAY_FIND_LAST || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX ||
                 callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT)
                 iteration->index = iteration->length;
@@ -436,7 +441,10 @@ static bool execute(program *p) {
                 index = iteration->index++;
             } else {
                 index = reverse ? --iteration->index : iteration->index++;
-                if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
+                if (iteration->method == JS_INTRINSIC_NODELIST_FOR_EACH) {
+                    present = true;
+                    if (!p->host.read_index(p, offset, js_host_id(f->stack[0]), f->stack[0], index, &value)) return false;
+                } else if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
             }
             if (!present && iteration->method != JS_INTRINSIC_ARRAY_FIND &&
                 iteration->method != JS_INTRINSIC_ARRAY_FIND_INDEX &&

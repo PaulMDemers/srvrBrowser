@@ -426,6 +426,14 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bo
     if (base.kind == SB_SCRIPT_OBJECT && base.object->host_id && p->host.read_index) {
         if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
         js_string *str = converted.string;
+        if (p->host.static_node_list && p->host.static_node_list(base) &&
+            array_method_key(str) == JS_INTRINSIC_ARRAY_FOR_EACH) {
+            *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
+                              .method = JS_INTRINSIC_NODELIST_FOR_EACH, .instance = JS_INTRINSIC_NODELIST_FOR_EACH};
+            if (bind_method) { out->object_receiver = true; out->object = base.object; }
+            js_release(p, converted);
+            return true;
+        }
         bool handled = false;
         if (p->host.read_key) {
             bool ok = p->host.read_key(p, offset, base.object->host_id, str, out, &handled);

@@ -83,7 +83,8 @@ enum { JS_INTRINSIC_ARRAY_UNSHIFT = 42, JS_INTRINSIC_ARRAY_TO_SPLICED = 43, JS_I
        JS_INTRINSIC_ARRAY_EVERY = 53, JS_INTRINSIC_ARRAY_FIND = 54,
        JS_INTRINSIC_ARRAY_FIND_INDEX = 55, JS_INTRINSIC_ARRAY_FIND_LAST = 56,
        JS_INTRINSIC_ARRAY_FIND_LAST_INDEX = 57, JS_INTRINSIC_ARRAY_REDUCE = 58,
-       JS_INTRINSIC_ARRAY_REDUCE_RIGHT = 59, JS_INTRINSIC_ARRAY_FLAT_MAP = 60 };
+       JS_INTRINSIC_ARRAY_REDUCE_RIGHT = 59, JS_INTRINSIC_ARRAY_FLAT_MAP = 60,
+       JS_INTRINSIC_NODELIST_FOR_EACH = 61 };
 
 typedef struct program program;
 typedef struct js_host {
@@ -102,6 +103,7 @@ typedef struct js_host {
     bool (*read_index)(program *p, size_t offset, size_t id, js_value base, uint32_t index, js_value *out);
     bool (*indexed_length)(program *p, js_value base, size_t offset, uint32_t *out);
     bool (*iterable_length)(program *p, js_value base, size_t offset, uint32_t *out);
+    bool (*static_node_list)(js_value base);
     bool (*write)(program *p, const instruction *key, size_t id, js_value value);
     bool (*write_key)(program *p, size_t offset, size_t id, const js_string *key,
                       js_value value, bool *handled);
