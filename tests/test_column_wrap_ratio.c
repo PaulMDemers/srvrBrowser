@@ -654,11 +654,13 @@ static int run_indefinite_nested(int mode, int zoom, int density) {
         "</style><div id=g><div id=item><a href=target></a></div></div>");
     else snprintf(html,sizeof html,"<!doctype html><style>body{margin:0;background:white}"
         "#g{display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
-        "align-items:flex-start;background:red}#item{aspect-ratio:1;height:50px;"
+        "align-items:flex-start;background:red;%s}#item{aspect-ratio:1;height:50px;"
         "min-height:10%%;max-height:50%%;flex:0 1 auto;background:green;%s}"
         "a{display:block;width:%d%%;height:10px;background:blue}</style>"
         "<div id=g><div id=item><a href=target></a></div></div>",
-        mode==1 ? "overflow:hidden" : "", mode==1 ? 200 : 100);
+        mode==6 ? "overflow:hidden" : "",
+        mode==1 ? "overflow:hidden" : mode==4 ? "overflow:clip" : mode==5 ? "overflow:visible" : "",
+        mode==1 || mode==3 || mode==4 || mode==5 || mode==6 ? 200 : 100);
     sb_view *view=sb_srvrui_create(NULL);
     if(!view || sb_view_load_html(view,html,strlen(html)) || sb_view_set_zoom(view,zoom*100) ||
        sb_view_layout(view,120*zoom)){if(view)sb_view_destroy(view);return 1;}
@@ -674,7 +676,8 @@ static int run_indefinite_nested(int mode, int zoom, int density) {
     size_t errors=0;
     for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
         int dx=x/density/zoom,dy=y/density/zoom;
-        int linked=mode==2 ? dx>=2 && dx<7 && dy>=2 && dy<7 : dx<50 && dy<10;
+        int linked=mode==2 ? dx>=2 && dx<7 && dy>=2 && dy<7 :
+                   dx<((mode==3 || mode==5) ? 100 : 50) && dy<10;
         int border=mode==2 && dx<84 && dy<44 && (dx<2 || dy<2 || dx>=82 || dy>=42);
         uint32_t expected=x>=width*density ? 0xaaaaaaaa : linked ? 0x0000ff : border ? 0 :
             dx<(mode==2 ? 84 : 50) && dy<(mode==2 ? 44 : 50) ? 0x008000 :
@@ -870,6 +873,42 @@ static int run_nested_edge_cap(int mode, int zoom, int density) {
         if(density==1 && x<width && sb_view_link_at(view,x,y))errors++;
     }
     printf("nested-edge-cap mode=%d zoom=%d density=%d %s errors=%zu\n",mode,zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
+static int run_inline_overflow_overlap(int clipped, int zoom, int density) {
+    char html[768];
+    snprintf(html,sizeof html,"<!doctype html><style>body{margin:0;background:white}"
+        "#g{display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
+        "align-items:flex-start;background:red}.item{aspect-ratio:1;height:50px;min-height:0;"
+        "flex:0 1 auto;background:green;%s}a{display:block;width:100%%;height:80px;background:blue}"
+        ".next{aspect-ratio:1;height:50px;min-height:0;flex:0 1 auto;background:yellow}</style>"
+        "<div id=g><div class=item><a href=target></a></div><div class=next></div></div>",
+        clipped ? "overflow:hidden" : "");
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,strlen(html)) || sb_view_set_zoom(view,zoom*100) ||
+       sb_view_layout(view,70*zoom)){if(view)sb_view_destroy(view);return 1;}
+    int width=70*zoom,height=105*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;
+        int linked=dx<50 && dy<50;
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : linked ? 0x0000ff :
+            dx<50 && dy>=50 && dy<100 ? 0xffff00 : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width){size_t hit=sb_view_link_at(view,x,y);
+            if(linked ? (!hit || strcmp(sb_view_link_href(view,hit),"target")) : hit!=0)errors++;
+        }
+    }
+    printf("inline-overflow-overlap clipped=%d zoom=%d density=%d %s errors=%zu\n",clipped,zoom,density,errors ? "FAIL" : "PASS",errors);
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
@@ -1074,7 +1113,8 @@ int main(void) {
         for(int mode=0;mode<2;mode++)failures+=run_intrinsic_cross_expand(mode,zoom,density);
         for(int mode=0;mode<5;mode++)failures+=run_indefinite_ratio(mode,zoom,density);
         for(int mode=0;mode<4;mode++)failures+=run_auto_min_edges(mode,zoom,density);
-        for(int mode=0;mode<3;mode++)failures+=run_indefinite_nested(mode,zoom,density);
+        for(int mode=0;mode<7;mode++)failures+=run_indefinite_nested(mode,zoom,density);
+        for(int mode=0;mode<2;mode++)failures+=run_inline_overflow_overlap(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_nested_intrinsic_width(mode,zoom,density);
         for(int mode=0;mode<2;mode++)failures+=run_collapsed_nested_width(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_cyclic_percent_child(mode,zoom,density);

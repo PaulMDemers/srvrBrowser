@@ -5974,9 +5974,13 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
      * containing floats must not clip their visible descendants. */
     bool document_box = !node || (!doc->nodes[node].parent && doc->nodes[node].tag &&
                                   !strcmp(doc->nodes[node].tag, "body"));
+    bool inline_column_item = parent && doc->nodes[node].parent == parent->block &&
+                              doc->nodes[parent->block].style.display == SB_INLINE_BLOCK &&
+                              doc->nodes[parent->block].style.flex_row &&
+                              doc->nodes[parent->block].style.flex_column;
     l->commands[clip].overflow_visible = !style->clip_overflow &&
         (document_box || style->visible_overflow || style->flex_row || style->grid ||
-         style->display == SB_INLINE_BLOCK);
+         style->display == SB_INLINE_BLOCK || inline_column_item);
     l->commands[clip].clip_inset = style->clip_overflow ? border[0] : border[0] + padding[0];
     if (add(l, box_x, border[3], &f.padding_x) || add(l, box_y, border[0], &f.padding_y) ||
         add(l, inner_width, padding_width, &f.padding_width)) return -1;
