@@ -399,9 +399,9 @@ static bool execute(program *p) {
                 cell *cursor = storage(p, &p->bindings[code->for_of.cursor]);
                 cell *binding = storage(p, &p->bindings[code->for_of.binding]);
                 if (!source->initialized || !cursor->initialized || cursor->value.kind != SB_SCRIPT_NUMBER)
-                    return js_fail(&p->s, SB_SCRIPT_INVALID, code->offset, "invalid array iterator");
+                    return js_fail(&p->s, SB_SCRIPT_INVALID, code->offset, "invalid iterator");
                 bool has; js_value value;
-                if (!js_array_iteration_next(p, source->value, (uint32_t)cursor->value.number,
+                if (!js_iteration_next(p, source->value, (uint32_t)cursor->value.number,
                                              code->offset, &has, &value)) return false;
                 if (!has) { f->pc = code->for_of.target; break; }
                 cursor->value.number += 1;
