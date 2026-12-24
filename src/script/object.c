@@ -395,6 +395,11 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bo
     if (base.kind == SB_SCRIPT_OBJECT && base.object->host_id && p->host.read_index) {
         if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
         js_string *str = converted.string;
+        bool handled = false;
+        if (p->host.read_key) {
+            bool ok = p->host.read_key(p, offset, base.object->host_id, str, out, &handled);
+            if (!ok || handled) { js_release(p, converted); return ok; }
+        }
         uint32_t index = 0;
         bool valid = str->length && (str->length == 1 || str->units[0] != '0');
         for (size_t i = 0; valid && i < str->length; ++i) {

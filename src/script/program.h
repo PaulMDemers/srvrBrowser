@@ -88,6 +88,8 @@ typedef struct js_host {
     sb_script_status (*flush)(program *p);
     bool (*read)(program *p, const instruction *key, size_t id, js_value base,
                  void *payload, js_value *out);
+    bool (*read_key)(program *p, size_t offset, size_t id, const js_string *key,
+                     js_value *out, bool *handled);
     bool (*read_index)(program *p, size_t offset, size_t id, js_value base, uint32_t index, js_value *out);
     bool (*indexed_length)(program *p, js_value base, size_t offset, uint32_t *out);
     bool (*iterable_length)(program *p, js_value base, size_t offset, uint32_t *out);

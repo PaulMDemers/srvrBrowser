@@ -298,8 +298,39 @@ static bool collection_read(program *p, size_t id, size_t offset, element_walk m
     return true;
 }
 
+/* Match a UTF-8 attribute name to a computed UTF-16 dataset property,
+ * transforming ASCII dash-lowercase pairs without allocating another key. */
+static bool dataset_key_match(program *p, const unsigned char *name, const js_string *key,
+                              size_t offset, bool *equal) {
+    size_t i = 0, j = 0, scalars = 0;
+    *equal = false;
+    while (name[i]) {
+        if (!(scalars++ % 64) && !js_step(&p->s, offset)) return false;
+        uint32_t cp;
+        if (name[i] == '-' && name[i+1] >= 'a' && name[i+1] <= 'z') {
+            cp = name[i+1] - ('a' - 'A');
+            i += 2;
+        } else {
+            size_t available = 0, used = 0;
+            while (available < 4 && name[i+available]) ++available;
+            if (!js_utf8_next((const char *)name+i, available, &used, &cp))
+                return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid attribute name");
+            i += used;
+        }
+        if (cp > 0xffff) {
+            cp -= 0x10000;
+            if (j >= key->length || key->units[j++] != 0xd800 + (cp >> 10)) return true;
+            cp = 0xdc00 + (cp & 0x3ff);
+        }
+        if (j >= key->length || key->units[j++] != cp) return true;
+    }
+    *equal = j == key->length;
+    return true;
+}
+
 /* HTML data-* names map ASCII dash-lowercase pairs to camel case. */
-static bool dataset_read(program *p, size_t index, const instruction *key, js_value *out) {
+static bool dataset_read(program *p, size_t index, const instruction *key,
+                         const js_string *computed, js_value *out) {
     if (index >= document(p)->count || !document(p)->nodes[index].tag)
         return js_raise(&p->s, SB_SCRIPT_TYPE, key->offset, "invalid dataset");
     const char *wanted = p->s.source + key->offset;
@@ -309,6 +340,12 @@ static bool dataset_read(program *p, size_t index, const instruction *key, js_va
         if (!js_step(&p->s, key->offset)) return false;
         if (strncmp(a->name, "data-", 5)) continue;
         const unsigned char *name = (const unsigned char *)a->name + 5;
+        if (computed) {
+            bool equal;
+            if (!dataset_key_match(p, name, computed, key->offset, &equal)) return false;
+            if (equal) return string_result(p, a->value, index, key->offset, out);
+            continue;
+        }
         size_t i = 0, j = 0; bool equal = true;
         while (name[i]) {
             if (!(i % 64) && !js_step(&p->s, key->offset)) return false;
@@ -321,6 +358,14 @@ static bool dataset_read(program *p, size_t index, const instruction *key, js_va
     }
     *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
     return true;
+}
+
+static bool read_key(program *p, size_t offset, size_t id, const js_string *key,
+                     js_value *out, bool *handled) {
+    *handled = id >= DATASET_BASE && id != SIZE_MAX;
+    if (!*handled) return true;
+    const instruction property = {.offset = offset};
+    return dataset_read(p, id - DATASET_BASE, &property, key, out);
 }
 
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
@@ -358,7 +403,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     size_t offset = key->offset, length = key->name.length;
     unsigned method = 0;
     if (id >= DATASET_BASE && id != SIZE_MAX)
-        return dataset_read(p, id - DATASET_BASE, key, out);
+        return dataset_read(p, id - DATASET_BASE, key, NULL, out);
     if (id >= CHILDREN_BASE && id < CLASSLIST_BASE) {
         if (!collection_valid(p, id))
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection");
@@ -1725,7 +1770,7 @@ sb_script_status sb_script_dom_create(sb_view *view, const char *source, size_t 
     static const js_host host = {
         .global = global, .attach = attach, .detach = detach,
         .valid = valid, .can_eval = can_eval, .running = running, .flush = flush,
-        .read = read_property, .read_index = read_index, .indexed_length = indexed_length,
+        .read = read_property, .read_key = read_key, .read_index = read_index, .indexed_length = indexed_length,
         .iterable_length = indexed_length,
         .write = write_property, .call = call_method
     };
