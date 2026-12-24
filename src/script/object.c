@@ -167,7 +167,7 @@ static bool array_length_key(const js_string *key) {
     return true;
 }
 static void release_field(program *p, property *field) {
-    if (field->value.kind == SB_SCRIPT_STRING) js_release(p, field->value);
+    js_release(p, field->value);
     if (field->dynamic_key)
         js_release(p, (js_value){.kind = SB_SCRIPT_STRING, .string = field->dynamic_key});
     p->live_bytes -= sizeof(*field);
@@ -303,8 +303,39 @@ static js_value array_method_value(unsigned method, js_value base, bool bind) {
     return value;
 }
 
+static unsigned string_method_key(const js_string *key) {
+    static const struct { const char *name; unsigned method; } names[] = {
+        {"at", JS_INTRINSIC_STRING_AT}, {"codePointAt", JS_INTRINSIC_STRING_CODE_POINT_AT}
+    };
+    for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
+        size_t length = strlen(names[n].name), i = 0;
+        if (key->length != length) continue;
+        while (i < length && key->units[i] == (unsigned char)names[n].name[i]) ++i;
+        if (i == length) return names[n].method;
+    }
+    return 0;
+}
+static js_value string_method_value(unsigned method, js_value base, bool bind) {
+    js_value value = {.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
+                      .method = method, .instance = method};
+    if (bind) {
+        value.string_receiver = true;
+        value.string = base.string;
+        return js_retain(value);
+    }
+    return value;
+}
+
 bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bool bind_method, js_value *out) {
     js_value converted;
+    if (base.kind == SB_SCRIPT_STRING) {
+        if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
+        unsigned method = string_method_key(converted.string);
+        js_release(p, converted);
+        if (!method) return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+        *out = string_method_value(method, base, bind_method);
+        return true;
+    }
     if (base.kind == SB_SCRIPT_OBJECT && base.object->host_id && p->host.read_index) {
         if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
         js_string *str = converted.string;
@@ -776,9 +807,17 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
                                   .number = (double)p->functions[base.function].parameters};
                 return true;
             }
-        } else if (base.kind == SB_SCRIPT_STRING && is_length) {
-            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)base.string->length};
-            return true;
+        } else if (base.kind == SB_SCRIPT_STRING) {
+            if (is_length) {
+                *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)base.string->length};
+                return true;
+            }
+            unsigned method = js_matches(p, at, length, "at") ? JS_INTRINSIC_STRING_AT :
+                              js_matches(p, at, length, "codePointAt") ? JS_INTRINSIC_STRING_CODE_POINT_AT : 0;
+            if (method) {
+                *out = string_method_value(method, base, key->token == JS_LPAREN);
+                return true;
+            }
         }
         *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
         return true;

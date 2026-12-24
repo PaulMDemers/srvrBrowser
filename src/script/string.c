@@ -8,12 +8,14 @@
 enum { TEXT_BLOCK = 64 };
 
 js_value js_retain(js_value value) {
-    if (value.kind == SB_SCRIPT_STRING) ++value.string->refs;
+    if (value.kind == SB_SCRIPT_STRING || (value.kind == SB_SCRIPT_FUNCTION && value.string_receiver))
+        ++value.string->refs;
     return value;
 }
 
 void js_release(program *p, js_value value) {
-    if (value.kind != SB_SCRIPT_STRING || --value.string->refs) return;
+    if (value.kind != SB_SCRIPT_STRING && !(value.kind == SB_SCRIPT_FUNCTION && value.string_receiver)) return;
+    if (--value.string->refs) return;
     p->live_bytes -= sizeof(js_string) + value.string->length * sizeof(uint16_t);
     free(value.string);
 }
@@ -30,6 +32,53 @@ js_string *js_create_string(program *p, size_t length, size_t offset) {
         s->length = length;
     }
     return s;
+}
+
+/* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
+bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
+                      size_t offset, js_value *out) {
+    if (!callee.string_receiver || !callee.string)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid string receiver");
+    const js_string *text = callee.string;
+    if (text->length > UINT64_C(9007199254740991))
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+    double index = 0;
+    if (argc) {
+        switch (args[0].kind) {
+            case SB_SCRIPT_NUMBER: index = args[0].number; break;
+            case SB_SCRIPT_BOOLEAN: index = args[0].number != 0; break;
+            case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: break;
+            case SB_SCRIPT_STRING:
+                if (!js_string_number(p, args[0].string, offset, &index)) return false;
+                break;
+            default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+        }
+    }
+    *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    if (isnan(index)) index = 0;
+    else if (isinf(index)) return true;
+    else index = trunc(index);
+    if (callee.method == JS_INTRINSIC_STRING_AT && index < 0) index += (double)text->length;
+    if (index < 0 || index >= (double)text->length) return true;
+    size_t position = (size_t)index;
+    uint16_t first = text->units[position];
+    if (callee.method == JS_INTRINSIC_STRING_AT) {
+        js_string *result = js_create_string(p, 1, offset);
+        if (!result) return false;
+        result->units[0] = first;
+        *out = (js_value){.kind = SB_SCRIPT_STRING, .string = result};
+        return true;
+    }
+    if (callee.method != JS_INTRINSIC_STRING_CODE_POINT_AT)
+        return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid string method");
+    uint32_t codepoint = first;
+    if (first >= 0xd800 && first <= 0xdbff && position + 1 < text->length) {
+        uint16_t second = text->units[position + 1];
+        if (second >= 0xdc00 && second <= 0xdfff)
+            codepoint = UINT32_C(0x10000) + ((uint32_t)(first - 0xd800) << 10) + (second - 0xdc00);
+    }
+    *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = codepoint};
+    return true;
 }
 
 bool js_ascii_string(program *p, const char *text, size_t offset, js_value *out) {

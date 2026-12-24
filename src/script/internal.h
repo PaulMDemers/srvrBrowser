@@ -79,6 +79,7 @@ typedef struct {
     sb_script_kind kind;
     unsigned short method; /* Host method identity when function == SIZE_MAX. */
     bool object_receiver; /* Direct method call on a GC-managed host object. */
+    bool string_receiver; /* Direct intrinsic call retains a primitive string. */
     double number;
     size_t function;
     union {

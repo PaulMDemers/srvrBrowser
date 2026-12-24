@@ -74,7 +74,7 @@ typedef struct {
  * view or its toolkit. */
 /* Reserved internal function IDs are never emitted for script routines. */
 #define JS_INTRINSIC_FUNCTION (SIZE_MAX - 1)
-enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2, JS_INTRINSIC_ARRAY_PUSH = 3, JS_INTRINSIC_ARRAY_POP = 4, JS_INTRINSIC_ARRAY_INCLUDES = 5, JS_INTRINSIC_ARRAY_INDEX_OF = 6, JS_INTRINSIC_ARRAY_SLICE = 7, JS_INTRINSIC_ARRAY_JOIN = 8, JS_INTRINSIC_ARRAY_FROM = 9, JS_INTRINSIC_ARRAY_AT = 10, JS_INTRINSIC_ARRAY_REVERSE = 11, JS_INTRINSIC_ARRAY_CONCAT = 12 };
+enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2, JS_INTRINSIC_ARRAY_PUSH = 3, JS_INTRINSIC_ARRAY_POP = 4, JS_INTRINSIC_ARRAY_INCLUDES = 5, JS_INTRINSIC_ARRAY_INDEX_OF = 6, JS_INTRINSIC_ARRAY_SLICE = 7, JS_INTRINSIC_ARRAY_JOIN = 8, JS_INTRINSIC_ARRAY_FROM = 9, JS_INTRINSIC_ARRAY_AT = 10, JS_INTRINSIC_ARRAY_REVERSE = 11, JS_INTRINSIC_ARRAY_CONCAT = 12, JS_INTRINSIC_STRING_AT = 13, JS_INTRINSIC_STRING_CODE_POINT_AT = 14 };
 
 typedef struct program program;
 typedef struct js_host {
@@ -142,6 +142,7 @@ bool js_is_array(js_value value);
 bool js_iteration_next(program *p, js_value source, uint32_t *index, size_t offset, bool *has, js_value *out);
 bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc, size_t offset, js_value *out);
+bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset);
 bool js_error_object(program *p, sb_script_status status, const char *message,
                      size_t offset, js_value *out);
