@@ -2182,8 +2182,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
     }
     return first;
 }
-/* Attribute names and unquoted values use the existing bounded identifier
- * subset. Unsupported CSS escapes and namespaces reject the selector. */
+/* Attribute selectors share identifier and string escape decoding. */
 static unsigned char ascii_lower(unsigned char c) {
     return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
 }
@@ -2204,18 +2203,50 @@ static bool html_attribute_insensitive(const char *name, size_t length) {
     return false;
 }
 static int style_charge(sb_view *view, sb_style_budget *budget);
-static int attribute_ident_start(const char *s, size_t len) {
-    if (!ident_start(s, len)) return 0;
-    if (*s == '-' && (len < 2 || !ident(s[1]) || (s[1] >= '0' && s[1] <= '9'))) return 0;
+/* Decode escapes into arena storage only when the token actually contains one. */
+static int selector_decode(sb_arena *arena, const char *s, size_t length, bool string,
+                           const char **out, size_t *out_length) {
+    if (!memchr(s, '\\', length)) { *out = s; *out_length = length; return 1; }
+    if (length > (SIZE_MAX - 1) / 3) return -2;
+    char *decoded = sb_alloc(arena, length * 3 + 1);
+    if (!decoded) return -2;
+    size_t i = 0, used = 0;
+    while (i < length) {
+        if (s[i] != '\\') { decoded[used++] = s[i++]; continue; }
+        ++i;
+        unsigned cp = 0;
+        if (i == length) cp = 0xfffd;
+        else if (s[i] == '\n' || s[i] == '\r' || s[i] == '\f') {
+            if (!string) return 0;
+            if (s[i++] == '\r' && i < length && s[i] == '\n') ++i;
+            continue;
+        } else if (hex(s[i]) < 0) { decoded[used++] = s[i++]; continue; }
+        else {
+            int digits = 0, h;
+            while (i < length && digits < 6 && (h = hex(s[i])) >= 0) {
+                cp = cp * 16 + (unsigned)h; ++i; ++digits;
+            }
+            if (i < length && ws(s[i])) {
+                if (s[i++] == '\r' && i < length && s[i] == '\n') ++i;
+            }
+            if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = 0xfffd;
+        }
+        if (cp < 0x80) decoded[used++] = (char)cp;
+        else if (cp < 0x800) { decoded[used++] = (char)(0xc0 | (cp >> 6)); decoded[used++] = (char)(0x80 | (cp & 63)); }
+        else if (cp < 0x10000) { decoded[used++] = (char)(0xe0 | (cp >> 12)); decoded[used++] = (char)(0x80 | ((cp >> 6) & 63)); decoded[used++] = (char)(0x80 | (cp & 63)); }
+        else { decoded[used++] = (char)(0xf0 | (cp >> 18)); decoded[used++] = (char)(0x80 | ((cp >> 12) & 63)); decoded[used++] = (char)(0x80 | ((cp >> 6) & 63)); decoded[used++] = (char)(0x80 | (cp & 63)); }
+    }
+    decoded[used] = 0; *out = decoded; *out_length = used;
     return 1;
 }
+static int selector_name(sb_arena *, const char *, size_t, size_t *, const char **, size_t *);
 static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t *cursor, term *out) {
     size_t i = *cursor + 1;
     while (i < len && ws(s[i])) ++i;
-    size_t name = i;
-    if (!attribute_ident_start(s + i, len - i)) return 0;
-    while (i < len && ident(s[i])) ++i;
-    size_t name_length = i - name;
+    const char *name;
+    size_t name_length;
+    int parsed = selector_name(arena, s, len, &i, &name, &name_length);
+    if (parsed <= 0) return parsed;
     while (i < len && ws(s[i])) ++i;
     attr_op op = ATTR_PRESENT;
     if (i < len && s[i] != ']') {
@@ -2232,26 +2263,28 @@ static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t
             i += 2;
         } else return 0;
     }
-    size_t value = 0, value_length = 0;
+    const char *value = NULL;
+    size_t value_length = 0;
     unsigned char case_mode = 0;
     if (op != ATTR_PRESENT) {
         while (i < len && ws(s[i])) ++i;
         if (i == len) return 0;
         if (s[i] == '\'' || s[i] == '"') {
             char quote = s[i++];
-            value = i;
+            size_t start = i;
             while (i < len && s[i] != quote) {
-                if (s[i] == '\\' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return 0;
-                ++i;
+                if (s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return 0;
+                if (s[i++] == '\\' && i < len) {
+                    if (s[i++] == '\r' && i < len && s[i] == '\n') ++i;
+                }
             }
             if (i == len) return 0;
-            value_length = i - value;
+            parsed = selector_decode(arena, s + start, i - start, true, &value, &value_length);
+            if (parsed <= 0) return parsed;
             ++i;
         } else {
-            value = i;
-            if (!attribute_ident_start(s + i, len - i)) return 0;
-            while (i < len && ident(s[i])) ++i;
-            value_length = i - value;
+            parsed = selector_name(arena, s, len, &i, &value, &value_length);
+            if (parsed <= 0) return parsed;
         }
         while (i < len && ws(s[i])) ++i;
         if (i < len && (s[i] == 'i' || s[i] == 'I' || s[i] == 's' || s[i] == 'S')) {
@@ -2263,9 +2296,9 @@ static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t
     if (i == len || s[i] != ']') return 0;
     attr_selector *attribute = sb_alloc(arena, sizeof *attribute);
     if (!attribute) return -2;
-    *attribute = (attr_selector){.name = s + name, .length = name_length,
-        .value = s + value, .value_length = value_length, .op = op, .case_mode = case_mode,
-        .html_insensitive = html_attribute_insensitive(s + name, name_length)};
+    *attribute = (attr_selector){.name = name, .length = name_length,
+        .value = value, .value_length = value_length, .op = op, .case_mode = case_mode,
+        .html_insensitive = html_attribute_insensitive(name, name_length)};
     if (op == ATTR_SUBSTRING && value_length) {
         if (value_length > SIZE_MAX / sizeof(size_t)) return -2;
         sb_style_budget *budget = arena->view ? arena->view->style_budget : NULL;
@@ -2276,16 +2309,16 @@ static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t
             failure[0] = 0;
             for (size_t j = 1, k = 0; j < value_length; ++j) {
                 if (budget && style_charge(arena->view, budget)) return -2;
-                unsigned char c = (unsigned char)s[value + j];
+                unsigned char c = (unsigned char)value[j];
                 if (folded) c = ascii_lower(c);
                 while (k) {
                     if (budget && style_charge(arena->view, budget)) return -2;
-                    unsigned char d = (unsigned char)s[value + k];
+                    unsigned char d = (unsigned char)value[k];
                     if (folded) d = ascii_lower(d);
                     if (c == d) break;
                     k = failure[k - 1];
                 }
-                unsigned char d = (unsigned char)s[value + k];
+                unsigned char d = (unsigned char)value[k];
                 if (folded) d = ascii_lower(d);
                 if (c == d) ++k;
                 failure[j] = k;
@@ -2312,15 +2345,16 @@ static relation_kind combinator(char c) {
  * Hex escapes decode to UTF-8, with CSS replacement for invalid code points. */
 static int selector_name(sb_arena *arena, const char *s, size_t len, size_t *cursor,
                          const char **name, size_t *length) {
-    size_t i = *cursor, start = i, used = 0;
+    size_t i = *cursor, start = i;
     if (i == len || (!(s[i] == '\\') && (unsigned char)s[i] < 0x80 &&
         !ident_start(s + i, len - i))) return 0;
+    if (s[i] == '-' && (i + 1 == len ||
+        ((unsigned char)s[i + 1] < 0x80 && !ident(s[i + 1]) && s[i + 1] != '\\')))
+        return 0;
     size_t end = i;
-    bool escaped = false;
     while (end < len) {
         if (ident(s[end]) || (unsigned char)s[end] >= 0x80) { ++end; continue; }
         if (s[end] != '\\') break;
-        escaped = true;
         if (++end == len) break; /* An EOF escape decodes to U+FFFD. */
         if (s[end] == '\n' || s[end] == '\r' || s[end] == '\f') return 0;
         if (hex(s[end]) < 0) { ++end; continue; }
@@ -2330,35 +2364,9 @@ static int selector_name(sb_arena *arena, const char *s, size_t len, size_t *cur
             if (s[end++] == '\r' && end < len && s[end] == '\n') ++end;
         }
     }
-    if (!escaped) {
-        *cursor = end; *name = s + start; *length = end - start;
-        return 1;
-    }
-    if (end - i > (SIZE_MAX - 1) / 3) return -2;
-    char *out = sb_alloc(arena, (end - i) * 3 + 1);
-    if (!out) return -2;
-    while (i < len) {
-        if (ident(s[i]) || (unsigned char)s[i] >= 0x80) { out[used++] = s[i++]; continue; }
-        if (s[i] != '\\') break;
-        if (++i == len) { out[used++] = (char)0xef; out[used++] = (char)0xbf; out[used++] = (char)0xbd; break; }
-        if (s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return 0;
-        int h = hex(s[i]);
-        if (h < 0) { out[used++] = s[i++]; continue; }
-        unsigned cp = 0; int digits = 0;
-        while (i < len && digits < 6 && (h = hex(s[i])) >= 0) {
-            cp = cp * 16 + (unsigned)h; ++i; ++digits;
-        }
-        if (i < len && ws(s[i])) {
-            if (s[i++] == '\r' && i < len && s[i] == '\n') ++i;
-        }
-        if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = 0xfffd;
-        if (cp < 0x80) out[used++] = (char)cp;
-        else if (cp < 0x800) { out[used++] = (char)(0xc0 | (cp >> 6)); out[used++] = (char)(0x80 | (cp & 63)); }
-        else if (cp < 0x10000) { out[used++] = (char)(0xe0 | (cp >> 12)); out[used++] = (char)(0x80 | ((cp >> 6) & 63)); out[used++] = (char)(0x80 | (cp & 63)); }
-        else { out[used++] = (char)(0xf0 | (cp >> 18)); out[used++] = (char)(0x80 | ((cp >> 12) & 63)); out[used++] = (char)(0x80 | ((cp >> 6) & 63)); out[used++] = (char)(0x80 | (cp & 63)); }
-    }
-    if (i == start) return 0;
-    out[used] = 0; *cursor = i; *name = out; *length = used;
+    int parsed = selector_decode(arena, s + start, end - start, false, name, length);
+    if (parsed <= 0) return parsed;
+    *cursor = end;
     return 1;
 }
 static int parse_selector(sb_arena *, char *, size_t, selector *, int, int *, bool);
