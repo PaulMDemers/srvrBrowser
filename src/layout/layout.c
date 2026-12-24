@@ -1971,17 +1971,27 @@ static bool definite_height(const flow *f, const sb_style *s) {
     return f->forced_height >= 0 || (has_height(s->height, f->height_basis) && f->forced_height != CONTENT_BASIS);
 }
 
-/* A cyclic flex gap contributes zero. Grid resolves its cyclic row gap
- * after the rows have supplied the container's intrinsic height. */
+/* Intrinsic measurement resolves a cyclic percentage against zero. The
+ * fixed term still contributes. Grid resolves both terms again at layout. */
+static int64_t gap_exact(const sb_layout *l, int value, bool percent, int basis) {
+    if (basis < 0) basis = 0;
+    if (value <= -SB_CALC_BASE && percent) return size_exact(l, value, basis, false);
+    return (int64_t)value * (percent ? basis : (l->zoom ? l->zoom : 100)) * 100;
+}
+static int gap_pixels(sb_layout *l, int value, bool percent, int basis, int *out) {
+    if (value < 0 && (!percent || value > -SB_CALC_BASE || value == INT_MIN))
+        return error(l, "invalid layout gap");
+    if (!percent) {
+        *out = sb_scaled(l, value);
+        return 0;
+    }
+    int64_t n = gap_exact(l, value, true, basis);
+    if (n < 0) return error(l, "invalid calculated gap");
+    return signed_coordinate(l, value < 0 ? snap_length(n, false) : n / 10000, out);
+}
 static int resolve_gaps(flow *f, const sb_style *s) {
-    if (s->gap < 0 || s->row_gap < 0) return error(f->layout, "invalid layout gap");
-    if (s->gap_percent) {
-        if (signed_coordinate(f->layout, (int64_t)f->width * s->gap / 100, &f->column_gap)) return -1;
-    } else f->column_gap = sb_scaled(f->layout, s->gap);
-    if (!s->row_gap_percent) f->row_gap = sb_scaled(f->layout, s->row_gap);
-    else if (f->child_height >= 0 &&
-             signed_coordinate(f->layout, (int64_t)f->child_height * s->row_gap / 100, &f->row_gap)) return -1;
-    return 0;
+    if (gap_pixels(f->layout, s->gap, s->gap_percent, f->width, &f->column_gap)) return -1;
+    return gap_pixels(f->layout, s->row_gap, s->row_gap_percent, f->child_height, &f->row_gap);
 }
 static int stretch_row_item(sb_layout *l, const block_geometry *box, int delta) {
     size_t b = box->border_first;
@@ -2878,8 +2888,7 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
         for (grid_row *row = pending; row; row = row->previous) {
             if (--index < style->grid_row_count) bases[index] = row->end - row->top;
         }
-        int zoom = f->layout->zoom ? f->layout->zoom : 100;
-        int64_t gap = (int64_t)style->row_gap * (style->row_gap_percent ? height : zoom) * 100;
+        int64_t gap = gap_exact(f->layout, style->row_gap, style->row_gap_percent, height);
         if (grid_tracks(f->layout, rows, style->grid_rows, style->grid_row_min, style->grid_row_count,
                         height, gap, style->align_content, style->grid_auto_rows,
                         style->grid_auto_row_count, bases)) return -1;
@@ -2887,10 +2896,11 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
     if (rows) natural = rows->extent;
     int spare = height - natural, late_gap = 0;
     if (!rows && style->row_gap_percent && f->child_height < 0 && count > 1) {
-        if (signed_coordinate(f->layout, (int64_t)height * style->row_gap / 100, &late_gap)) return -1;
-        if (late_gap && count - 1 > (size_t)(INT_MAX - natural) / (unsigned)late_gap)
+        if (gap_pixels(f->layout, style->row_gap, true, height, &late_gap)) return -1;
+        late_gap -= f->row_gap;
+        if (late_gap > 0 && count - 1 > (size_t)(INT_MAX - natural) / (unsigned)late_gap)
             return error(f->layout, "grid row gaps too large");
-        spare -= (int)((count - 1) * late_gap);
+        if (signed_coordinate(f->layout, (int64_t)spare - (int64_t)(count - 1) * late_gap, &spare)) return -1;
     }
     size_t index = count, fixed = style->grid_row_count;
     for (grid_row *row = pending; row; row = row->previous) {
@@ -3725,8 +3735,7 @@ static int grid_placed_children(flow *f, const sb_node *container, const grid_ax
      * overflowing. Only extra alignment space or a cyclic gutter needs
      * another track pass against the height of the container. */
     if (f->child_height < 0 && (height > natural || s->row_gap_percent)) {
-        int zoom = f->layout->zoom ? f->layout->zoom : 100;
-        int64_t gap = (int64_t)s->row_gap * (s->row_gap_percent ? height : zoom) * 100;
+        int64_t gap = gap_exact(f->layout, s->row_gap, s->row_gap_percent, height);
         if (grid_tracks(f->layout, y_axis, s->grid_rows, s->grid_row_min, s->grid_row_count,
                         height, gap, s->align_content, s->grid_auto_rows, s->grid_auto_row_count, NULL))
             return -1;
@@ -4067,7 +4076,7 @@ static int grid_intrinsic_width(sb_layout *l, const sb_style *s, grid_axis *axis
                    grid_pattern(track, s->grid_count, s->grid_auto_columns, s->grid_auto_column_count) >= 0)
             return 0;
     }
-    int64_t gap = s->gap_percent ? 0 : (int64_t)s->gap * (l->zoom ? l->zoom : 100) * 100;
+    int64_t gap = gap_exact(l, s->gap, s->gap_percent, 0);
     if (grid_tracks(l, axis, s->grid_columns, s->grid_column_min, s->grid_count, maximum ? -1 : 0, gap,
                     SB_JUSTIFY_START, s->grid_auto_columns, s->grid_auto_column_count, NULL)) return -1;
     *width = axis->extent;
@@ -4137,8 +4146,7 @@ static int size_measured_grid_item(flow *f, flex_item *item, int height, int end
 static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan, grid_axis *rows) {
     const sb_style *s = &container->style;
     sb_layout *l = f->layout;
-    int zoom = l->zoom ? l->zoom : 100;
-    int64_t gap = s->row_gap_percent ? 0 : (int64_t)s->row_gap * zoom * 100;
+    int64_t gap = gap_exact(l, s->row_gap, s->row_gap_percent, 0);
     int measured[SB_GRID_COLUMNS] = {0};
     bounds spans[SB_GRID_COLUMNS][SB_GRID_COLUMNS] = {0};
     bool occupied[SB_GRID_COLUMNS] = {false}, automatic[SB_GRID_COLUMNS] = {false};
@@ -4218,7 +4226,7 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
                         SB_JUSTIFY_START, s->grid_auto_rows, s->grid_auto_row_count, measured) ||
             resolve_content_height(f, s, rows->extent, &height)) return -1;
     }
-    if (s->row_gap_percent) gap = (int64_t)s->row_gap * height * 100;
+    if (s->row_gap_percent) gap = gap_exact(l, s->row_gap, true, height);
     if (grid_tracks(l, rows, s->grid_rows, s->grid_row_min, s->grid_row_count, height, gap,
                     s->align_content, s->grid_auto_rows, s->grid_auto_row_count, measured)) return -1;
     int dx = plan->x.extent > f->width ?
@@ -4269,11 +4277,10 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
                  (style->row_gap_percent && style->row_gap);
     /* A grid of fixed rows can resolve its edges even without a definite
      * height. Reusing those edges avoids rounding each gap independently. */
-    int zoom = f->layout->zoom ? f->layout->zoom : 100;
     bool fixed_rows = complete && !definite_rows && !cyclic && !measured && !style->row_gap_percent;
-    int64_t column_spacing = (int64_t)style->gap * (style->gap_percent ? f->width : zoom) * 100;
+    int64_t column_spacing = gap_exact(f->layout, style->gap, style->gap_percent, f->width);
     int64_t row_spacing = definite_rows || fixed_rows ?
-        (int64_t)style->row_gap * (style->row_gap_percent ? f->child_height : zoom) * 100 :
+        gap_exact(f->layout, style->row_gap, style->row_gap_percent, f->child_height) :
         (int64_t)row_gap * 10000;
     if (grid_axis_init(f->layout, &y_axis, patterned || plan->content_rows ? lines : style->grid_row_count, plan->leading_rows) ||
         grid_tracks(f->layout, x_axis, style->grid_columns,

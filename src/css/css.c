@@ -544,7 +544,7 @@ static bool calc_sum(calc_parser *p, int depth, calc_value *out) {
     }
 }
 
-typedef enum { CALC_WIDTH, CALC_HEIGHT, CALC_INSET, CALC_SIGNED, CALC_PADDING } calc_kind;
+typedef enum { CALC_WIDTH, CALC_HEIGHT, CALC_INSET, CALC_SIGNED, CALC_NONNEGATIVE } calc_kind;
 static int calc_size(const char *s, calc_kind kind, int *out) {
     bool signed_length = kind == CALC_INSET || kind == CALC_SIGNED;
     if (!css_word(&s, "calc") || *s != '(') return 0;
@@ -559,7 +559,7 @@ static int calc_size(const char *s, calc_kind kind, int *out) {
      * even if it cancels out or is added to an absolute length. */
     if (!result.has_percent) {
         if (signed_length || pixels > 0) *out = pixels;
-        else *out = kind == CALC_PADDING ? 0 : INT_MIN;
+        else *out = kind == CALC_NONNEGATIVE ? 0 : INT_MIN;
     } else if (kind == CALC_INSET && !pixels) *out = INSET_PERCENT_TAG + INSET_PERCENT_OFFSET + percent;
     else if (!pixels && (kind == CALC_WIDTH || kind == CALC_HEIGHT)) {
         if (percent < 0) percent = 0;
@@ -1269,6 +1269,7 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop == ROW_GAP || prop == COLUMN_GAP) {
+        if ((*s == 'c' || *s == 'C') && calc_size(s, CALC_NONNEGATIVE, out)) return 1;
         if (eq_ascii(s, "inherit")) { *out = INT_MIN; return 1; }
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset") || eq_ascii(s, "normal")) {
             *out = 0; return 1;
@@ -1305,7 +1306,7 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop >= PADDING_TOP && prop <= PADDING_LEFT) {
-        if ((*s == 'c' || *s == 'C') && calc_size(s, CALC_PADDING, out)) return 1;
+        if ((*s == 'c' || *s == 'C') && calc_size(s, CALC_NONNEGATIVE, out)) return 1;
         if (eq_ascii(s, "inherit")) { *out = SIZE_INHERIT; return 1; }
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) { *out = 0; return 1; }
     }
@@ -3859,12 +3860,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->display = s->flex_row || s->grid || s->flow_root ? SB_BLOCK : (sb_display)resolved_value;
             break;
         case ROW_GAP:
-            s->row_gap_percent = box_percent(resolved_value);
-            s->row_gap = s->row_gap_percent ? resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET : resolved_value;
+            s->row_gap_percent = box_percent(resolved_value) ||
+                (resolved_value <= -SB_CALC_BASE && resolved_value != INT_MIN);
+            s->row_gap = box_percent(resolved_value) ? resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET : resolved_value;
             break;
         case COLUMN_GAP:
-            s->gap_percent = box_percent(resolved_value);
-            s->gap = s->gap_percent ? resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET : resolved_value;
+            s->gap_percent = box_percent(resolved_value) ||
+                (resolved_value <= -SB_CALC_BASE && resolved_value != INT_MIN);
+            s->gap = box_percent(resolved_value) ? resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET : resolved_value;
             break;
         case GRID_COLUMNS:
             s->grid_count = resolved_value < 0 ? (parent ? parent->grid_count : 0) : (uint8_t)resolved_value;

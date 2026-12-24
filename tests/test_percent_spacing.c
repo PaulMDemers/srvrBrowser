@@ -234,7 +234,48 @@ static void calculated_spacing(void) {
     rect(v, "a", 7, 0, 93, 9);
     sb_view_destroy(v);
 }
+static void calculated_gaps(void) {
+    /* Cyclic measurement keeps the 10px term on both layouts. Only
+     * grid resolves the percentage again against that measured height. */
+    static const struct {
+        const char *layout;
+        int height, second_y;
+    } cases[] = {
+        {"display:grid;grid-template-rows:20px 20px", 50, 35},
+        {"display:grid;grid-template-rows:auto auto", 50, 35},
+        {"display:flex;flex-direction:column", 50, 30},
+        {"display:grid;grid-template-rows:20px 20px;height:100px", 100, 40},
+        {"display:flex;flex-direction:column;height:100px", 100, 40},
+        {"display:grid;row-gap:calc(10px - 10%)", 50, 25},
+        {"display:grid;row-gap:calc(2px - 20%)", 42, 20}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        char html[512];
+        int n = snprintf(html, sizeof html,
+            "<style>#g{width:100px;align-content:start;--p:10px;gap:calc(10%% + var(--p)) 0;"
+            "background:#aa0000;%s}#g>div{width:20px;height:20px;background:#aa0000}</style>"
+            "<div id=g><div></div><div id=b></div></div>", cases[i].layout);
+        assert(n > 0 && (size_t)n < sizeof html);
+        sb_view *v = page(html, 150);
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, 100 * z) && !sb_view_layout(v, 150 * z));
+            rect(v, "g", 0, 0, 100 * z, cases[i].height * z);
+            rect(v, "b", 0, cases[i].second_y * z, 20 * z, 20 * z);
+        }
+        sb_view_destroy(v);
+    }
+    const char *html =
+        "<div style='gap:calc(10% + 10px)'><div id=g style='display:grid;"
+        "grid-template-columns:20px 20px;width:max-content;gap:inherit;background:#aa0000'>"
+        "<div style='height:10px'></div><div id=b style='height:10px;background:#aa0000'></div>"
+        "</div></div>";
+    sb_view *v = page(html, 150);
+    rect(v, "g", 0, 0, 50, 10);
+    rect(v, "b", 35, 0, 20, 10);
+    sb_view_destroy(v);
+}
 int main(void) {
+    calculated_gaps();
     calculated_spacing();
     block_margins();
     flex_margins_and_gaps();
