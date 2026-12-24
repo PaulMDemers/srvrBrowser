@@ -80,7 +80,7 @@ struct flow {
     int indent, first_width;
     int row_gap, column_gap;
     bool first_line;
-    size_t block;
+    size_t block, adjoining_child, adjoining_end;
     int strut_ascent, strut_descent, last_baseline;
     bool has_baseline, first_item_baseline, last_item_baseline, item_from_bottom, ratio_height;
     size_t item_clip;
@@ -1500,6 +1500,15 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
                         marker_label, gutter, percentage_basis, absolute ? cb->child_height : f->child_height, forced, -1, &box,
                         isolate ? NULL : f->floats, f)) return -1;
     if (!absolute) {
+        /* A negative top margin can paint above an ancestor's content
+         * edge. Keep explicit overflow clips, including padding clips. */
+        if (box.y < initial_y) {
+            for (flow *path = f; path && path->layout == f->layout; path = path->parent) {
+                if (path->doc->nodes[path->block].style.clip_overflow) break;
+                sb_command *clip = &path->layout->commands[path->clip];
+                if (box.y < clip->y) clip->overflow_visible = true;
+            }
+        }
         f->y = bottom;
         return s->position == SB_RELATIVE ? finish_relative(f, s, first) : 0;
     }
@@ -5858,6 +5867,86 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
     f->y = have_row ? end : f->y;
     return 1;
 }
+/* CSS 2.2 §8.3.1. Only an in-flow block can share its parent's top
+ * edge. Collapsible spaces before it do not generate a line box. */
+static size_t first_top_block(const sb_document *doc, size_t parent, bool *floats) {
+    const sb_node *p = &doc->nodes[parent];
+    const sb_style *s = &p->style;
+    if (!parent || s->display != SB_BLOCK || s->flex_row || s->grid ||
+        s->flow_root || (s->clip_overflow && !s->overflow_clip_only) ||
+        s->position == SB_ABSOLUTE || s->float_side || sb_border_width(s, 0) ||
+        list_item(p)) return 0;
+    for (size_t i = p->first; i; i = doc->nodes[i].next) {
+        const sb_node *n = &doc->nodes[i];
+        if (n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
+        if (!n->tag) {
+            for (const char *t = n->text; *t; ++t)
+                if (n->style.pre || (n->style.pre_line && *t == '\n') ||
+                    !whitespace((unsigned char)*t)) return 0;
+            continue;
+        }
+        if (sb_control_node(n) || !strcmp(n->tag, "br")) return 0;
+        if (n->style.float_side) { *floats = true; continue; }
+        if (n->style.display == SB_INLINE && !n->style.pre && !n->style.pre_line &&
+            !n->style.border && !n->style.padding[1] && !n->style.padding[3] &&
+            !n->style.margin[1] && !n->style.margin[3] &&
+            (!n->first || (!doc->nodes[n->first].tag && !doc->nodes[n->first].next)) &&
+            empty_inline(doc, i)) continue;
+        /* Defer cases that might require clearance until float placement. */
+        if (n->style.display != SB_BLOCK || (*floats && n->style.clear_side) ||
+            !strcmp(n->tag, "img") || list_item(n)) return 0;
+        return i;
+    }
+    return 0;
+}
+
+/* Resolve the entire adjoining set before emitting backgrounds, clips
+ * or float exclusions. Retain each sign's extremum across the chain.
+ * Descendants consume the precomputed edges once, without rescanning
+ * the rest of the chain or adding the same margin to natural height. */
+static int leading_margin(flow *f, int width, int padding_top, int *top) {
+    const flow *parent = f->parent;
+    if (!parent) return 0;
+    bool floats = f->floats->count != 0;
+    if (parent->adjoining_child == f->block) {
+        *top = 0;
+        if (parent->adjoining_end != f->block) {
+            f->adjoining_child = first_top_block(f->doc, f->block, &floats);
+            f->adjoining_end = parent->adjoining_end;
+        }
+        return 0;
+    }
+    const sb_style *container = &f->doc->nodes[parent->block].style;
+    if (padding_top || container->grid || container->flex_row) return 0;
+    int positive = *top > 0 ? *top : 0, negative = *top < 0 ? *top : 0;
+    size_t child = first_top_block(f->doc, f->block, &floats);
+    f->adjoining_child = child;
+    while (child) {
+        const sb_style *s = &f->doc->nodes[child].style;
+        int margins[4];
+        if (box_margins(f->layout, s, width, margins)) return -1;
+        if (margins[0] > positive) positive = margins[0];
+        if (margins[0] < negative) negative = margins[0];
+        f->adjoining_end = child;
+        size_t next = first_top_block(f->doc, child, &floats);
+        if (!next || s->ratio_width || s->fit_content_width || intrinsic_width(s)) break;
+        /* Resolve deeper percentage margins against their own block. */
+        int padding[4], horizontal, vertical, inner;
+        bounds limits;
+        if (box_edges(f->layout, s, width, padding, &horizontal, &vertical)) return -1;
+        if (padding[0]) break;
+        if (width_bounds(f->layout, s, width, horizontal, &limits)) return -1;
+        if (s->width) {
+            if (resolved_width(f->layout, s, s->width, width, horizontal, &inner)) return -1;
+            if (s->border_box) inner = content_limit(inner, horizontal);
+        } else if (nonnegative_size(f->layout, (int64_t)width - margins[1] -
+                                    margins[3] - horizontal, &inner)) return -1;
+        width = constrained(inner, limits);
+        child = next;
+    }
+    *top = positive + negative;
+    return 0;
+}
 static int block(sb_layout *l, const sb_document *doc, size_t node,
                  int x, int width, int y, int *bottom, const char *marker_label, int gutter,
                  int percentage_basis, int height_basis, int forced_content_width, int forced_content_height,
@@ -5999,6 +6088,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (style->display == SB_INLINE_BLOCK) extra = 0;
     if (style->margin[3] == SB_MARGIN_AUTO && style->margin[1] == SB_MARGIN_AUTO) ml += (int)centered_offset(extra);
     else if (style->margin[3] == SB_MARGIN_AUTO) ml += extra;
+    if (!replaced && leading_margin(&f, inner_width, padding[0], &mt)) return -1;
     /* Lay out off-page boxes at a nonnegative origin. Translate their
      * entire command range together, keeping nested clips in sync. */
     int dx = 0, dy = 0;

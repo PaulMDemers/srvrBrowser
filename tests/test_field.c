@@ -152,16 +152,21 @@ static void range_geometry(void) {
     assert(!sb_view_field_preedit(v, "x"));
     assert(sb_view_field_range_rect(v, f, 0, 0, &x, &y, &w, &h) == -1);
     sb_view_destroy(v);
+    /* Clip alone allows a child's top margin to collapse. A flow root
+     * keeps the margin inside, putting the entire field below the clip. */
     html = "<div style='height:20px;overflow:clip'><input id=partial value=abc></div>"
            "<div style='height:1px;overflow:clip'><input id=clipped value=abc></div>"
-           "<div style='height:1px;overflow:clip'><div style='margin-top:20px'><input id=hidden_clip value=x></div></div>";
+           "<div style='height:1px;overflow:clip'><div style='margin-top:20px'><input id=collapsed value=x></div></div>"
+           "<div style='height:1px;overflow:clip;display:flow-root'><div style='margin-top:20px'><input id=hidden_clip value=x></div></div>";
     v = sb_view_create(integration_measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 200));
     size_t partial = id_node(v, "partial"), clipped = id_node(v, "clipped");
     size_t hidden_clip = id_node(v, "hidden_clip");
-    assert(partial && clipped && hidden_clip);
+    size_t collapsed = id_node(v, "collapsed");
+    assert(partial && clipped && collapsed && hidden_clip);
     assert(!sb_view_field_range_rect(v, partial, 0, 1, &x, &y, &w, &h) && w == 8 && h > 0 && h < 20);
     assert(!sb_view_field_range_rect(v, clipped, 0, 1, &x, &y, &w, &h) && w == 0 && h == 0);
+    assert(!sb_view_field_range_rect(v, collapsed, 0, 1, &x, &y, &w, &h) && !w && !h);
     assert(sb_view_field_range_rect(v, hidden_clip, 0, 1, &x, &y, &w, &h) == -1);
     sb_view_destroy(v);
 }
