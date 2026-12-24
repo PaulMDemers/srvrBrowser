@@ -14,6 +14,32 @@ static const sb_command *fill(const sb_view *view, const char *id) {
                     return &view->layout.commands[i];
     assert(!"missing fill"); return NULL;
 }
+/* Two automatic spans leave a hole. A change to the inherited custom
+ * property must move only the final item into that hole, then undo it. */
+static void variable_auto_flow(void) {
+    const char html[] =
+        "<style>body{margin:0}.grid{display:grid;grid-template-columns:repeat(3,10px);"
+        "grid-auto-rows:10px;grid-auto-flow:var(--flow);background:red}"
+        ".outer{--flow:row}.dense{--flow:row dense}.item{background:green}"
+        ".span{grid-column:span 2}</style>"
+        "<div id=outer class=outer style='background:blue'><div class=grid>"
+        "<div id=a class='item span'></div><div id=b class='item span'></div>"
+        "<div id=c class=item></div></div></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1) && !sb_view_layout(v, 100));
+    size_t outer = fill(v, "outer")->node;
+    for (int step = 0; step < 3; ++step) {
+        if (step) assert(!sb_document_update(v, outer, step == 1 ? "outer dense" : "outer", NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100) && !sb_view_layout(v, 100 * z));
+            const sb_command *a = fill(v, "a"), *b = fill(v, "b"), *c = fill(v, "c");
+            assert(a->x == 0 && a->y == 0 && a->w == 20 * z && a->h == 10 * z);
+            assert(b->x == 0 && b->y == 10 * z && b->w == 20 * z && b->h == 10 * z);
+            assert(c->x == 20 * z && c->y == (step == 1 ? 0 : 10 * z) && c->w == 10 * z);
+        }
+    }
+    sb_view_destroy(v);
+}
 static void check(int reverse, int dense) {
     const char *a = "<div id=a></div>";
     const char *b = "<div id=b style='grid-column:1;grid-row:1'></div>";
@@ -745,6 +771,7 @@ static void locked_span_eight(int transpose) {
 }
 
 int main(void) {
+    variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
     locked_span_eight(0);

@@ -176,7 +176,7 @@ static bool grid_track_property(int p) { return grid_template_property(p) || gri
 static bool grid_line_property(int p) { return p >= GRID_ROW_START && p <= GRID_COLUMN_END; }
 static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT || p == TEXT_INDENT; }
 static bool pending_property(int p) {
-    return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP ||
+    return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) ||
            grid_track_property(p) || grid_line_property(p);
@@ -3771,6 +3771,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = SB_BACKGROUND_BORDER;
                 s->background_clip = resolved_value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                         : (sb_background_clip)resolved_value;
+            } else if (d->prop == GRID_AUTO_FLOW) {
+                if (!expanded || !grid_flow_value(text, &resolved_value)) resolved_value = 0;
             } else if (grid_line_property(d->prop)) {
                 int lines[4]; bool negatives[4];
                 size_t limit = d->pending_shorthand == 2 ? 4 : 2;
@@ -3817,7 +3819,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
                 !inset_property(d->prop) && !typography_property(d->prop) && !grid_track_property(d->prop) &&
                 !grid_line_property(d->prop) &&
-                d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
+                d->prop != GRID_AUTO_FLOW && d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
@@ -3884,8 +3886,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                    sizeof(s->grid_auto_columns));
             break;
         case GRID_AUTO_FLOW:
-            s->grid_column_flow = d->value < 0 ? (parent && parent->grid_column_flow) : (d->value & 1) != 0;
-            s->grid_dense = d->value < 0 ? (parent && parent->grid_dense) : (d->value & 2) != 0;
+            s->grid_column_flow = resolved_value < 0 ? (parent && parent->grid_column_flow) : (resolved_value & 1) != 0;
+            s->grid_dense = resolved_value < 0 ? (parent && parent->grid_dense) : (resolved_value & 2) != 0;
             break;
         case GRID_ROW_START:
             s->grid_row_start = resolved_value == INT_MIN ? (parent ? parent->grid_row_start : 0) : resolved_value;
