@@ -2,9 +2,46 @@
 
 ## Kickoff prompt
 
-> Start from the current srvrBrowser HEAD and execute docs/parallel-session.md. Keep rendering compatibility first. Check actual worker capacity, reserve one coordinator, and dispatch as many independent assignments as fit, starting with 1–3. Refill each slot when it finishes. Use isolated checkouts, local commits and focused tests. Integrate and verify the interactive card first, then land additional measured fixes as capacity permits. Keep the Mac viewer and portable core working. Leave SrvrOS, SrvrUI, dependency pins and accessibility work alone. Report the integrated SHA, before/after evidence, failures, deferred scope and next ready assignments. Do not push.
+> Execute the next three-hour session below, starting from the current srvrBrowser HEAD. Prioritize rendering compatibility. Use one coordinator and all available independent worker slots. Keep commits local. Leave SrvrOS, SrvrUI, dependency pins and accessibility work alone. Preserve existing worktrees and evidence. Report the integrated SHA, measured changes, remaining failures and any detached work. Do not push.
 
-Use the next session's time budget. The previous session's 8 pm stop has expired. If there's no new deadline, use the verified card plus review of already dispatched work as the first checkpoint.
+## Next three-hour session
+
+**First visible result.** In a wrapping column, a square flex item grows from 50px to 100px tall. Its width currently stays at 50px. Make the item and its 100%-wide child both reach 100px while the outer inline flex container stays 50px wide. Keep the [previous interactive card](../tests/test_card_reflow.c) passing through expansion and restoration.
+
+The starting point is `25f2477`. Times below are relative to kickoff. Adjust the final freeze to any new deadline. The December 23 stop time has expired.
+
+### Dispatch immediately
+
+| Owner | First task | Evidence required before integration |
+| --- | --- | --- |
+| Layout worker | Start with detached test `7e13505`. In [column layout](../src/layout/layout.c), trace measurement in `flex_columns` and final distribution in `place_column`. Recompute affected descendants after growth. Check command ordering, clipping, links and work limits. | The fixture starts with 8 passing controls and 16 failures. Target all 24 checks, including nested percentages, alignment and basis variants. Compare upstream `flex-aspect-ratio-013` and `014` at both densities. Preserve nowrap and fixed-width results. |
+| Paint worker | Isolate the 40 × 64px `linear-gradient(to right, red, 25%, blue)` in [gradient sampling](../src/srvrui/paint.c). Compare the CSS interpolation rule with Chrome's output before changing the math. | The eight hint samples differ on 51,779 pixels, including 22,884 with a channel error above one level. Compare both counts, the worst error and endpoint controls at 1× and 2×. Preserve existing [analytic sampling tests](../tests/test_conic_gradient.c) and tile boundaries. Keep a standards-correct result if a browser difference is only an approximation. |
+| CSS and forms worker | Use detached test `5dcc0e2`. Share validity computation between [forms](../src/core/events.c) and [selector matching](../src/css/css.c). Check required fields, disabled and readonly controls, form ownership and group rules. | Start with two passing controls and nine failing modes. Demonstrate a required unchecked checkbox turning its enclosing card red through `:has(> input:invalid)`. Verify proposed, cancelled and committed states, plus text and select edits. |
+| Coordinator | Own shared headers, CMake, integration and evidence. Agree on the validity API before changing [view transactions](../src/core/view.c) and [text edits](../src/core/field.c). Prepare a trusted-host test while other workers reproduce failures. | Event callbacks must see the proposed state. Cancellation or a failed restyle must restore the old value, selection, pixels and hit targets. Keep unfinished selector support detached if the live update path is incomplete. |
+
+### Schedule and additional work
+
+| Elapsed | Checkpoint |
+| --- | --- |
+| 0–15 min | Check HEAD, disk space and worker capacity. Reproduce the failures in isolated checkouts. The previous Mac run left about 4 GiB free. Reuse suitable private builds and keep the large builds sequential. Check the relevant specification sections and capture browser controls before editing. |
+| 15–90 min | Work the four assignments above in parallel. Review small patches as they arrive. Run focused Debug and sanitizer tests, then retest the interactive card on the combined revision. |
+| 90–150 min | Finish end-to-end cases and refill free slots from the queue below. Recheck previously passing pages after each layout or paint change. Keep speculative changes separate from the integration branch. |
+| 150–180 min | Freeze one candidate, run the matrix and clean export, and leave time for one repair and retest. Record what landed and what remains detached. |
+
+If more slots open, dispatch these independently in order.
+
+1. **Rendering comparisons.** Replay the 29 local pages at both densities. Start from 43 exact matches in 58 frames, with 81,928 differing pixels. Preserve the per-page results so aggregate improvements cannot hide regressions. The previous local evidence is under `build/parallel.HjJil8/`, including `final-report.md`, `rendering.html` and `25f2477/replay.py`. Point the replay at a renderer linked to the new candidate.
+2. **JavaScript and DOM.** Extend [dataset reads](../tests/test_script_dataset.c) to computed keys such as `element.dataset[key]`. Let a trusted script choose a class and verify the painted change after flush. Test missing and Unicode keys, protected property names, cancellation, retired realms and rejected writes. Keep ordinary viewer scripts inert.
+3. **Browser defaults.** Compare [Framing the hills](../examples/site/framing.html) at 320, 550 and 800px. The 320px image is 284px wide here and 188px in Chrome. Explicit body and figure margins isolate the difference. Audit fixtures that depend on the [zero-margin contract](first-page.md) before proposing a global default change. Coordinate any shared CSS edits with the forms worker.
+4. **Local images.** Use detached test `1c3c8c8` to evaluate a portable PNG path, including resource bounds and preservation of BMP behavior. Record any required dependency decision before implementation. Keep this off the critical path.
+
+### Final checks
+
+Preserve all 301 pinned static WPT pairs at 1× and 2×. Count newly verified upstream pairs separately from local tests and browser comparisons. Recheck the 1,920 grid geometries after layout changes. If script behavior changes, repeat the Node comparisons and cancellation tests. Compare test names against the five Mac baselines of 388 Debug, 388 sanitizer, 385 atlas, 353 viewer-disabled and 397 XPC desktop checks. The clean portable export passed 353 tests and standalone Release passed 35. Record failures, skipped checks and any change in test counts.
+
+## Completed December 23 session
+
+The original card goal and numbered assignments below are historical context. Reuse the checkout and review procedures. The next-session targets and baselines above supersede the older ones.
 
 ## First outcome
 
