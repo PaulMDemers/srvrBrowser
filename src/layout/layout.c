@@ -3473,7 +3473,8 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
         if (++count > 256 || s->display != SB_BLOCK || s->position != SB_STATIC ||
             s->float_side || s->clear_side || s->z_index_set || s->order || s->grid ||
             s->flex_row || sb_control_node(n) || !strcmp(n->tag, "img") || n->first ||
-            !s->ratio_width || s->width || s->height <= 0 || !s->min_height ||
+            !s->ratio_width || s->width || s->height <= 0 ||
+            (!s->min_height && s->min_width && s->min_width != INT_MIN) ||
             s->min_height >= SB_WIDTH_CH || s->max_height >= SB_WIDTH_CH ||
             s->margin_percent || s->clip_overflow ||
             s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
@@ -3490,12 +3491,23 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
         bounds limits;
         if (box_edges(f->layout, s, 0, padding, &horizontal, &vertical) ||
             box_margins(f->layout, s, 0, margins) ||
-            height_bounds(f->layout, s, height, vertical, &limits)) return -1;
+            height_bounds(f->layout, s, height, vertical, &limits) ||
+            flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi)) return -1;
+        if (!s->min_height) {
+            /* In max-content cross sizing the empty item's preferred ratio
+             * supplies its automatic main minimum, capped by its specified
+             * and maximum heights. Final flex layout is computed separately. */
+            int automatic, specified = sb_scaled(f->layout, s->height);
+            if (s->border_box) specified = content_limit(specified, vertical);
+            if (aspect_transfer(f->layout, s, true, hi, horizontal, vertical, &automatic)) return -1;
+            if (automatic > specified) automatic = specified;
+            if (automatic > limits.max) automatic = limits.max;
+            limits.min = automatic;
+        }
         if (s->border_box) main = content_limit(main, vertical);
         main = constrained(main, limits);
         if (add(f->layout, main, vertical, &main)) return -1;
         if (nonnegative_size(f->layout, (int64_t)main + margins[0] + margins[2], &main) ||
-            flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi) ||
             nonnegative_size(f->layout, (int64_t)lo + extra, &lo) ||
             nonnegative_size(f->layout, (int64_t)hi + extra, &hi)) return -1;
         if (lo > minimum) minimum = lo;

@@ -406,6 +406,46 @@ static int run_intrinsic_max_height(int mode, int zoom, int density) {
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
+static int run_intrinsic_auto_min(int mode, int zoom, int density) {
+    char html[768];
+    const int sizes[]={100,50,70,100,50,100}, first_widths[]={100,50,20,100,50,100};
+    const char *minimum[]={"min-height:auto", "min-height:0", "min-height:auto;max-width:20px", "", "min-height:auto", "min-height:auto"};
+    const char *sizing[]={"", "", "", "", "width:min-content;", "width:max-content;"};
+    snprintf(html,sizeof html,"<!doctype html><style>body{margin:0;background:white}"
+        "#g{%s display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
+        "height:60px;gap:10px;padding-bottom:5px;background:red}a{display:block;aspect-ratio:1}"
+        "#a{height:50px;%s;flex:1 1 10px;background:green}"
+        "#b{height:40px;min-height:0;flex:1 1 40px;background:blue}</style>"
+        "<div id=g><a id=a href=one></a><a id=b href=two></a></div>",sizing[mode],minimum[mode]);
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,strlen(html)) || sb_view_set_zoom(view,zoom*100) ||
+       sb_view_layout(view,120*zoom)){if(view)sb_view_destroy(view);return 1;}
+    int width=120*zoom,height=70*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;
+        const char *target=dy<10 && dx<first_widths[mode] ? "one" :
+                           dy>=20 && dy<60 && dx<sizes[mode] ? "two" : NULL;
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : target ?
+                          (!strcmp(target,"one") ? 0x008000 : 0x0000ff) :
+                          dx<sizes[mode] && dy<65 ? 0xff0000 : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width){size_t hit=sb_view_link_at(view,x,y);
+            if(target ? (!hit || strcmp(sb_view_link_href(view,hit),target)) : hit!=0)errors++;
+        }
+    }
+    printf("intrinsic-auto-min mode=%d zoom=%d density=%d %s errors=%zu\n",mode,zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
 static int run_content_basis_ratio(int mode, int zoom, int density) {
     const char *align[] = {"flex-start", "center", "flex-end", "stretch", "stretch", "stretch"};
     const char *item[] = {
@@ -601,6 +641,7 @@ int main(void) {
         for(int mode=0;mode<2;mode++)failures+=run_intrinsic_edges(mode,zoom,density);
         for(int mode=0;mode<8;mode++)failures+=run_intrinsic_min_height(mode,zoom,density);
         for(int mode=0;mode<7;mode++)failures+=run_intrinsic_max_height(mode,zoom,density);
+        for(int mode=0;mode<6;mode++)failures+=run_intrinsic_auto_min(mode,zoom,density);
         for(int mode=0;mode<6;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
         for(int mode=0;mode<10;mode++)failures+=run_intrinsic_columns(mode,zoom,density);
         failures+=run_overlap_case(zoom,density);
