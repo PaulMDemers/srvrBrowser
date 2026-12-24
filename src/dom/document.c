@@ -517,6 +517,13 @@ done:
 static bool class_length(program *p, size_t index, size_t offset, js_value *out) {
     return class_read(p, index, offset, false, 0, out);
 }
+static bool read_index(program *p, size_t offset, size_t id, uint32_t index, js_value *out) {
+    if (id < CLASSLIST_BASE || id == SIZE_MAX || id - CLASSLIST_BASE >= document(p)->count)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+    if (!class_read(p, id - CLASSLIST_BASE, offset, true, index, out)) return false;
+    if (out->kind == SB_SCRIPT_NULL) out->kind = SB_SCRIPT_UNDEFINED;
+    return true;
+}
 static bool class_item(program *p, js_value callee, const js_value *args, size_t argc,
                        size_t offset, js_value *out) {
     if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
@@ -844,7 +851,7 @@ sb_script_status sb_script_dom_create(sb_view *view, const char *source, size_t 
     static const js_host host = {
         .global = global, .attach = attach, .detach = detach,
         .valid = valid, .can_eval = can_eval, .running = running, .flush = flush,
-        .read = read_property, .write = write_property, .call = call_method
+        .read = read_property, .read_index = read_index, .write = write_property, .call = call_method
     };
     return js_realm_create(source, length, options, &host, view, out, result);
 }

@@ -153,6 +153,22 @@ static bool computed_key(program *p, size_t offset, js_value base, js_value key,
 
 bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js_value *out) {
     js_value converted;
+    if (base.kind == SB_SCRIPT_OBJECT && base.object->host_id && p->host.read_index) {
+        if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
+        js_string *str = converted.string;
+        uint32_t index = 0;
+        bool valid = str->length && (str->length == 1 || str->units[0] != '0');
+        for (size_t i = 0; valid && i < str->length; ++i) {
+            uint16_t c = str->units[i];
+            if (c < '0' || c > '9' || index > (UINT32_MAX - (c - '0')) / 10)
+                valid = false;
+            else index = index * 10 + (c - '0');
+        }
+        valid = valid && index != UINT32_MAX;
+        js_release(p, converted);
+        if (valid) return p->host.read_index(p, offset, base.object->host_id, index, out);
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+    }
     if (!computed_key(p, offset, base, key, &converted)) return false;
     property *field;
     bool ok = lookup_computed(p, converted.string, offset, base, &field);
