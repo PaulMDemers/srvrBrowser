@@ -1265,6 +1265,42 @@ static int property(const char *s) {
             return names[i].prop;
     return -1;
 }
+/* Recognize cardinal angles using fixed decimal units. Other angles require
+ * two-dimensional gradient geometry, which this renderer does not yet have. */
+static int gradient_angle(const char *s, int *quadrant) {
+    int negative = 0, digits = 0, fractional = 0;
+    int64_t whole = 0, fraction = 0, scale = 1000000;
+    if (*s == '+' || *s == '-') negative = *s++ == '-';
+    while (*s >= '0' && *s <= '9') {
+        if (whole > 1000000) return 0;
+        whole = whole * 10 + (*s++ - '0');
+        digits = 1;
+    }
+    if (*s == '.') {
+        ++s;
+        if (*s < '0' || *s > '9') return 0;
+        while (*s >= '0' && *s <= '9') {
+            int d = *s++ - '0';
+            if (fractional < 6) { fraction = fraction * 10 + d; ++fractional; }
+            else if (d) return 0;
+            digits = 1;
+        }
+    }
+    if (!digits || whole > 1000000) return 0;
+    while (fractional++ < 6) fraction *= 10;
+    int64_t angle = whole * scale + fraction, period;
+    if (eq_ascii(s, "deg")) period = 360 * scale;
+    else if (eq_ascii(s, "grad")) period = 400 * scale;
+    else if (eq_ascii(s, "turn")) period = scale;
+    else if ((!*s || eq_ascii(s, "rad")) && !angle) period = scale;
+    else return 0;
+    angle %= period;
+    if (angle % (period / 4)) return 0;
+    int q = (int)(angle / (period / 4));
+    *quadrant = negative && q ? 4 - q : q;
+    return 1;
+}
+
 /* A bounded, single-layer subset with opaque stops. */
 static int gradient_value(const char *s, sb_gradient *out) {
     char storage[2048];
@@ -1286,10 +1322,17 @@ static int gradient_value(const char *s, sb_gradient *out) {
         *end = 0;
         char *stop = trim(part);
         const char *direction = stop;
+        int quadrant;
         if (first_part && css_word(&direction, "to") && ws(*direction)) {
             while (ws(*direction)) ++direction;
             if (eq_ascii(direction, "right")) gradient.vertical = false;
+            else if (eq_ascii(direction, "left")) { gradient.vertical = false; gradient.reverse = true; }
+            else if (eq_ascii(direction, "top")) gradient.reverse = true;
             else if (!eq_ascii(direction, "bottom")) return 0;
+            if (!delimiter_char) return 0;
+        } else if (first_part && gradient_angle(stop, &quadrant)) {
+            gradient.vertical = quadrant == 0 || quadrant == 2;
+            gradient.reverse = quadrant == 0 || quadrant == 3;
             if (!delimiter_char) return 0;
         } else {
             if (gradient.count == SB_GRADIENT_STOPS) return 0;

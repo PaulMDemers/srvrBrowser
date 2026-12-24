@@ -34,7 +34,7 @@ typedef struct {
     uint32_t colors[SB_GRADIENT_STOPS];
     int16_t positions[SB_GRADIENT_STOPS]; /* CSS px, -1 minus the percentage, or INT16_MIN if omitted. */
     uint8_t count;
-    bool vertical, repeating;
+    bool vertical, repeating, reverse;
 } sb_gradient;
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */

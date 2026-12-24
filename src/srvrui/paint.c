@@ -477,14 +477,16 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     uint32_t *first = canvas->pixels + (size_t)r.y * canvas->stride + r.x;
     if (g->vertical) {
         for (int y = 0; y < r.h; ++y) {
-            uint32_t color = gradient_color(g, stops, at * 100 + 50);
+            int64_t t = at * 100 + 50;
+            uint32_t color = gradient_color(g, stops, g->reverse ? period * 100 - t : t);
             uint32_t *row = first + (size_t)y * canvas->stride;
             for (int x = 0; x < r.w; ++x) row[x] = color;
             if (++at == period) at = 0;
         }
     } else {
         for (int x = 0; x < r.w; ++x) {
-            first[x] = gradient_color(g, stops, at * 100 + 50);
+            int64_t t = at * 100 + 50;
+            first[x] = gradient_color(g, stops, g->reverse ? period * 100 - t : t);
             if (++at == period) at = 0;
         }
         for (int y = 1; y < r.h; ++y)
