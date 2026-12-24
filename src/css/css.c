@@ -15,7 +15,7 @@ typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
     bool order_inherit, grid_negative, has_pending;
-    uint8_t pending_shorthand; /* 1: ordinary shorthand, 2: grid-area, or the original border property. */
+    uint8_t pending_shorthand; /* Ordinary, grid-area, logical margin axis, or the original border property. */
     z_kind z_kind;
     sb_gradient *gradient;
     union { int32_t pair[2]; int32_t *tracks; const char *pending; custom_decl *custom; };
@@ -23,6 +23,7 @@ typedef struct decl {
 } decl;
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
 enum { CUSTOM_LIMIT = 64, CUSTOM_DEPTH = 32, CUSTOM_TEXT = 4096, CUSTOM_CHAIN = 4096 };
+enum { PENDING_LOGICAL_INLINE = 3, PENDING_LOGICAL_BLOCK = 4 };
 enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
     TERM_TYPE = 1, TERM_NO_NAMESPACE, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
@@ -155,6 +156,7 @@ enum {
     PROPERTIES,
     BACKGROUND_SHORTHAND,
     MARGIN_SHORTHAND,
+    MARGIN_INLINE_SHORTHAND, MARGIN_BLOCK_SHORTHAND,
     PADDING_SHORTHAND,
     INSET_SHORTHAND,
     BORDER_SHORTHAND,
@@ -1594,6 +1596,14 @@ static int property(const char *s) {
                  {"left", INSET_LEFT},
                  {"z-index", Z_INDEX},
                  {"margin", MARGIN_SHORTHAND},
+                 /* Flow-relative edges map to horizontal LTR in the current
+                  * layout model, which does not yet support direction or vertical writing. */
+                 {"margin-inline", MARGIN_INLINE_SHORTHAND},
+                 {"margin-block", MARGIN_BLOCK_SHORTHAND},
+                 {"margin-inline-start", MARGIN_LEFT},
+                 {"margin-inline-end", MARGIN_RIGHT},
+                 {"margin-block-start", MARGIN_TOP},
+                 {"margin-block-end", MARGIN_BOTTOM},
                  {"margin-top", MARGIN_TOP},
                  {"margin-right", MARGIN_RIGHT},
                  {"margin-bottom", MARGIN_BOTTOM},
@@ -1999,6 +2009,15 @@ static int spacing_values(int p, char *tokens[], int count, int values[4]) {
     else if (count == 2) { values[2] = values[0]; values[3] = values[1]; }
     else if (count == 3) values[3] = values[1];
     return 1;
+}
+static int logical_margin_values(char *tokens[], int count, int values[2]) {
+    if (count < 1 || count > 2) return 0;
+    if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
+        eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
+        eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
+    if (!value(MARGIN_TOP, tokens[0], &values[0])) return 0;
+    values[1] = values[0];
+    return count == 1 || value(MARGIN_TOP, tokens[1], &values[1]);
 }
 static int gap_values(char *tokens[], int count, int values[2]) {
     if (count < 1 || count > 2 || !value(ROW_GAP, tokens[0], &values[0])) return 0;
@@ -2602,6 +2621,14 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
             return -1;
         return 0;
     }
+    if (p == MARGIN_INLINE_SHORTHAND || p == MARGIN_BLOCK_SHORTHAND) {
+        if (!logical_margin_values(tokens, count, values)) return 0;
+        int start = p == MARGIN_INLINE_SHORTHAND ? MARGIN_LEFT : MARGIN_TOP;
+        int end = p == MARGIN_INLINE_SHORTHAND ? MARGIN_RIGHT : MARGIN_BOTTOM;
+        if (set_declaration(a, first, start, values[0], imp, NULL) ||
+            set_declaration(a, first, end, values[1], imp, NULL)) return -1;
+        return 0;
+    }
     if (p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND) {
         int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP :
                              p == PADDING_SHORTHAND ? PADDING_TOP : INSET_TOP;
@@ -3115,6 +3142,14 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     for (size_t i = 0; i < sizeof properties / sizeof properties[0]; ++i)
                         if (set_pending(a, &first, properties[i], imp, v, true)) { *failed = 1; break; }
                 }
+            } else if ((p == MARGIN_INLINE_SHORTHAND || p == MARGIN_BLOCK_SHORTHAND) && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                int start = p == MARGIN_INLINE_SHORTHAND ? MARGIN_LEFT : MARGIN_TOP;
+                int end = p == MARGIN_INLINE_SHORTHAND ? MARGIN_RIGHT : MARGIN_BOTTOM;
+                uint8_t axis = p == MARGIN_INLINE_SHORTHAND ? PENDING_LOGICAL_INLINE : PENDING_LOGICAL_BLOCK;
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, start, imp, v, axis) ||
+                                    set_pending(a, &first, end, imp, v, axis))) *failed = 1;
             } else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND ||
                         p == INSET_SHORTHAND || p == GAP_SHORTHAND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
@@ -3162,7 +3197,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (tile_declaration(a, &first, p, v, imp)) *failed = 1;
             } else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
-            else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND ||
+            else if ((p == MARGIN_SHORTHAND || p == MARGIN_INLINE_SHORTHAND ||
+                 p == MARGIN_BLOCK_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
                  p == FLEX_FLOW || p == FLEX_SHORTHAND ||
                  p == OBJECT_POSITION ||
@@ -4993,10 +5029,16 @@ static int custom_compute(custom_context *ctx) {
         if (custom_resolve(ctx, entry, 0) < 0) return -1;
     return 0;
 }
-static int pending_spacing_value(int property, char *text, int *out) {
+static int pending_spacing_value(int property, char *text, uint8_t shorthand, int *out) {
     char *tokens[4];
     int count = shorthand_tokens(text, tokens, 4), values[4];
     if (!count) return 0;
+    if (shorthand == PENDING_LOGICAL_INLINE || shorthand == PENDING_LOGICAL_BLOCK) {
+        if (!logical_margin_values(tokens, count, values)) return 0;
+        int start = shorthand == PENDING_LOGICAL_INLINE ? MARGIN_LEFT : MARGIN_TOP;
+        *out = values[property == start ? 0 : 1];
+        return 1;
+    }
     if (property == ROW_GAP || property == COLUMN_GAP) {
         if (!gap_values(tokens, count, values)) return 0;
         *out = values[property - ROW_GAP]; return 1;
@@ -5024,8 +5066,8 @@ static int pending_spacing_value(int property, char *text, int *out) {
     int margin = property >= MARGIN_TOP && property <= MARGIN_LEFT;
     int inset = inset_property(property);
     int first = margin ? MARGIN_TOP : inset ? INSET_TOP : PADDING_TOP;
-    int shorthand = margin ? MARGIN_SHORTHAND : inset ? INSET_SHORTHAND : PADDING_SHORTHAND;
-    if (!spacing_values(shorthand, tokens, count, values)) return 0;
+    int spacing = margin ? MARGIN_SHORTHAND : inset ? INSET_SHORTHAND : PADDING_SHORTHAND;
+    if (!spacing_values(spacing, tokens, count, values)) return 0;
     *out = values[property - first]; return 1;
 }
 
@@ -5211,7 +5253,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                      d->prop == OBJECT_X ? (parent ? parent->object_x : 0) :
                                                           (parent ? parent->object_y : 0);
                 else if (!expanded || !(d->prop == OBJECT_FIT ? value(OBJECT_FIT, text, &resolved_value) :
-                                                               pending_spacing_value(d->prop, text, &resolved_value)))
+                                                               pending_spacing_value(d->prop, text, d->pending_shorthand, &resolved_value)))
                     resolved_value = 0;
             } else if (border_longhand(d->prop)) {
                 border_values parsed;
@@ -5254,11 +5296,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = 0;
             } else if (alignment_property(d->prop) || flex_size_property(d->prop)) {
                 if (!expanded || !(d->pending_shorthand
-                                   ? pending_spacing_value(d->prop, text, &resolved_value)
+                                   ? pending_spacing_value(d->prop, text, d->pending_shorthand, &resolved_value)
                                    : value(d->prop, text, &resolved_value)))
                     (void)value(d->prop, "initial", &resolved_value);
             } else if (!expanded || !(d->pending_shorthand
-                                      ? pending_spacing_value(d->prop, text, &resolved_value)
+                                      ? pending_spacing_value(d->prop, text, d->pending_shorthand, &resolved_value)
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!border_longhand(d->prop) && !sizing_property(d->prop) && !spacing_property(d->prop) &&
