@@ -2259,7 +2259,8 @@ static int selector_name(sb_arena *arena, const char *s, size_t len, size_t *cur
         if (ident(s[end]) || (unsigned char)s[end] >= 0x80) { ++end; continue; }
         if (s[end] != '\\') break;
         escaped = true;
-        if (++end == len || s[end] == '\n' || s[end] == '\r' || s[end] == '\f') return 0;
+        if (++end == len) break; /* An EOF escape decodes to U+FFFD. */
+        if (s[end] == '\n' || s[end] == '\r' || s[end] == '\f') return 0;
         if (hex(s[end]) < 0) { ++end; continue; }
         int digits = 0;
         while (end < len && digits < 6 && hex(s[end]) >= 0) { ++end; ++digits; }
@@ -2277,7 +2278,8 @@ static int selector_name(sb_arena *arena, const char *s, size_t len, size_t *cur
     while (i < len) {
         if (ident(s[i]) || (unsigned char)s[i] >= 0x80) { out[used++] = s[i++]; continue; }
         if (s[i] != '\\') break;
-        if (++i == len || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return 0;
+        if (++i == len) { out[used++] = (char)0xef; out[used++] = (char)0xbf; out[used++] = (char)0xbd; break; }
+        if (s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return 0;
         int h = hex(s[i]);
         if (h < 0) { out[used++] = s[i++]; continue; }
         unsigned cp = 0; int digits = 0;

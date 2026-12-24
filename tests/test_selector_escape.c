@@ -20,7 +20,8 @@ int main(void) {
         ".q\\\"x{height:22px}/* \" */.plain{height:21px}"
         ".brace\\{x{max-width:12px}.-\\31 23{min-height:13px}"
         ".-é{max-height:14px}</style>"
-        "<div class='card card:wide'><div id='a,b' class='bar 123 plain emoji😀 q\"x brace{x -123 -é'></div></div>";
+        "<div class='card card:wide'><div id='a,b' class='bar 123 plain emoji😀 q\"x brace{x -123 -é'></div></div>"
+        "<div id='tail�' class='bad�'></div>";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
     sb_node *node = NULL;
@@ -39,12 +40,17 @@ int main(void) {
         "n.closest('.card\\\\:wide')!==null && n.matches('.plain') && "
         "n.matches('.emoji\\\\1f600') && n.matches(':is(#a\\\\,b,.none)') && "
         "n.matches('.-\\\\31 23') && n.matches('.-é') && n.matches('.brace\\\\{x');}"
-        "function bad(){return document.querySelector('.bad\\\\');}"
+        "function bad(){return document.querySelector('.bad\\\\')===document.getElementById('tail�') && "
+        "document.querySelector('#tail\\\\')===document.getElementById('tail�') && "
+        "document.getElementById('tail�').matches('.bad\\\\') && "
+        "document.querySelector('.other\\\\')===null;}"
+        "function badNewline(){return document.querySelector('.bad" "\\\\\\n" "');}"
         "function badHyphen(){return document.querySelector('.-123');}";
     sb_script_realm *realm = NULL; sb_script_result result = {0};
     assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
     sb_script_result_dispose(&result);
-    check(realm, "checks", SB_SCRIPT_OK); check(realm, "bad", SB_SCRIPT_SYNTAX);
+    check(realm, "checks", SB_SCRIPT_OK); check(realm, "bad", SB_SCRIPT_OK);
+    check(realm, "badNewline", SB_SCRIPT_SYNTAX);
     check(realm, "badHyphen", SB_SCRIPT_SYNTAX);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
     sb_view_destroy(view); puts("selector escapes passed");
