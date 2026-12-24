@@ -470,6 +470,37 @@ static bool string_concat(program *p, js_value callee, const js_value *args, siz
     return ok;
 }
 
+/* Repeat UTF-16 units, accounting for each block and releasing partial output
+ * on cancellation or exhaustion. Empty strings need no count-sized work. */
+static bool string_repeat(program *p, js_value callee, const js_value *args, size_t argc,
+                          size_t offset, js_value *out) {
+    const js_string *text = callee.string;
+    double count = 0;
+    if (argc && !string_extract_index(p, args[0], offset, &count)) return false;
+    if (count < 0 || isinf(count))
+        return js_raise(&p->s, SB_SCRIPT_RANGE, offset, "invalid repeat count");
+    if (!text->length || count == 1) {
+        *out = js_retain((js_value){.kind = SB_SCRIPT_STRING, .string = callee.string});
+        return true;
+    }
+    size_t max_units = (SIZE_MAX - sizeof(js_string)) / sizeof(uint16_t);
+    if (count > (double)(max_units / text->length))
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+    size_t copies = (size_t)count;
+    if (copies > max_units / text->length)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+    size_t length = copies * text->length;
+    js_string *result = js_create_string(p, length, offset);
+    if (!result) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = result};
+    for (size_t i = 0; i < length; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { js_release(p, value); return false; }
+        result->units[i] = text->units[i % text->length];
+    }
+    *out = value;
+    return true;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -484,6 +515,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         return string_search(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_CONCAT)
         return string_concat(p, callee, args, argc, offset, out);
+    if (callee.method == JS_INTRINSIC_STRING_REPEAT)
+        return string_repeat(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_PAD_START || callee.method == JS_INTRINSIC_STRING_PAD_END)
         return string_pad(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_REPLACE || callee.method == JS_INTRINSIC_STRING_REPLACE_ALL)

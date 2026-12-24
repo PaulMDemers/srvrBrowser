@@ -50,7 +50,7 @@ if(SB_SCRIPT_ONLY OR BUILD_TESTING)
             script_string_at script_string_search script_string_index
             script_string_extract script_string_split script_string_trim
             script_string_replace script_string_pad script_string_concat
-            script_string_indexed)
+            script_string_indexed script_string_repeat)
         set(standalone_targets)
         foreach(name IN LISTS standalone_tests)
             add_executable(test_${name} tests/test_${name}.c)
