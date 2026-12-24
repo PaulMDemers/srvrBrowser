@@ -360,6 +360,12 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         return true;
     }
     if (id == 1) {
+        if (js_matches(p, offset, length, "nodeType")) {
+            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = 9};
+            return true;
+        }
+        if (js_matches(p, offset, length, "nodeName"))
+            return string_result(p, "#document", 0, offset, out);
         if (js_matches(p, offset, length, "parentElement")) {
             *out = (js_value){.kind = SB_SCRIPT_NULL};
             return true;
@@ -400,6 +406,27 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     size_t index = id - 2;
     const sb_node *node = &document(p)->nodes[index];
     if (node->tag) {
+        if (js_matches(p, offset, length, "nodeType")) {
+            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = 1};
+            return true;
+        }
+        bool local_name = js_matches(p, offset, length, "localName");
+        if (local_name || js_matches(p, offset, length, "tagName") ||
+            js_matches(p, offset, length, "nodeName")) {
+            js_value name;
+            if (!string_result(p, node->tag, index, offset, &name)) return false;
+            if (!local_name && !node->xml_attributes) {
+                for (size_t i = 0; i < name.string->length; ++i) {
+                    if (!(i % 64) && !js_step(&p->s, offset)) {
+                        js_release(p, name); return false;
+                    }
+                    uint16_t c = name.string->units[i];
+                    if (c >= 'a' && c <= 'z') name.string->units[i] = c - ('a' - 'A');
+                }
+            }
+            *out = name;
+            return true;
+        }
         if (js_matches(p, offset, length, "parentElement")) {
             if (!index) { *out = (js_value){.kind = SB_SCRIPT_NULL}; return true; }
             size_t parent = node->parent;
