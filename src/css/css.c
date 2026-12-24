@@ -25,7 +25,7 @@ enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEP
 enum { CUSTOM_LIMIT = 64, CUSTOM_DEPTH = 32, CUSTOM_TEXT = 4096, CUSTOM_CHAIN = 4096 };
 enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
-    TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
+    TERM_TYPE = 1, TERM_NO_NAMESPACE, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
@@ -3343,16 +3343,21 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
         part->first = out->term_count;
         part->relation = relation;
         int have_type = 0;
-        /* A wildcard namespace needs no prefix binding. Require an explicit
-         * type or universal selector immediately after the vertical bar. */
-        if (i + 1 < len && s[i] == '*' && s[i + 1] == '|') {
-            i += 2;
+        /* Wildcard and empty namespace prefixes need no binding. The
+         * document model contains HTML-namespace elements only. */
+        bool empty_namespace = s[i] == '|';
+        if (empty_namespace || (i + 1 < len && s[i] == '*' && s[i + 1] == '|')) {
+            i += empty_namespace ? 1 : 2;
             if (i == len || (s[i] != '*' && s[i] != '\\' &&
                 (unsigned char)s[i] < 0x80 && !ident_start(s + i, len - i))) return 0;
         }
         if (s[i] == '*') {
             ++i;
             have_type = 1;
+            if (empty_namespace) {
+                if (out->term_count == SELECTOR_TERMS) return -1;
+                out->terms[out->term_count++] = (term){.kind = TERM_NO_NAMESPACE};
+            }
         } else if (s[i] == '\\' || (unsigned char)s[i] >= 0x80 || ident_start(s + i, len - i)) {
             const char *name;
             size_t length;
@@ -3360,7 +3365,8 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
             if (parsed <= 0) return parsed;
             if (out->term_count == SELECTOR_TERMS)
                 return -1;
-            out->terms[out->term_count++] = (term){.kind = TERM_TYPE, .name = name, .length = length};
+            out->terms[out->term_count++] = (term){.kind = empty_namespace ? TERM_NO_NAMESPACE : TERM_TYPE,
+                                                   .name = name, .length = length};
             ++types;
             have_type = 1;
         }
@@ -4040,6 +4046,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         int matched;
         switch (t->kind) {
         case TERM_TYPE: matched = term_equal(view, budget, node->tag, t, !node->xml_attributes); break;
+        case TERM_NO_NAMESPACE: matched = 0; break;
         case TERM_ID: matched = term_equal(view, budget, node->id, t, false); break;
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;

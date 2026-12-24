@@ -285,7 +285,8 @@ static unsigned array_method_key(const js_string *key) {
         {"push", JS_INTRINSIC_ARRAY_PUSH}, {"pop", JS_INTRINSIC_ARRAY_POP},
         {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF},
         {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN},
-        {"at", JS_INTRINSIC_ARRAY_AT}, {"reverse", JS_INTRINSIC_ARRAY_REVERSE}
+        {"at", JS_INTRINSIC_ARRAY_AT}, {"reverse", JS_INTRINSIC_ARRAY_REVERSE},
+        {"concat", JS_INTRINSIC_ARRAY_CONCAT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -657,12 +658,57 @@ static bool array_reverse(program *p, js_value array, size_t offset, js_value *o
     return ok;
 }
 
+/* Copy only stored indices; holes are represented by the final length. */
+static bool concat_array(program *p, js_value result, const js_object *source,
+                         uint32_t base, size_t offset) {
+    for (const property *field = source->fields; field; field = field->next) {
+        if (!js_step(&p->s, offset)) return false;
+        uint32_t index;
+        if (!stored_array_index(p, field, &index) || index >= source->array_length) continue;
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = (double)base + index};
+        if (!js_write_computed(p, offset, result, key, field->value)) return false;
+    }
+    return true;
+}
+static bool array_concat(program *p, js_value source, const js_value *args, size_t argc,
+                         size_t offset, js_value *out) {
+    uint64_t total = source.object->array_length;
+    for (size_t i = 0; i < argc; ++i) {
+        if (!js_step(&p->s, offset)) return false;
+        total += js_is_array(args[i]) ? args[i].object->array_length : 1;
+        if (total > UINT32_MAX)
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "array length exceeded");
+    }
+    js_value result;
+    if (!js_new_array(p, offset, &result)) return false;
+    frame root = {.caller = p->active, .stack = &result, .top = 1};
+    p->active = &root;
+    bool ok = concat_array(p, result, source.object, 0, offset);
+    uint32_t base = source.object->array_length;
+    for (size_t i = 0; i < argc && ok; ++i) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        if (js_is_array(args[i])) {
+            ok = concat_array(p, result, args[i].object, base, offset);
+            base += args[i].object->array_length;
+        } else {
+            js_value key = {.kind = SB_SCRIPT_NUMBER, .number = base++};
+            ok = js_write_computed(p, offset, result, key, args[i]);
+        }
+    }
+    if (ok) ok = js_array_literal_length(p, result, (size_t)total, offset);
+    p->active = root.caller;
+    if (ok) *out = result;
+    return ok;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_CONCAT)
+        return array_concat(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_REVERSE)
         return array_reverse(p, array, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_AT)
@@ -759,6 +805,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "join")) method = JS_INTRINSIC_ARRAY_JOIN;
         else if (js_matches(p, key->offset, key->name.length, "at")) method = JS_INTRINSIC_ARRAY_AT;
         else if (js_matches(p, key->offset, key->name.length, "reverse")) method = JS_INTRINSIC_ARRAY_REVERSE;
+        else if (js_matches(p, key->offset, key->name.length, "concat")) method = JS_INTRINSIC_ARRAY_CONCAT;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
