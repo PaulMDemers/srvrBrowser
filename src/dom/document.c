@@ -402,6 +402,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
     if (id >= 2 && js_matches(p, offset, length, "removeEventListener")) method = DOM_REMOVE_LISTENER;
+    if (id >= 2 && js_matches(p, offset, length, "toggleAttribute")) method = DOM_TOGGLE_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "removeAttribute")) method = DOM_REMOVE_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "setAttribute")) method = DOM_SET_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "getAttribute")) method = DOM_GET_ATTRIBUTE;
@@ -680,6 +681,55 @@ static bool remove_class_attribute(program *p, js_value callee, const js_value *
     change->classes = (replacement){0};
     change->classes_removed = true;
     *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    return true;
+}
+
+static bool class_attribute_present(program *p, size_t index, size_t offset, bool *present) {
+    const sb_node *node = &document(p)->nodes[index];
+    const dom_change *change = find_change(binding_for(p), index);
+    if (change && change->classes_removed) { *present = false; return true; }
+    if (change && change->classes.bytes) { *present = true; return true; }
+    if (node->mutation_classes) { *present = !node->classes_removed; return true; }
+    *present = false;
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (!js_step(&p->s, offset)) return false;
+        if (!strcmp(a->name, "class")) { *present = true; break; }
+    }
+    return true;
+}
+
+static bool toggle_class_attribute(program *p, js_value callee, const js_value *args,
+                                   size_t argc, size_t offset, js_value *out) {
+    if (callee.receiver < 2 || callee.receiver >= CHILDREN_BASE ||
+        callee.receiver - 2 >= document(p)->count || !document(p)->nodes[callee.receiver - 2].tag)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing attribute name");
+    size_t index = callee.receiver - 2;
+    js_value name;
+    if (!js_property_key(p, args[0], offset, &name)) return false;
+    bool is_class;
+    bool ok = attribute_name(p, "class", name.string, document(p)->nodes[index].xml_attributes,
+                             offset, &is_class);
+    js_release(p, name);
+    if (!ok) return false;
+    if (!is_class || !sb_class_update_target(document(p), index))
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported attribute update");
+    bool present;
+    if (!class_attribute_present(p, index, offset, &present)) return false;
+    bool desired = argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED ? js_truthy(args[1]) : !present;
+    if (desired != present) {
+        js_value ignored;
+        if (desired) {
+            js_string *empty = js_create_string(p, 0, offset);
+            if (!empty) return false;
+            js_value value = {.kind = SB_SCRIPT_STRING, .string = empty};
+            js_value set_args[2] = {args[0], value};
+            ok = set_class_attribute(p, callee, set_args, 2, offset, &ignored);
+            js_release(p, value);
+        } else ok = remove_class_attribute(p, callee, args, argc, offset, &ignored);
+        if (!ok) return false;
+    }
+    *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = desired};
     return true;
 }
 
@@ -1166,14 +1216,8 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
     /* Polls above can invalidate a document; a successful poll preserves it. */
     node = &document(p)->nodes[index];
     const char *source = staged_classes(dom, index, node);
-    dom_change *current = find_change(dom, index);
-    bool overridden = (current && (current->classes.bytes || current->classes_removed)) || node->mutation_classes;
-    bool present = current && current->classes_removed ? false :
-                   current && current->classes.bytes ? true : node->mutation_classes && !node->classes_removed;
-    if (!overridden) for (const sb_attr *a = node->attributes; a; a = a->next) {
-        if (!js_step(&p->s, offset)) goto done;
-        if (!strcmp(a->name, "class")) { present = true; break; }
-    }
+    bool present;
+    if (!class_attribute_present(p, index, offset, &present)) goto done;
     size_t count = 0, source_length, starts;
     if (!class_scan(p, source, offset, &source_length, &starts)) goto done;
     if (contains) {
@@ -1498,6 +1542,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         return dom_enqueue(p, args, argc, offset, out);
     if (callee.method == DOM_SET_TIMEOUT || callee.method == DOM_CLEAR_TIMEOUT)
         return dom_timeout(p, callee, args, argc, offset, out);
+    if (callee.method == DOM_TOGGLE_ATTRIBUTE) return toggle_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_SET_ATTRIBUTE) return set_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_REMOVE_ATTRIBUTE) return remove_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_GET_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE)
