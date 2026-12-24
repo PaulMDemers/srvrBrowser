@@ -106,9 +106,9 @@ int main(void) {
         "&& a.matches('.new') && b.matches('.new');}"
         "function liveDone(){return live.length===2 && a.matches('.new') && b.matches('.new');}"
         "function bad(){for(const x of badList){x.className='bad';}return true;}"
-        "function invalid(){for(const x of root.children){}return true;}"
-        "function invalidLive(){for(const x of document.getElementsByClassName('hit')){}return true;}"
-        "function invalidTokens(){for(const x of a.classList){}return true;}"
+        "function children(){for(const x of root.children){}return true;}"
+        "function classCollection(){for(const x of document.getElementsByClassName('hit')){}return true;}"
+        "function classTokens(){for(const x of a.classList){}return true;}"
         "function invalidEvent(){for(const x of event){}return true;}"
         "function empty(){let n=0;for(const x of document.querySelectorAll('.none')){n++;}return n===0;}"
         "function ephemeral(){let n=0;for(const x of document.querySelectorAll('.done')){let i=0;"
@@ -124,9 +124,9 @@ int main(void) {
     sb_script_result out = {0};
     assert(sb_script_dom_create(v, script, strlen(script), &o, &r, &out) == SB_SCRIPT_OK);
     sb_script_result_dispose(&out);
-    call(r, "invalid", SB_SCRIPT_TYPE, 0);
-    call(r, "invalidLive", SB_SCRIPT_TYPE, 0);
-    call(r, "invalidTokens", SB_SCRIPT_TYPE, 0);
+    call(r, "children", SB_SCRIPT_OK, 1);
+    call(r, "classCollection", SB_SCRIPT_OK, 1);
+    call(r, "classTokens", SB_SCRIPT_OK, 1);
     call(r, "empty", SB_SCRIPT_OK, 1);
     call(r, "change", SB_SCRIPT_OK, 1);
     assert(sb_script_dom_flush(r) == SB_SCRIPT_OK);

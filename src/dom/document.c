@@ -1033,30 +1033,17 @@ static bool indexed_length(program *p, js_value base, size_t offset, uint32_t *o
             *out = (uint32_t)list->count; return true;
         }
         if (!payload_is(payload, DOM_PAYLOAD_LIVE_COLLECTION))
-            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported indexed collection");
         if (!live_collection_read(p, payload, offset, LIVE_COLLECTION_COUNT, 0, NULL, &length)) return false;
     } else if (id >= CHILDREN_BASE && id < CLASSLIST_BASE) {
         if (!collection_read(p, id, offset, ELEMENT_COUNT, 0, &length)) return false;
     } else if (id >= CLASSLIST_BASE && id < DATASET_BASE && id - CLASSLIST_BASE < document(p)->count) {
         if (!class_length(p, id - CLASSLIST_BASE, offset, &length)) return false;
-    } else return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
+    } else return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported indexed collection");
     if (length.kind != SB_SCRIPT_NUMBER || length.number < 0 || length.number > UINT32_MAX)
         return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "collection too large");
     *out = (uint32_t)length.number;
     return true;
-}
-
-/* Direct for-of is limited to static and live NodeList payloads. */
-static bool iterable_length(program *p, js_value base, size_t offset, uint32_t *out) {
-    if (js_host_id(base) != SIZE_MAX)
-        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported iterable");
-    void *payload = js_host_payload(base);
-    if (payload_is(payload, DOM_PAYLOAD_NODELIST))
-        return indexed_length(p, base, offset, out);
-    if (payload_is(payload, DOM_PAYLOAD_LIVE_COLLECTION) &&
-        ((const dom_live_collection *)payload)->filter == LIVE_BY_NAME)
-        return indexed_length(p, base, offset, out);
-    return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported iterable");
 }
 
 static bool item_index(program *p, const js_value *args, size_t argc, size_t offset, uint32_t *out) {
@@ -1731,7 +1718,7 @@ sb_script_status sb_script_dom_create(sb_view *view, const char *source, size_t 
         .global = global, .attach = attach, .detach = detach,
         .valid = valid, .can_eval = can_eval, .running = running, .flush = flush,
         .read = read_property, .read_index = read_index, .indexed_length = indexed_length,
-        .iterable_length = iterable_length,
+        .iterable_length = indexed_length,
         .write = write_property, .call = call_method
     };
     return js_realm_create(source, length, options, &host, view, out, result);
