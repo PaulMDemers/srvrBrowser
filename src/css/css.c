@@ -400,55 +400,6 @@ static int nonnegative_percentage(const char *s, int *out) {
 static int width_percent_encoding(int hundredths, int zero) {
     return !hundredths ? zero : !(hundredths % 100) ? -(hundredths / 100) : -(1000 + hundredths);
 }
-/* One or two signed length-percentage terms. Keep the operands
- * distinct until layout supplies the containing block size. */
-static int calc_size(const char *s, bool vertical, int *out) {
-    if (!css_word(&s, "calc") || *s++ != '(') return 0;
-    int percent = 0, pixels = 0, op = 1;
-    bool has_percent = false;
-    for (int term = 0; term < 2; ++term) {
-        while (ws(*s)) ++s;
-        int sign = op;
-        if (*s == '-' || *s == '+') {
-            if (*s++ == '-') sign = -sign;
-        }
-        int amount;
-        const char *end;
-        if (percentage_hundredths_end(s, &end, &amount)) {
-            has_percent = true;
-            percent += sign * amount;
-            s = end;
-        } else {
-            if (!isdigit((unsigned char)*s)) return 0;
-            amount = 0;
-            while (isdigit((unsigned char)*s)) {
-                int digit = *s++ - '0';
-                if (amount > (32767 - digit) / 10) return 0;
-                amount = amount * 10 + digit;
-            }
-            if (!css_word(&s, "px")) return 0;
-            pixels += sign * amount;
-        }
-        int space = ws(*s);
-        while (ws(*s)) ++s;
-        if (*s == ')') break;
-        if (term || !space || (*s != '+' && *s != '-') || !ws(s[1])) return 0;
-        op = *s++ == '-' ? -1 : 1;
-    }
-    if (*s != ')' || s[1] || percent < -SB_CALC_PERCENT || percent > SB_CALC_PERCENT ||
-        pixels < -32767 || pixels > 32767) return 0;
-    /* A zero percentage is still indefinite in an auto-height parent,
-     * even if it cancels out or is added to an absolute length. */
-    if (!has_percent) *out = pixels > 0 ? pixels : INT_MIN;
-    else if (!pixels) {
-        if (percent < 0) percent = 0;
-        *out = vertical ? -(percent + 1) : width_percent_encoding(percent, INT_MIN);
-    } else {
-        if (pixels < -SB_CALC_PX || pixels >= SB_CALC_PX) return 0;
-        *out = -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * SB_CALC_PX) + pixels + SB_CALC_PX);
-    }
-    return 1;
-}
 static int inset_percent_value(const char *s, int sign, int *out) {
     int value;
     if (!percentage_hundredths(s, &value)) return 0;
@@ -499,6 +450,113 @@ static int flex_factor_end(const char *s, const char **end, int *out) {
     if (negative && value) return 0;
     *out = value;
     *end = s;
+    return 1;
+}
+/* Reduce arithmetic to a number or a length plus a percentage. The
+ * percentage remains unresolved until layout. Round only the final
+ * coefficients to the engine's whole px and hundredths of a percent. */
+typedef struct {
+    double pixels, percent;
+    bool scalar, has_percent;
+} calc_value;
+typedef struct { const char *s; int terms; } calc_parser;
+
+static bool calc_bounded(calc_value v) {
+    return v.pixels >= -1e9 && v.pixels <= 1e9 && v.percent >= -1e9 && v.percent <= 1e9;
+}
+static bool calc_sum(calc_parser *, int, calc_value *);
+
+static bool calc_atom(calc_parser *p, int depth, calc_value *out) {
+    const char *s = p->s;
+    while (ws(*s)) ++s;
+    if (*s == '(' || css_word(&s, "calc")) {
+        if (*s != '(' || depth >= 32) return false;
+        p->s = s + 1;
+        return calc_sum(p, depth + 1, out);
+    }
+    if (++p->terms > 64) return false;
+    int sign = 1;
+    if (*s == '+' || *s == '-') {
+        if (*s++ == '-') sign = -1;
+        if (*s == '+' || *s == '-') return false;
+    }
+    int amount;
+    int64_t numerator, denominator;
+    if (percentage_hundredths_end(s, &s, &amount))
+        *out = (calc_value){.percent = sign * amount, .has_percent = true};
+    else if (sb_css_absolute(&s, 32767, &numerator, &denominator))
+        *out = (calc_value){.pixels = (double)(sign * numerator) / (double)denominator};
+    else if (flex_factor_end(s, &s, &amount))
+        *out = (calc_value){.pixels = (double)(sign * amount) / SB_FLEX_ONE, .scalar = true};
+    else return false;
+    p->s = s;
+    return true;
+}
+
+static bool calc_product(calc_parser *p, int depth, calc_value *out) {
+    if (!calc_atom(p, depth, out)) return false;
+    for (;;) {
+        const char *s = p->s;
+        while (ws(*s)) ++s;
+        if (*s != '*' && *s != '/') return true;
+        p->s = s + 1;
+        calc_value right;
+        if (!calc_atom(p, depth, &right)) return false;
+        if (*s == '/') {
+            if (!right.scalar || (right.pixels > -1e-9 && right.pixels < 1e-9)) return false;
+            out->pixels /= right.pixels;
+            out->percent /= right.pixels;
+        } else {
+            if (!out->scalar && !right.scalar) return false;
+            if (!right.scalar) {
+                calc_value swap = *out;
+                *out = right;
+                right = swap;
+            }
+            out->pixels *= right.pixels;
+            out->percent *= right.pixels;
+        }
+        if (!calc_bounded(*out)) return false;
+    }
+}
+
+static bool calc_sum(calc_parser *p, int depth, calc_value *out) {
+    if (!calc_product(p, depth, out)) return false;
+    for (;;) {
+        const char *s = p->s;
+        while (ws(*s)) ++s;
+        if (*s == ')') { p->s = s + 1; return true; }
+        if (s == p->s || (*s != '+' && *s != '-') || !ws(s[1])) return false;
+        int sign = *s == '+' ? 1 : -1;
+        p->s = s + 1;
+        calc_value right;
+        if (!calc_product(p, depth, &right) || out->scalar != right.scalar) return false;
+        out->pixels += sign * right.pixels;
+        out->percent += sign * right.percent;
+        out->has_percent |= right.has_percent;
+        if (!calc_bounded(*out)) return false;
+    }
+}
+
+static int calc_size(const char *s, bool vertical, int *out) {
+    if (!css_word(&s, "calc") || *s != '(') return 0;
+    calc_parser parser = {.s = s + 1};
+    calc_value result;
+    if (!calc_sum(&parser, 1, &result) || *parser.s || result.scalar ||
+        result.percent < -SB_CALC_PERCENT || result.percent > SB_CALC_PERCENT ||
+        result.pixels < -32767 || result.pixels > 32767) return 0;
+    int percent = (int)(result.percent + (result.percent < 0 ? -0.5 : 0.5));
+    int pixels = (int)(result.pixels + (result.pixels < 0 ? -0.5 : 0.5));
+    /* A zero percentage is still indefinite in an auto-height parent,
+     * even if it cancels out or is added to an absolute length. */
+    if (!result.has_percent) *out = pixels > 0 ? pixels : INT_MIN;
+    else if (!pixels) {
+        if (percent < 0) percent = 0;
+        *out = vertical ? -(percent + 1) : width_percent_encoding(percent, INT_MIN);
+    } else {
+        if (pixels < -SB_CALC_PX || pixels >= SB_CALC_PX) return 0;
+        *out = -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * SB_CALC_PX) + pixels + SB_CALC_PX);
+    }
     return 1;
 }
 static int flex_factor(const char *s, int *out) {
