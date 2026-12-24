@@ -5921,20 +5921,38 @@ static int leading_margin(flow *f, int width, int padding_top, int *top) {
     int positive = *top > 0 ? *top : 0, negative = *top < 0 ? *top : 0;
     size_t child = first_top_block(f->doc, f->block, &floats);
     f->adjoining_child = child;
+    bool known_width = true;
     while (child) {
         const sb_style *s = &f->doc->nodes[child].style;
         int margins[4];
-        if (box_margins(f->layout, s, width, margins)) return -1;
+        /* Intrinsic sizing may need a separate formatting pass. Absolute
+         * top margins still join across such a box, but do not guess a
+         * percentage basis or split an unresolved set partway through. */
+        if (!known_width && ((s->margin_percent & 1u) || s->padding[0] < 0)) {
+            f->adjoining_child = f->adjoining_end = 0;
+            return 0;
+        }
+        if (box_margins(f->layout, s, known_width ? width : 0, margins)) return -1;
         if (margins[0] > positive) positive = margins[0];
         if (margins[0] < negative) negative = margins[0];
         f->adjoining_end = child;
         size_t next = first_top_block(f->doc, child, &floats);
-        if (!next || s->ratio_width || s->fit_content_width || intrinsic_width(s)) break;
+        if (!next) break;
+        if (!known_width) {
+            if (s->padding[0]) break;
+            child = next;
+            continue;
+        }
         /* Resolve deeper percentage margins against their own block. */
         int padding[4], horizontal, vertical, inner;
         bounds limits;
         if (box_edges(f->layout, s, width, padding, &horizontal, &vertical)) return -1;
         if (padding[0]) break;
+        if ((!s->width && s->ratio_width) || s->fit_content_width || intrinsic_width(s)) {
+            known_width = false;
+            child = next;
+            continue;
+        }
         if (width_bounds(f->layout, s, width, horizontal, &limits)) return -1;
         if (s->width) {
             if (resolved_width(f->layout, s, s->width, width, horizontal, &inner)) return -1;

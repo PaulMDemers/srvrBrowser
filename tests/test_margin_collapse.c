@@ -79,7 +79,27 @@ static void nested(int z, int d) {
     sb_view_destroy(v);
 }
 
+static void ratio_chain(void) {
+    const char html[] = "<style>body{margin:0}main{padding-top:40px}"
+        "section{width:100px;margin-top:10px;background:red}"
+        "div{width:80px;aspect-ratio:1/1;margin-top:-6px;background:blue}"
+        "a{display:block;width:60px;height:20px;margin-top:20px;background:green}</style>"
+        "<main><section><div><a href=target></a></div></section></main>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 120));
+    int boxes = 0;
+    for (size_t i = 0; i < v->layout.count; ++i) {
+        const sb_command *cmd = &v->layout.commands[i];
+        if (cmd->op != SB_FILL) continue;
+        assert(cmd->y == 54);
+        ++boxes;
+    }
+    assert(boxes == 3 && !sb_view_link_at(v, 2, 53) && sb_view_link_at(v, 2, 54));
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    ratio_chain();
     for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
         check(z, d, 10, 20, "", 60, 60, 0);
         check(z, d, 10, 0, "", 50, 50, 0);
