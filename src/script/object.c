@@ -239,7 +239,8 @@ static bool computed_key(program *p, size_t offset, js_value base, js_value key,
 static unsigned array_method_key(const js_string *key) {
     static const struct { const char *name; unsigned method; } names[] = {
         {"push", JS_INTRINSIC_ARRAY_PUSH}, {"pop", JS_INTRINSIC_ARRAY_POP},
-        {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF}
+        {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF},
+        {"slice", JS_INTRINSIC_ARRAY_SLICE}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -385,12 +386,60 @@ static bool array_search(program *p, js_object *object, unsigned method, const j
     return true;
 }
 
+static bool slice_index(program *p, js_value value, uint32_t length, size_t offset, uint32_t *out) {
+    double n = 0;
+    switch (value.kind) {
+        case SB_SCRIPT_NUMBER: n = value.number; break;
+        case SB_SCRIPT_BOOLEAN: n = value.number != 0; break;
+        case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: break;
+        case SB_SCRIPT_STRING:
+            if (!js_string_number(p, value.string, offset, &n)) return false;
+            break;
+        default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+    }
+    if (isnan(n)) n = 0;
+    else if (isfinite(n)) n = trunc(n);
+    if (n < 0) { n += length; if (n < 0) n = 0; }
+    if (n > length) n = length;
+    *out = (uint32_t)n;
+    return true;
+}
+
+/* No indexed accessors or prototypes exist in this subset, so visiting only
+ * stored indices preserves holes while avoiding a walk over sparse length. */
+static bool array_slice(program *p, js_object *source, const js_value *args, size_t argc,
+                        size_t offset, js_value *out) {
+    uint32_t length = source->array_length, start = 0, end = length;
+    if (argc && !slice_index(p, args[0], length, offset, &start)) return false;
+    if (argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED &&
+        !slice_index(p, args[1], length, offset, &end)) return false;
+    if (end < start) end = start;
+    js_value copy;
+    if (!js_new_array(p, offset, &copy)) return false;
+    frame root = {.caller = p->active, .stack = &copy, .top = 1};
+    p->active = &root;
+    bool ok = true;
+    for (const property *field = source->fields; field && ok; field = field->next) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        uint32_t index;
+        if (!stored_array_index(p, field, &index) || index < start || index >= end) continue;
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = index - start};
+        ok = js_write_computed(p, offset, copy, key, field->value);
+    }
+    if (ok) ok = js_array_literal_length(p, copy, end - start, offset);
+    p->active = root.caller;
+    if (ok) *out = copy;
+    return ok;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_SLICE)
+        return array_slice(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_INCLUDES || callee.method == JS_INTRINSIC_ARRAY_INDEX_OF)
         return array_search(p, object, callee.method, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_PUSH) {
@@ -474,6 +523,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "pop")) method = JS_INTRINSIC_ARRAY_POP;
         else if (js_matches(p, key->offset, key->name.length, "includes")) method = JS_INTRINSIC_ARRAY_INCLUDES;
         else if (js_matches(p, key->offset, key->name.length, "indexOf")) method = JS_INTRINSIC_ARRAY_INDEX_OF;
+        else if (js_matches(p, key->offset, key->name.length, "slice")) method = JS_INTRINSIC_ARRAY_SLICE;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

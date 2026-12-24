@@ -615,10 +615,16 @@ static void gradient_styles(sb_view *view) {
                       "green 30% 40%,red 40% 50%,blue 50% 60%,green)";
     assert(!sb_style_document(&doc) && !n[2].style.gradient.count);
     n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:unset;"
-                      "background-image:linear-gradient(45deg,red,blue);"
+                      "background-image:linear-gradient(45degdeg,red,blue);"
                       "background-image:linear-gradient(red 32768px,blue);"
                       "background-image:linear-gradient(red,rgba(0,0,0,.5));";
     assert(!sb_style_document(&doc) && !n[2].style.gradient.count);
+    n[2].inline_css = "background-image:linear-gradient(423.75deg,red,blue);"
+                      "background-image:linear-gradient(to top top,red,green);"
+                      "background-image:linear-gradient(to bottom right left,red,green);"
+                      "background-image:linear-gradient(45,red,green)";
+    assert(!sb_style_document(&doc) && n[2].style.gradient.angle == 6375 &&
+           !n[2].style.gradient.corner && n[2].style.gradient.colors[1] == 0x0000ff);
     n[2].inline_css = "background-image:linear-gradient(to left,red,blue)";
     assert(!sb_style_document(&doc) && n[2].style.gradient.count == 2 &&
            !n[2].style.gradient.vertical && n[2].style.gradient.reverse);

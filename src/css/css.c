@@ -1464,11 +1464,10 @@ static int property(const char *s) {
             return names[i].prop;
     return -1;
 }
-/* Recognize cardinal angles using fixed decimal units. Other angles require
- * two-dimensional gradient geometry, which this renderer does not yet have. */
-static int gradient_angle(const char *s, int *quadrant) {
+/* Reduce decimal angle units to a clockwise direction before painting. */
+static int gradient_angle(const char *s, int *hundredths) {
     int negative = 0, digits = 0, fractional = 0;
-    int64_t whole = 0, fraction = 0, scale = 1000000;
+    int64_t whole = 0, fraction = 0, scale = 1000000000;
     if (*s == '+' || *s == '-') negative = *s++ == '-';
     while (*s >= '0' && *s <= '9') {
         if (whole > 1000000) return 0;
@@ -1480,23 +1479,49 @@ static int gradient_angle(const char *s, int *quadrant) {
         if (*s < '0' || *s > '9') return 0;
         while (*s >= '0' && *s <= '9') {
             int d = *s++ - '0';
-            if (fractional < 6) { fraction = fraction * 10 + d; ++fractional; }
-            else if (d) return 0;
+            if (fractional < 9) { fraction = fraction * 10 + d; ++fractional; }
             digits = 1;
         }
     }
     if (!digits || whole > 1000000) return 0;
-    while (fractional++ < 6) fraction *= 10;
+    while (fractional++ < 9) fraction *= 10;
     int64_t angle = whole * scale + fraction, period;
     if (eq_ascii(s, "deg")) period = 360 * scale;
     else if (eq_ascii(s, "grad")) period = 400 * scale;
     else if (eq_ascii(s, "turn")) period = scale;
-    else if ((!*s || eq_ascii(s, "rad")) && !angle) period = scale;
+    else if (eq_ascii(s, "rad")) {
+        /* The bounded decimal input remains within exact integer range. */
+        int64_t units = (int64_t)(angle * (18000.0 / (3.14159265358979323846 * scale)) + 0.5);
+        *hundredths = (int)((negative ? -units : units) % 36000 + 36000) % 36000;
+        return 1;
+    } else if (!*s && !angle) period = scale;
     else return 0;
-    angle %= period;
-    if (angle % (period / 4)) return 0;
-    int q = (int)(angle / (period / 4));
-    *quadrant = negative && q ? 4 - q : q;
+    int units = (int)(((angle % period) * 36000 + period / 2) / period);
+    *hundredths = (negative ? 36000 - units : units) % 36000;
+    return 1;
+}
+
+/* A corner keyword denotes a direction relative to the box's aspect
+ * ratio. Keep its quadrant distinct from a numeric angle. */
+static int gradient_direction(const char *text, sb_gradient *gradient) {
+    int x = 0, y = 0;
+    while (*text) {
+        if (!x && css_word(&text, "left")) x = -1;
+        else if (!x && css_word(&text, "right")) x = 1;
+        else if (!y && css_word(&text, "top")) y = -1;
+        else if (!y && css_word(&text, "bottom")) y = 1;
+        else return 0;
+        if (*text && !ws(*text)) return 0;
+        while (ws(*text)) ++text;
+    }
+    if (!x && !y) return 0;
+    if (x && y) {
+        gradient->corner = true;
+        gradient->angle = x > 0 ? (y > 0 ? 13500 : 4500) : (y > 0 ? 22500 : 31500);
+    } else {
+        gradient->vertical = !x;
+        gradient->reverse = x < 0 || y < 0;
+    }
     return 1;
 }
 
@@ -1555,17 +1580,16 @@ static int gradient_value(const char *s, sb_gradient *out) {
         *end = 0;
         char *stop = trim(part);
         const char *direction = stop;
-        int quadrant;
+        int angle;
         if (first_part && css_word(&direction, "to") && ws(*direction)) {
             while (ws(*direction)) ++direction;
-            if (eq_ascii(direction, "right")) gradient.vertical = false;
-            else if (eq_ascii(direction, "left")) { gradient.vertical = false; gradient.reverse = true; }
-            else if (eq_ascii(direction, "top")) gradient.reverse = true;
-            else if (!eq_ascii(direction, "bottom")) return 0;
-            if (!delimiter_char) return 0;
-        } else if (first_part && gradient_angle(stop, &quadrant)) {
-            gradient.vertical = quadrant == 0 || quadrant == 2;
-            gradient.reverse = quadrant == 0 || quadrant == 3;
+            if (!gradient_direction(direction, &gradient) || !delimiter_char) return 0;
+        } else if (first_part && gradient_angle(stop, &angle)) {
+            if (angle % 9000) gradient.angle = (uint16_t)angle;
+            else {
+                gradient.vertical = angle == 0 || angle == 18000;
+                gradient.reverse = angle == 0 || angle == 27000;
+            }
             if (!delimiter_char) return 0;
         } else {
             char *name = gradient_token(&stop);

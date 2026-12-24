@@ -3,6 +3,7 @@
 #include "srvrui/provider.h"
 #include "srvrui/paint_internal.h"
 #include <srvr_browser/srvrui.h>
+#include <math.h>
 
 static sb_metrics measure(void *context, int size, const char *text) {
     const sb_fallback *provider = context;
@@ -435,8 +436,8 @@ static uint32_t composite(uint32_t src, uint32_t dst, unsigned transparency) {
     return rgb;
 }
 
-/* Opaque sRGB stops, in hundredths of a physical pixel. Sampling at
- * pixel centers also gives coincident stops a sharp transition at 2x. */
+/* Opaque sRGB stops. Axial ramps use hundredths of a physical pixel.
+ * Oblique ramps keep two more digits for fractional projections. */
 static uint32_t gradient_average(const sb_gradient *g, const int64_t *stops, int64_t cycle) {
     uint32_t result = 0;
     int64_t denominator = cycle ? 2 * cycle : 2 * (g->count - 1);
@@ -454,7 +455,7 @@ static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, int64
     if (g->count == 1) return g->colors[0];
     if (g->repeating) {
         int64_t cycle = stops[g->count - 1] - stops[0];
-        if (cycle < 100) return gradient_average(g, stops, cycle);
+        if (cycle < (g->angle ? 10000 : 100)) return gradient_average(g, stops, cycle);
         int64_t offset = (t - stops[0]) % cycle;
         if (offset < 0) offset += cycle;
         t = stops[0] + offset;
@@ -474,12 +475,36 @@ static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, int64
     return g->colors[g->count - 1];
 }
 
+static int64_t gradient_offset(int at, int64_t origin, int64_t period) {
+    int64_t t = (at - origin) % period;
+    return t < 0 ? t + period : t;
+}
+
 static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
-                          const sb_gradient *g, int64_t origin, int64_t length, int zoom) {
+                          const sb_gradient *g, int64_t x0, int64_t y0,
+                          int64_t width, int64_t height, int zoom) {
     struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
-    if (!r.w || !r.h || length <= 0 || !g->count || g->count > SB_GRADIENT_STOPS) return;
+    if (!r.w || !r.h || width <= 0 || height <= 0 || !g->count || g->count > SB_GRADIENT_STOPS) return;
     int64_t scale = desk_canvas_scale(canvas), stops[SB_GRADIENT_STOPS];
+    int64_t length = g->vertical ? height : width;
     int64_t period = length * scale;
+    double dx = 0, dy = 0, line = 0;
+    if (g->angle) {
+        /* Project the rectangle onto the CSS direction. For keywords the
+         * normal to the other diagonal has components (height, width). */
+        if (g->corner) {
+            double norm = hypot((double)width, (double)height);
+            dx = height / norm;
+            dy = width / norm;
+            if (g->angle > 18000) dx = -dx;
+            if (g->angle < 9000 || g->angle > 27000) dy = -dy;
+        } else {
+            double radians = g->angle * (3.14159265358979323846 / 18000);
+            dx = sin(radians);
+            dy = -cos(radians);
+        }
+        line = (fabs(dx) * width + fabs(dy) * height) * scale;
+    }
     /* The parser supplies both endpoints. Fix decreasing positions before
      * spacing each run of omitted interior stops between its neighbors. */
     int previous = 0;
@@ -487,14 +512,20 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
         int pos = g->positions[i];
         if (pos == INT16_MIN) continue;
         int64_t stop;
-        if (pos <= -SB_CALC_BASE) {
+        if (g->angle && pos < 0) {
+            if (pos <= -SB_CALC_BASE) {
+                int64_t absolute = sb_signed_calc_exact(pos, 0, zoom);
+                int64_t percent = sb_signed_calc_exact(pos, 1, zoom) - absolute;
+                stop = (int64_t)llround(line * percent + absolute * scale);
+            } else stop = (int64_t)llround(line * (-1 - pos) * 100);
+        } else if (pos <= -SB_CALC_BASE) {
             /* Resolve against the full gradient line, never the dirty tile. */
             int64_t exact = sb_signed_calc_exact(pos, length, zoom) * scale;
             stop = (exact + (exact < 0 ? -50 : 50)) / 100;
         } else if (pos < 0) stop = period * (-1 - pos);
         else {
             if (pos >= SB_GRADIENT_NEGATIVE) pos = SB_GRADIENT_NEGATIVE - pos;
-            stop = scale * pos * (zoom ? zoom : 100);
+            stop = scale * pos * (zoom ? zoom : 100) * (g->angle ? 100 : 1);
         }
         stops[i] = i && stop < stops[previous] ? stops[previous] : stop;
         int steps = i - previous;
@@ -503,10 +534,24 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                 ((stops[i] - stops[previous]) * j + steps / 2) / steps;
         previous = i;
     }
-    int64_t at = ((g->vertical ? r.y : r.x) - origin * scale) % period;
-    if (at < 0) at += period;
+    int64_t at = gradient_offset(g->vertical ? r.y : r.x, (g->vertical ? y0 : x0) * scale, period);
     uint32_t *first = canvas->pixels + (size_t)r.y * canvas->stride + r.x;
-    if (g->vertical) {
+    if (g->angle) {
+        int64_t w = width * scale, h = height * scale;
+        int64_t start = gradient_offset(r.x, x0 * scale, w);
+        int64_t v = gradient_offset(r.y, y0 * scale, h);
+        for (int y = 0; y < r.h; ++y) {
+            uint32_t *row = first + (size_t)y * canvas->stride;
+            double ty = (dy < 0 ? h - v - 0.5 : v + 0.5) * fabs(dy);
+            int64_t u = start;
+            for (int x = 0; x < r.w; ++x) {
+                double tx = (dx < 0 ? w - u - 0.5 : u + 0.5) * fabs(dx);
+                row[x] = gradient_color(g, stops, (int64_t)llround((tx + ty) * 10000));
+                if (++u == w) u = 0;
+            }
+            if (++v == h) v = 0;
+        }
+    } else if (g->vertical) {
         for (int y = 0; y < r.h; ++y) {
             int64_t t = at * 100 + 50;
             uint32_t color = gradient_color(g, stops, g->reverse ? period * 100 - t : t);
@@ -638,8 +683,7 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
     }
     if (canvas_gradient)
         fill_gradient(canvas, canvas->clip, canvas_gradient,
-                      canvas_gradient->vertical ? (int64_t)frame.y - scroll_y : frame.x,
-                      canvas_gradient->vertical ? frame.h : frame.w, v->layout.zoom);
+                      frame.x, (int64_t)frame.y - scroll_y, frame.w, frame.h, v->layout.zoom);
     else desk_fill(canvas, frame, background);
     for (size_t i = 0; i < sb_paint_limit(&v->layout); i++) {
         const sb_command *cmd = sb_paint_at(&v->layout, i);
@@ -677,10 +721,11 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
             }
             if (cmd->gradient_fill && cmd->node < v->doc.count) {
                 const sb_gradient *g = &v->doc.nodes[cmd->node].style.gradient;
-                int64_t origin = (g->vertical ? y : x) + cmd->gradient.origin;
-                int64_t length = (int64_t)(g->vertical ? r.h : r.w) + cmd->gradient.extra;
-                if (length > 0) {
-                    fill_gradient(canvas, visible, g, origin, length, v->layout.zoom);
+                int64_t width = (int64_t)r.w + cmd->gradient.extra_w;
+                int64_t height = (int64_t)r.h + cmd->gradient.extra_h;
+                if (width > 0 && height > 0) {
+                    fill_gradient(canvas, visible, g, x + cmd->gradient.x, y + cmd->gradient.y,
+                                  width, height, v->layout.zoom);
                     continue;
                 }
             }

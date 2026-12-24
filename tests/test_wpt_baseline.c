@@ -209,7 +209,23 @@ static void border_width_bars(const pair *p, const uint32_t *ref, int height) {
     {"css/CSS2/borders/border-left-width-" number ".xht", \
      "css/CSS2/borders/border-left-width-" number "-ref.xht", \
      PASS, NULL, border_width_bars, 0, 0, width, 96}
+/* The 50% stop of a corner gradient goes through both adjacent
+ * vertices. No pixel center lies on that line in these 2:1 boxes. */
+static void corner_gradients(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height > 400);
+    for (int box = 0; box < 4; ++box) {
+        for (int y = 0; y < 100; ++y) for (int x = 0; x < 200; ++x) {
+            int u = box == 1 || box == 2 ? 199 - x : x;
+            int v = box >= 2 ? 99 - y : y;
+            assert(ref[(box * 100 + y) * WIDTH + x] == (u + 2 * v < 199 ? 0 : 0xd3d3d3));
+        }
+    }
+}
 static const pair cases[] = {
+    {"css/css-images/linear-gradient-non-square.html",
+     "css/css-images/reference/linear-gradient-non-square-ref.html",
+     PASS, NULL, corner_gradients, 0, 0, 0, 0},
     BLUE_BORDER("left-003", 5),
     BLUE_BORDER("right-003", 5),
     BLUE_BORDER("top-005", 96),

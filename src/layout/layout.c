@@ -442,14 +442,17 @@ static void clip_background(sb_command *fill, const sb_style *style, const int b
     if (fill->gradient_fill) {
         /* Keep the sizing area independent of background-clip. Relative
          * geometry follows later translations and cross-axis stretching. */
-        bool vertical = style->gradient.vertical;
-        int start = border[vertical ? 0 : 3], total = start + border[vertical ? 2 : 1];
-        if (clip == SB_BACKGROUND_BORDER) {
-            fill->gradient.origin = start;
-            fill->gradient.extra = -total;
-        } else if (clip == SB_BACKGROUND_CONTENT) {
-            fill->gradient.origin = (vertical ? fill->y - y : fill->x - x) + start;
-            fill->gradient.extra = (vertical ? fill->h - height : fill->w - width) - total;
+        if (clip != SB_BACKGROUND_PADDING) {
+            fill->gradient.x = border[3];
+            fill->gradient.y = border[0];
+            fill->gradient.extra_w = -border[3] - border[1];
+            fill->gradient.extra_h = -border[0] - border[2];
+            if (clip == SB_BACKGROUND_CONTENT) {
+                fill->gradient.x += fill->x - x;
+                fill->gradient.y += fill->y - y;
+                fill->gradient.extra_w += fill->w - width;
+                fill->gradient.extra_h += fill->h - height;
+            }
         }
     }
     if (clip == SB_BACKGROUND_CONTENT) {
@@ -3307,10 +3310,9 @@ static int grid_auto_span(int start, int end, unsigned negative) {
     return start < 0 ? -start : end < 0 ? -end : 1;
 }
 
-/* Mixed placement uses the existing flex allocator for factors at least
- * one. Smaller factors have partial-fill behavior kept on the old path. */
+/* The track allocator handles both full and partial flexible factors. */
 static bool grid_mixed_flex_track(int value) {
-    return flexible_track(value) && value >= SB_FLEX_ONE;
+    return flexible_track(value);
 }
 
 /* Fixed integer minima are already handled by the flex track allocator. */
@@ -3591,8 +3593,7 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             }
         }
     }
-    /* Flexible spans need zero item floors; general intrinsic minimums and
-     * sub-unit flex factors remain on the existing fallback path. */
+    /* A spanning item's content floor across flexible tracks is not yet measured. */
     if (has_auto_span || flex_span) for (int i = x_extent.first; i < x_extent.limit; ++i) {
         int value = grid_track_value(i, grid->grid_columns, grid->grid_count,
                                      grid->grid_auto_columns, grid->grid_auto_column_count);

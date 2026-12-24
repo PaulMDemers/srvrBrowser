@@ -36,7 +36,8 @@ typedef struct {
      * -1 minus the percentage, INT16_MIN for omitted, or a signed calc tag. */
     int32_t positions[SB_GRADIENT_STOPS];
     uint8_t count;
-    bool vertical, repeating, reverse;
+    bool vertical : 1, repeating : 1, reverse : 1, corner : 1;
+    uint16_t angle; /* Non-axis directions, clockwise hundredths of a degree. */
 } sb_gradient;
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
@@ -235,17 +236,18 @@ typedef struct {
     int x, y, w, h; /* logical document coordinates, text uses top-of-line */
     uint32_t color;
     union {
-        int font_size;
-        int clip_inset;
-        /* Padding-box gradient geometry relative to the clipped fill. */
-        struct { int origin, extra; } gradient;
+        struct {
+            union { int font_size, clip_inset; };
+            const char *text;
+        };
+        /* Padding-box geometry relative to the clipped gradient fill. */
+        struct { int x, y, extra_w, extra_h; } gradient;
     };
     bool overflow_visible; /* SB_PUSH_CLIP retains the ancestor clip. */
     bool fully_clipped; /* text outside all visible pixels of the document */
     uint8_t transparency; /* SB_FILL only. Zero paints an opaque rectangle. */
     bool gradient_fill; /* Read the gradient from the command's owning node. */
     uint8_t border_join; /* 1 for the top band, 2 for the bottom. */
-    const char *text;
     size_t node, link;
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */
 } sb_command;

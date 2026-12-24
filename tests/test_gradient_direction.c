@@ -95,7 +95,81 @@ static void two_position_bands(void) {
     }
     sb_view_destroy(v);
 }
+/* The clipped content is 18x7 inside a 24x12 padding box with a
+ * transparent border. The gradient is positioned against the padding
+ * box even when a dirty tile cuts across its hard stop. */
+static void diagonal(const char *direction, int corner, int reverse_x, int reverse_y) {
+    char html[640];
+    int length = snprintf(html, sizeof html,
+        "<style>body{margin:0;--direction:%s}div{width:18px;height:7px;"
+        "padding:2px 4px 3px 2px;border:solid transparent;border-width:1px 2px 3px 4px;"
+        "background:linear-gradient(var(--direction),red 0%% calc(50%% + 0px),blue 50%%);"
+        "background-clip:content-box}</style><div></div>", direction);
+    assert(length > 0 && (size_t)length < sizeof html);
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, (size_t)length));
+    for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+        int s = z*d, w = 30*z, h = 16*z, stride = w*d + 1;
+        uint32_t pixels[121 * 64] = {0};
+        struct desk_canvas canvas;
+        assert(!sb_view_set_zoom(v, z*100) && !sb_view_layout(v, w));
+        assert(!desk_canvas_init_scaled(&canvas, pixels, w, h, stride, d));
+        for (int tile = 0; tile < 2; ++tile) {
+            canvas.clip = (struct desk_rect){tile * 13, 0, tile ? w - 13 : 13, h};
+            assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){0,0,w,h}, 0));
+        }
+        for (int y = 0; y < h*d; ++y) {
+            for (int x = 0; x < w*d; ++x) {
+                uint32_t expected = 0xffffff;
+                if (x >= 6*s && x < 24*s && y >= 3*s && y < 10*s) {
+                    int u = x - 4*s, t = y - s;
+                    if (reverse_x) u = 24*s - 1 - u;
+                    if (reverse_y) t = 12*s - 1 - t;
+                    int before = corner ? u + 2*t < 24*s - 1 : u + t + 1 < 18*s;
+                    expected = before ? 0xff0000 : 0x0000ff;
+                }
+                if (pixels[y*stride+x] != expected)
+                    fprintf(stderr, "%s z%d d%d at %d,%d expected #%06x got #%06x\n",
+                            direction, z, d, x, y, expected, pixels[y*stride+x]);
+                assert(pixels[y*stride+x] == expected);
+            }
+            assert(!pixels[y*stride+w*d]);
+        }
+    }
+    sb_view_destroy(v);
+}
+
+static void repeating_canvas(void) {
+    const char html[] = "<style>body{margin:0;background:repeating-linear-gradient(30deg,"
+                        "red 0px 5px,blue 5px 10px)}</style>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1));
+    for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+        int s = z*d, w = 40*z, h = 24*z;
+        assert(!sb_view_set_zoom(v, z*100) && !sb_view_layout(v, w));
+        uint32_t pixels[160 * 96] = {0};
+        struct desk_canvas canvas;
+        assert(!desk_canvas_init_scaled(&canvas, pixels, w, h, w*d, d));
+        assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){0,0,w,h}, 0));
+        for (int y = 0; y < h*d; ++y) for (int x = 0; x < w*d; ++x) {
+            double distance = (x + 0.5) * 0.5 + (h*d - 0.5 - y) * 0.8660254037844386;
+            int stripe = (int)(distance / (5*s));
+            assert(pixels[y*w*d+x] == (stripe % 2 ? 0x0000ff : 0xff0000));
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    repeating_canvas();
+    diagonal("to top right", 1, 0, 1);
+    diagonal("to left bottom", 1, 1, 0);
+    diagonal("to bottom right", 1, 0, 0);
+    diagonal("to left top", 1, 1, 1);
+    diagonal("45deg", 0, 0, 1);
+    diagonal("150grad", 0, 0, 0);
+    diagonal("-.375turn", 0, 1, 0);
+    diagonal("-0.785398163rad", 0, 1, 1);
     two_position_bands();
     calculated_stops();
     for (int scale = 1; scale <= 2; ++scale) {
