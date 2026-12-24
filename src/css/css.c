@@ -2056,17 +2056,26 @@ static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, 
 }
 static int style_charge(sb_view *view, sb_style_budget *budget);
 static int custom_syntax(sb_arena *arena, const char *text);
+/* The selector identifier scanner also decodes escaped property names. */
+static int selector_name(sb_arena *, const char *, size_t, size_t *, const char **, size_t *);
 static decl *declarations(sb_arena *a, char *s, int *failed) {
     decl *first = NULL;
     while (*s) {
-        char *end = delimiter(s, ";"), *colon, *v, *bang;
+        char *end = delimiter_mode(s, ";", 1), *colon, *v, *bang;
         char sep = *end;
         *end = 0;
-        colon = delimiter(s, ":");
+        colon = delimiter_mode(s, ":", 1);
         if (*colon) {
             *colon = 0;
             char *name = trim(s);
-            int p = property(name), n, imp = 0;
+            int p = -1, n, imp = 0;
+            if (strchr(name, '\\')) {
+                const char *decoded;
+                size_t at = 0, length = strlen(name), decoded_length;
+                int parsed = selector_name(a, name, length, &at, &decoded, &decoded_length);
+                if (parsed < 0) { *failed = 1; return first; }
+                if (parsed && at == length) p = property(decoded);
+            } else p = property(name);
             v = trim(colon + 1);
             bang = delimiter(v, "!");
             if (*bang) {
@@ -2242,7 +2251,6 @@ static int selector_decode(sb_arena *arena, const char *s, size_t length, bool s
     decoded[used] = 0; *out = decoded; *out_length = used;
     return 1;
 }
-static int selector_name(sb_arena *, const char *, size_t, size_t *, const char **, size_t *);
 static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t *cursor, term *out) {
     size_t i = *cursor + 1;
     while (i < len && ws(s[i])) ++i;
