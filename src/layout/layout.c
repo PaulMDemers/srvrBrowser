@@ -3641,7 +3641,7 @@ static int flex_columns(flow *f, const sb_node *container) {
         item->after = f->layout->count;
         if (finish_item(f, s, item->first)) return -1;
         int inner = item->box.height - edge;
-        if (!s->min_height && !s->clip_overflow) {
+        if (!s->min_height && (!s->clip_overflow || s->overflow_clip_only)) {
             limits.min = item->box.natural_height;
             if (has_height(s->height, f->child_height)) {
                 int specified;

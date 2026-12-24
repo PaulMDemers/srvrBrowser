@@ -597,7 +597,7 @@ static void image_ratios(void) {
     const char html[] =
         "<style>body{margin:0}img{display:block;aspect-ratio:1}.natural{aspect-ratio:auto 1}"
         ".row{display:flex;width:300px;height:80px}.grow{display:flex;align-items:start;width:200px}"
-        ".grow img{flex:1;min-width:0}#w{width:100px}#h{height:80px}"
+        ".grow img{flex:1;min-width:0}#w{display:inline-block;width:100px}#h{height:80px}"
         "#edge{box-sizing:border-box;width:100px;padding:4px 2px;aspect-ratio:2/1}"
         "#fixed{width:90px;height:30px}</style>"
         "<img id=both src=tile.bmp><img id=w src=tile.bmp><img id=h src=tile.bmp>"
