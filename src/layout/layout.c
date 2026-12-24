@@ -3640,7 +3640,8 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
                 int stretched;
                 if (nonnegative_size(f->layout, (int64_t)width - sides[1] - sides[3] - horizontal,
                                      &stretched)) return -1;
-                if (stretched > content_width) content_width = constrained(stretched, limits);
+                if (!style->flex_wrap || stretched > content_width)
+                    content_width = constrained(stretched, limits);
             }
             item->first = f->layout->count;
             if (block(f->layout, f->doc, item->node, f->x, f->width, f->y, &item->bottom,
@@ -3803,7 +3804,6 @@ static bool column_ratio_relayout_eligible(const flow *f, const sb_node *contain
             (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
             (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH)
             return false;
-        if (!style->flex_wrap && item_alignment(style, s) == SB_ITEM_STRETCH) return false;
         if (s->ratio_width) ++ratios;
         else if (style->flex_wrap || n->first || s->height || s->flex_basis <= 0 ||
                  s->flex_basis >= SB_WIDTH_CH) return false;

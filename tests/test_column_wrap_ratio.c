@@ -238,21 +238,25 @@ static int run_intrinsic_columns(int mode, int zoom, int density) {
 /* Flexbox's content-basis calculation ignores the item's main-axis
  * minimum. The final flexed height is then transferred to its auto width. */
 static int run_content_basis_ratio(int mode, int zoom, int density) {
-    const char *align[] = {"flex-start", "center", "flex-end"};
+    const char *align[] = {"flex-start", "center", "flex-end", "stretch", "stretch", "stretch"};
     const char *item[] = {
         "aspect-ratio:1;min-height:100px;flex:1 0 auto",
         "aspect-ratio:2;max-width:80px;flex:1 0 40px",
-        "aspect-ratio:1/2;flex:1 0 40px"
+        "aspect-ratio:1/2;flex:1 0 40px",
+        "aspect-ratio:2;flex:1 0 40px",
+        "aspect-ratio:1;max-width:80px;flex:1 0 40px",
+        "aspect-ratio:1;min-width:80px;flex:1 0 40px"
     };
-    const int left[] = {0, 60, 150};
-    const int item_width[] = {100, 80, 50};
+    const int left[] = {0, 60, 150, 0, 0, 0};
+    const int item_width[] = {100, 80, 50, 60, 80, 80};
+    const int container_width[] = {200, 200, 200, 60, 200, 60};
     char html[1024];
     snprintf(html, sizeof html, "<style>body{margin:0;background:white}#g{display:flex;"
-        "flex-direction:column;align-items:%s;width:200px;height:200px}"
+        "flex-direction:column;align-items:%s;width:%dpx;height:200px}"
         "#a{display:block;%s;background:green}"
         "#a div{width:1px}#b{flex:1 0 %s}</style><div id=g>"
         "<a id=a href=target><div></div></a><div id=b></div></div>",
-        align[mode], item[mode], mode ? "40px" : "1px");
+        align[mode], container_width[mode], item[mode], mode ? "40px" : "1px");
     sb_view *view=sb_srvrui_create(NULL);
     if(!view || sb_view_load_html(view,html,strlen(html)) ||
        sb_view_set_zoom(view,zoom*100) || sb_view_layout(view,220*zoom)){
@@ -424,7 +428,7 @@ int main(void) {
     failures+=run_item_bound(257);
     for (int z=1; z<=2; ++z) failures+=run_text_case(z);
     for (int zoom=1; zoom<=2; ++zoom) for (int density=1; density<=2; ++density) {
-        for(int mode=0;mode<3;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
+        for(int mode=0;mode<6;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
         for(int mode=0;mode<10;mode++)failures+=run_intrinsic_columns(mode,zoom,density);
         failures+=run_overlap_case(zoom,density);
         failures+=run_order_case(zoom,density);
