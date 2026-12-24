@@ -3400,6 +3400,73 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
     return 0;
 }
 
+/* An inline column flexbox with a definite height contributes one cross
+ * size per wrapped line. Limit this path to empty ratio items with fixed
+ * main sizes; other content retains the existing intrinsic fallback. */
+static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
+                                    int64_t available, int *width) {
+    const sb_node *container = &f->doc->nodes[node];
+    const sb_style *style = &container->style;
+    if (style->display != SB_INLINE_BLOCK || !style->flex_column || !style->flex_wrap ||
+        style->flex_reverse || style->wrap_reverse || style->height <= 0 ||
+        style->min_height || style->max_height || style->gap_percent || style->row_gap_percent)
+        return 0;
+    int height, row_gap, column_gap;
+    if (resolved_height(f->layout, style, style->height, f->child_height, vertical, &height) ||
+        gap_pixels(f->layout, style->row_gap, false, 0, &row_gap) ||
+        gap_pixels(f->layout, style->gap, false, 0, &column_gap)) return -1;
+    if (style->border_box) height = content_limit(height, vertical);
+    flow intrinsic = *f;
+    intrinsic.width = 0;
+    int line_main = 0, line_max = 0, minimum = 0, maximum = 0;
+    size_t count = 0, lines = 0;
+    bool line_has_item = false;
+    for (size_t i = container->first; i; i = f->doc->nodes[i].next) {
+        const sb_node *n = &f->doc->nodes[i];
+        const sb_style *s = &n->style;
+        if (s->display == SB_NONE) continue;
+        if (!n->tag) {
+            for (const unsigned char *p = (const unsigned char *)n->text; *p; ++p)
+                if (!whitespace(*p)) return 0;
+            continue;
+        }
+        if (++count > 256 || s->display != SB_BLOCK || s->position != SB_STATIC ||
+            s->float_side || s->clear_side || s->z_index_set || s->order || s->grid ||
+            s->flex_row || sb_control_node(n) || !strcmp(n->tag, "img") || n->first ||
+            !s->ratio_width || s->width || s->height <= 0 || s->min_height != INT_MIN ||
+            s->max_height || s->border || s->margin_percent || s->clip_overflow ||
+            s->padding[0] || s->padding[1] || s->padding[2] || s->padding[3] ||
+            s->margin[0] || s->margin[1] || s->margin[2] || s->margin[3] ||
+            (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
+            (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
+            (s->flex_basis < 0 && s->flex_basis != INT_MIN && s->flex_basis != INT_MIN + 1) ||
+            s->flex_basis >= SB_WIDTH_CH) return 0;
+        int main = !s->flex_basis ? sb_scaled(f->layout, s->height) :
+                   s->flex_basis < 0 ? 0 : sb_scaled(f->layout, s->flex_basis);
+        int extra, lo, hi;
+        if (flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi) ||
+            nonnegative_size(f->layout, (int64_t)lo + extra, &lo) ||
+            nonnegative_size(f->layout, (int64_t)hi + extra, &hi)) return -1;
+        if (lo > minimum) minimum = lo;
+        if (line_has_item && (int64_t)line_main + row_gap + main > height) {
+            if ((lines && add(f->layout, maximum, column_gap, &maximum)) ||
+                add(f->layout, maximum, line_max, &maximum)) return -1;
+            ++lines;
+            line_main = line_max = 0;
+            line_has_item = false;
+        }
+        if ((line_has_item && add(f->layout, line_main, row_gap, &line_main)) ||
+            add(f->layout, line_main, main, &line_main)) return -1;
+        if (hi > line_max) line_max = hi;
+        line_has_item = true;
+    }
+    if (!line_has_item) return 0;
+    if ((lines && add(f->layout, maximum, column_gap, &maximum)) ||
+        add(f->layout, maximum, line_max, &maximum)) return -1;
+    *width = maximum <= available ? maximum : minimum > available ? minimum : (int)available;
+    return 1;
+}
+
 /* Intrinsic sizing for simple block children, runs of fixed floats and
  * plain text. Percentage minimums on children contribute zero during
  * measurement and resolve normally in the final layout. */
@@ -3413,6 +3480,8 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
         box_margins(f->layout, s, basis, margins)) return -1;
     int64_t available = s->max_content_width ? INT_MAX : s->min_content_width ? 0 :
                         (int64_t)track - edge - margins[1] - margins[3];
+    int wrapped = wrapped_column_intrinsic(f, node, vertical, available, width);
+    if (wrapped) return wrapped < 0 ? -1 : 0;
     if (s->display == SB_INLINE_BLOCK && s->flex_row) {
         /* A row contributes the sum of its items and fixed gaps. Wrapping
          * allows the minimum to fall to the widest item. Cyclic percentages

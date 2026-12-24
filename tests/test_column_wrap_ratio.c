@@ -184,6 +184,57 @@ static int run_order_case(int zoom, int density) {
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
+/* The inline container contributes the sum of the unflexed widths of its
+ * wrapped lines. Its final item widths may overflow that intrinsic box. */
+static int run_intrinsic_columns(int mode, int zoom, int density) {
+    const char *parent[]={"flex-wrap:wrap", "flex-wrap:wrap", "flex-wrap:nowrap", "flex-wrap:wrap", "flex-wrap:wrap",
+                          "flex-wrap:wrap;width:min-content", "flex-wrap:wrap;width:max-content",
+                          "flex-wrap:wrap;gap:0px", "flex-wrap:wrap",
+                          "flex-wrap:wrap;height:65px;box-sizing:border-box"};
+    const char *child[]={"height:50px;flex:1 1 40px", "height:40px;flex:1 1 40px",
+                         "height:50px;flex:1 1 40px", "height:50px;flex:1 1 20px",
+                         "height:50px;flex:1 1 40px;max-width:30px", "height:50px;flex:1 1 40px",
+                         "height:50px;flex:1 1 40px", "height:50px;flex:1 1 40px", "height:51px;flex:1 1 40px",
+                         "height:50px;flex:1 1 40px"};
+    const int widths[]={110,140,50,50,70,50,110,100,112,110}, counts[]={2,3,2,2,2,2,2,2,2,2};
+    char html[1400];
+    int n=snprintf(html,sizeof html,
+        "<style>body{margin:0;font-size:0;background:white}#outer{display:inline-flex;"
+        "flex-direction:column;height:60px;gap:10px;padding-bottom:5px;background:red;%s}"
+        "a{display:block;background:green;aspect-ratio:1;min-height:0;%s}</style>"
+        "<div id=outer><a href=one></a><a href=two></a>%s</div>",parent[mode],child[mode],
+        counts[mode]==3 ? "<a href=three></a>" : "");
+    if(n<0 || (size_t)n>=sizeof html)return 1;
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,(size_t)n) || sb_view_set_zoom(view,zoom*100) ||
+       sb_view_layout(view,220*zoom)){if(view)sb_view_destroy(view);return 1;}
+    int width=220*zoom,height=70*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;const char *hrefs[]={"one","two","three"};
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;const char *target=NULL;
+        if(mode==2 || mode==3){if(dx<50 && dy<25)target=hrefs[0];else if(dx<50 && dy>=35 && dy<60)target=hrefs[1];}
+        else {int iw=mode==4 ? 30 : 60, step=iw+(mode==7 ? 0 : 10);
+            for(int i=0;i<counts[mode];i++)if(dx>=i*step && dx<i*step+iw && dy<60)target=hrefs[i];
+        }
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : target ? 0x008000 :
+                          dx<widths[mode] && dy<65 ? 0xff0000 : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width){size_t hit=sb_view_link_at(view,x,y);
+            if(target ? (!hit || strcmp(sb_view_link_href(view,hit),target)) : hit!=0)errors++;
+        }
+    }
+    printf("intrinsic-columns %d zoom=%d density=%d %s errors=%zu\n",mode,zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
 static sb_metrics fixed_measure(void *context, int size, const char *text) {
     (void)context;
     return (sb_metrics){(int)strlen(text)*size,size,0};
@@ -327,6 +378,7 @@ int main(void) {
     failures+=run_item_bound(257);
     for (int z=1; z<=2; ++z) failures+=run_text_case(z);
     for (int zoom=1; zoom<=2; ++zoom) for (int density=1; density<=2; ++density) {
+        for(int mode=0;mode<10;mode++)failures+=run_intrinsic_columns(mode,zoom,density);
         failures+=run_overlap_case(zoom,density);
         failures+=run_order_case(zoom,density);
         failures+=run_link_case(0,zoom,density);
