@@ -122,6 +122,7 @@ typedef struct {
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     sb_gradient gradient;
+    int32_t background_position[2], background_size[2]; /* INT_MIN is an auto size. */
     uint32_t decoration_color, decoration_colors[3]; /* Originating underline, overline, strike colors. */
     /* 0 auto/unconstrained, positive px or tagged ch, INT_MIN zero.
      * Widths use -1..-1000 for whole percentages. Fractions use
@@ -216,10 +217,10 @@ typedef struct {
     size_t parent, first, last, next;
     size_t mutation_text_node; /* Stable detached text child when the value is empty. */
     uint8_t hint_align; /* 0 when absent, otherwise sb_text_align + 1. */
-    bool form_override, required, novalidate, readonly;
-    bool checkbox, checked, disabled, hidden, xml_attributes;
-    bool list_reversed, has_list_number, selected, multiple;
-    bool mutation_classes, classes_removed, classes_appended, mutation_text;
+    bool form_override : 1, required : 1, novalidate : 1, readonly : 1;
+    bool checkbox : 1, checked : 1, disabled : 1, hidden : 1, xml_attributes : 1;
+    bool list_reversed : 1, has_list_number : 1, selected : 1, multiple : 1;
+    bool mutation_classes : 1, classes_removed : 1, classes_appended : 1, mutation_text : 1;
     sb_style style;
 } sb_node;
 typedef struct {

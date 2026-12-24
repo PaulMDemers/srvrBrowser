@@ -18,7 +18,7 @@ typedef struct decl {
     uint8_t pending_shorthand; /* 1: ordinary shorthand, 2: grid-area, or the original border property. */
     z_kind z_kind;
     sb_gradient *gradient;
-    union { int32_t *tracks; const char *pending; custom_decl *custom; };
+    union { int32_t pair[2]; int32_t *tracks; const char *pending; custom_decl *custom; };
     struct decl *next;
 } decl;
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
@@ -85,7 +85,7 @@ enum {
     COLOR,
     BACKGROUND,
     BACKGROUND_IMAGE,
-    BACKGROUND_CLIP,
+    BACKGROUND_CLIP, BACKGROUND_SIZE, BACKGROUND_POSITION,
     DISPLAY,
     ROW_GAP,
     COLUMN_GAP,
@@ -189,7 +189,9 @@ static bool border_property(int p) {
     return border_longhand(p) || (p >= BORDER_SHORTHAND && p <= BORDER_COLOR_ALL);
 }
 static bool pending_property(int p) {
-    return border_longhand(p) || p == DECORATION_LINE || p == DECORATION_COLOR || p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
+    return border_longhand(p) || p == DECORATION_LINE || p == DECORATION_COLOR || p == COLOR ||
+           p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP ||
+           p == BACKGROUND_SIZE || p == BACKGROUND_POSITION || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER || p == Z_INDEX ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
@@ -1363,6 +1365,8 @@ static int property(const char *s) {
                  {"background-image", BACKGROUND_IMAGE},
                  {"background", BACKGROUND_SHORTHAND},
                  {"background-clip", BACKGROUND_CLIP},
+                 {"background-position", BACKGROUND_POSITION},
+                 {"background-size", BACKGROUND_SIZE},
                  {"display", DISPLAY},
                  {"gap", GAP_SHORTHAND},
                  {"row-gap", ROW_GAP},
@@ -1771,7 +1775,9 @@ static int background_shorthand(sb_arena *a, decl **first, const char *v, int im
     if (!parse_background_value(v, &parsed)) return 0;
     if (set_color_declaration(a, first, BACKGROUND, parsed.color, imp, parsed.kind) ||
         set_image_declaration(a, first, parsed.inherit_image, imp, parsed.has_image ? &parsed.gradient : NULL) ||
-        set_declaration(a, first, BACKGROUND_CLIP, parsed.clip, imp, NULL))
+        set_declaration(a, first, BACKGROUND_CLIP, parsed.clip, imp, NULL) ||
+        set_declaration(a, first, BACKGROUND_SIZE, parsed.inherit_image, imp, NULL) ||
+        set_declaration(a, first, BACKGROUND_POSITION, parsed.inherit_image, imp, NULL))
         return -1;
     return 0;
 }
@@ -1948,6 +1954,52 @@ static int shorthand_tokens(char *v, char **tokens, int capacity) {
             *v++ = 0;
     }
     return count;
+}
+
+/* A gradient has no intrinsic dimensions or aspect ratio. In this
+ * single-layer subset contain and cover therefore use both auto axes. */
+enum { TILE_INITIAL, TILE_INHERIT, TILE_PAIR };
+static int tile_value(int p, char *text, int32_t pair[2]) {
+    if (eq_ascii(text, "inherit")) return TILE_INHERIT;
+    if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) return TILE_INITIAL;
+    char *parts[4];
+    int count = shorthand_tokens(text, parts, 4);
+    if (p == BACKGROUND_POSITION)
+        return object_position_values(parts, count, pair) ? TILE_PAIR : -1;
+    if (count < 1 || count > 2) return -1;
+    if (count == 1 && (eq_ascii(parts[0], "cover") || eq_ascii(parts[0], "contain"))) return TILE_INITIAL;
+    pair[0] = pair[1] = INT_MIN;
+    for (int i = 0; i < count; ++i) {
+        if (eq_ascii(parts[i], "auto")) continue;
+        int kind = object_position_part(parts[i], &pair[i]);
+        if (kind == OBJECT_LENGTH && sb_object_length_pixels(pair[i]) >= 0) continue;
+        if (kind == OBJECT_PERCENT && pair[i] >= -5000) continue;
+        if (kind == OBJECT_CALC) continue;
+        return -1;
+    }
+    return TILE_PAIR;
+}
+
+static int tile_declaration(sb_arena *a, decl **first, int p, char *text, int imp) {
+    int32_t pair[2];
+    int kind = tile_value(p, text, pair);
+    if (kind < 0) return 0;
+    if (set_declaration(a, first, p, kind, imp, NULL)) return -1;
+    if (kind == TILE_PAIR) {
+        decl *d = *first;
+        while (d->prop != p) d = d->next;
+        if (d->important <= imp) memcpy(d->pair, pair, sizeof pair);
+    }
+    return 0;
+}
+
+static void apply_tile(sb_style *s, const sb_style *parent, int p, int kind, const int32_t pair[2]) {
+    bool size = p == BACKGROUND_SIZE;
+    int32_t *out = size ? s->background_size : s->background_position;
+    if (kind == TILE_INHERIT && parent)
+        memcpy(out, size ? parent->background_size : parent->background_position, sizeof s->background_size);
+    else if (kind == TILE_PAIR) memcpy(out, pair, sizeof s->background_size);
+    else out[0] = out[1] = size ? INT_MIN : -5000;
 }
 
 /* The optional radial prelude is either a shape/size, an at-position,
@@ -2697,7 +2749,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
-                    static const int properties[] = {BACKGROUND, BACKGROUND_IMAGE, BACKGROUND_CLIP};
+                    static const int properties[] = {BACKGROUND, BACKGROUND_IMAGE, BACKGROUND_CLIP,
+                                                     BACKGROUND_POSITION, BACKGROUND_SIZE};
                     for (size_t i = 0; i < sizeof properties / sizeof properties[0]; ++i)
                         if (set_pending(a, &first, properties[i], imp, v, true)) { *failed = 1; break; }
                 }
@@ -2744,7 +2797,9 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                                           eq_ascii(v, "inherit") ? COLOR_INHERIT : COLOR_CURRENT)) *failed = 1;
             } else if (p == BACKGROUND_SHORTHAND && background_shorthand(a, &first, v, imp))
                 *failed = 1;
-            else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
+            else if (p == BACKGROUND_POSITION || p == BACKGROUND_SIZE) {
+                if (tile_declaration(a, &first, p, v, imp)) *failed = 1;
+            } else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
             else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
@@ -4117,7 +4172,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             char *text = trim(buffer);
             int color;
             if (d->pending_shorthand && (d->prop == BACKGROUND || d->prop == BACKGROUND_IMAGE ||
-                                         d->prop == BACKGROUND_CLIP)) {
+                                         d->prop == BACKGROUND_CLIP || d->prop == BACKGROUND_SIZE ||
+                                         d->prop == BACKGROUND_POSITION)) {
                 background_value parsed;
                 if (!expanded || !parse_background_value(text, &parsed))
                     (void)parse_background_value("initial", &parsed);
@@ -4130,7 +4186,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     if (parsed.inherit_image && parent) s->gradient = parent->gradient;
                     else if (parsed.has_image) s->gradient = parsed.gradient;
                     else memset(&s->gradient, 0, sizeof s->gradient);
-                } else
+                } else if (d->prop == BACKGROUND_POSITION || d->prop == BACKGROUND_SIZE)
+                    apply_tile(s, parent, d->prop, parsed.inherit_image ? TILE_INHERIT : TILE_INITIAL, NULL);
+                else
                     s->background_clip = parsed.clip < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                          : (sb_background_clip)parsed.clip;
                 continue;
@@ -4158,6 +4216,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 if (inherit && parent) s->gradient = parent->gradient;
                 else if (has_image) s->gradient = gradient;
                 else memset(&s->gradient, 0, sizeof s->gradient);
+            } else if (d->prop == BACKGROUND_POSITION || d->prop == BACKGROUND_SIZE) {
+                int32_t pair[2];
+                int kind = expanded ? tile_value(d->prop, text, pair) : TILE_INITIAL;
+                apply_tile(s, parent, d->prop, kind, pair);
             } else if (d->prop == BACKGROUND_CLIP) {
                 if (!expanded || !value(BACKGROUND_CLIP, text, &resolved_value))
                     resolved_value = SB_BACKGROUND_BORDER;
@@ -4320,6 +4382,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             if (d->value < 0 && parent) s->gradient = parent->gradient;
             else if (d->gradient) s->gradient = *d->gradient;
             else memset(&s->gradient, 0, sizeof s->gradient);
+            break;
+        case BACKGROUND_SIZE:
+        case BACKGROUND_POSITION:
+            apply_tile(s, parent, d->prop, d->value, d->pair);
             break;
         case BACKGROUND_CLIP:
             s->background_clip = d->value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
@@ -4839,6 +4905,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                            parent->nowrap ? SPACE_NOWRAP : parent->pre_line ? SPACE_PRE_LINE : SPACE_NORMAL;
         bool parent_wrap = i && doc->nodes[n->parent].style.overflow_wrap;
         memset(s, 0, sizeof(*s));
+        apply_tile(s, NULL, BACKGROUND_POSITION, TILE_INITIAL, NULL);
+        apply_tile(s, NULL, BACKGROUND_SIZE, TILE_INITIAL, NULL);
         s->display = SB_INLINE;
         s->font_size = 16;
         s->flex_shrink = SB_FLEX_ONE;

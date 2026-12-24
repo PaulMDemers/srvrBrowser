@@ -545,11 +545,41 @@ static radial_geometry radial_box(const sb_gradient *g, double w, double h, int 
     return (radial_geometry){x, y, rx, g->circle ? 1.0 : ry ? rx / ry : 0, rx > 0 && ry == 0};
 }
 
+static void fill_visible(struct desk_canvas *canvas, struct desk_rect visible,
+                         const sb_command *cmd) {
+    if (!cmd->transparency) {
+        desk_fill(canvas, visible, cmd->color);
+        return;
+    }
+    if (cmd->transparency == 255) return;
+    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
+    for (int y = 0; y < r.h; ++y) {
+        uint32_t *row = canvas->pixels + (size_t)(r.y + y) * canvas->stride + r.x;
+        for (int x = 0; x < r.w; ++x)
+            row[x] = composite(cmd->color, row[x], cmd->transparency);
+    }
+    canvas->pixel_writes += (uint64_t)r.w * r.h;
+}
+
 static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
-                          const sb_gradient *g, int64_t x0, int64_t y0,
+                          const sb_style *style, int64_t x0, int64_t y0,
                           int64_t width, int64_t height, int zoom, uint32_t base, unsigned transparency) {
     struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
+    const sb_gradient *g = &style->gradient;
     if (!r.w || !r.h || width <= 0 || height <= 0 || !g->count || g->count > SB_GRADIENT_STOPS) return;
+    /* Resolve the tile against the positioning area before clipping. A
+     * percentage offset is a share of the leftover space, even if negative. */
+    int64_t w0 = width, h0 = height;
+    if (style->background_size[0] != INT_MIN)
+        width = llround(gradient_axis(style->background_size[0], w0, zoom, 1));
+    if (style->background_size[1] != INT_MIN)
+        height = llround(gradient_axis(style->background_size[1], h0, zoom, 1));
+    if (width <= 0 || height <= 0) {
+        fill_visible(canvas, visible, &(sb_command){.color = base, .transparency = transparency});
+        return;
+    }
+    x0 += llround(gradient_axis(style->background_position[0], w0 - width, zoom, 1));
+    y0 += llround(gradient_axis(style->background_position[1], h0 - height, zoom, 1));
     int64_t scale = desk_canvas_scale(canvas), stops[SB_GRADIENT_STOPS];
     int64_t length = g->vertical ? height : width;
     int64_t period = length * scale;
@@ -664,22 +694,6 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     canvas->pixel_writes += (uint64_t)r.w * r.h;
 }
 
-static void fill_visible(struct desk_canvas *canvas, struct desk_rect visible,
-                         const sb_command *cmd) {
-    if (!cmd->transparency) {
-        desk_fill(canvas, visible, cmd->color);
-        return;
-    }
-    if (cmd->transparency == 255) return;
-    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
-    for (int y = 0; y < r.h; ++y) {
-        uint32_t *row = canvas->pixels + (size_t)(r.y + y) * canvas->stride + r.x;
-        for (int x = 0; x < r.w; ++x)
-            row[x] = composite(cmd->color, row[x], cmd->transparency);
-    }
-    canvas->pixel_writes += (uint64_t)r.w * r.h;
-}
-
 /* A solid join runs from the outer vertex to the padding-box vertex.
  * Integrate the horizontal edge's share of a physical pixel by clipping
  * the linear ramp at 0 and 1. Distances are measured from the outer corner. */
@@ -767,10 +781,10 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
         goto done;
     }
     uint32_t background = 0xffffff;
-    const sb_gradient *canvas_gradient = NULL;
+    const sb_style *canvas_gradient = NULL;
     if (v->layout.canvas_source && v->layout.canvas_source <= v->doc.count) {
         const sb_style *style = &v->doc.nodes[v->layout.canvas_source - 1].style;
-        if (style->gradient.count) canvas_gradient = &style->gradient;
+        if (style->gradient.count) canvas_gradient = style;
         if (style->has_background)
             background = composite(style->background, background, style->background_transparency);
     }
@@ -813,11 +827,11 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
                 continue;
             }
             if (cmd->gradient_fill && cmd->node < v->doc.count) {
-                const sb_gradient *g = &v->doc.nodes[cmd->node].style.gradient;
+                const sb_style *style = &v->doc.nodes[cmd->node].style;
                 int64_t width = (int64_t)r.w + cmd->gradient.extra_w;
                 int64_t height = (int64_t)r.h + cmd->gradient.extra_h;
                 if (width > 0 && height > 0) {
-                    fill_gradient(canvas, visible, g, x + cmd->gradient.x, y + cmd->gradient.y,
+                    fill_gradient(canvas, visible, style, x + cmd->gradient.x, y + cmd->gradient.y,
                                   width, height, v->layout.zoom, cmd->color, cmd->transparency);
                     continue;
                 }

@@ -222,7 +222,21 @@ static void corner_gradients(const pair *p, const uint32_t *ref, int height) {
         }
     }
 }
+/* Two red ellipses of radii 60px and 40px on aquamarine. Work in
+ * doubled pixel-center coordinates, independently of the gradient code. */
+static void tiled_ellipses(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height >= 200);
+    for (int y = 0; y < 200; ++y) for (int x = 0; x < 600; ++x) {
+        int u = 2 * (x % 300 - 230) + 1;
+        int v = 2 * (y - 100) + 1;
+        assert(ref[y * WIDTH + x] == (4*u*u + 9*v*v < 57600 ? 0xff0000 : 0x7fffd4));
+    }
+}
 static const pair cases[] = {
+    {"css/css-images/tiled-radial-gradients.html",
+     "css/css-images/tiled-radial-gradients-ref.html",
+     PASS, NULL, tiled_ellipses, 0, 0, 0, 0},
     {"css/css-images/linear-gradient-non-square.html",
      "css/css-images/reference/linear-gradient-non-square-ref.html",
      PASS, NULL, corner_gradients, 0, 0, 0, 0},
