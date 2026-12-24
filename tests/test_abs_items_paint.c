@@ -10,7 +10,7 @@ typedef struct { int x, y, w, h; uint32_t color; const char *href; } item;
 typedef struct { int w, h, border, clip; item items[3]; } frame;
 
 /* Expected rectangles are fixed independently of layout commands. */
-static void check(sb_view *view, const frame *f, int zoom, int scale) {
+static void check(sb_view *view, const frame *f, int zoom, int scale, int frame_scale) {
     int width = 110 * zoom, height = 50 * zoom;
     assert(!sb_view_set_zoom(view, zoom * 100) && !sb_view_layout(view, width));
     int stride = width * scale + 3;
@@ -22,7 +22,7 @@ static void check(sb_view *view, const frame *f, int zoom, int scale) {
     assert(!desk_canvas_init_scaled(&canvas, pixels, width, height, stride, scale));
     assert(!sb_srvrui_paint(view, &canvas, (struct desk_rect){0, 0, width, height}, 0));
     for (int y = 0; y < height * scale; ++y) for (int x = 0; x < stride; ++x) {
-        int dx = x / scale / zoom, dy = y / scale / zoom;
+        int dx = x / scale / frame_scale, dy = y / scale / frame_scale;
         uint32_t expected = 0xffffff;
         const char *href = NULL;
         if (x >= width * scale) expected = 0xaaaaaaaa;
@@ -56,9 +56,13 @@ static sb_view *page(const char *html) {
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 110));
     return view;
 }
-static void all_scales(sb_view *view, const frame *f) {
+static void all_scales_with_zoom2(sb_view *view, const frame *f, const frame *zoom2) {
     for (int zoom = 1; zoom <= 2; ++zoom)
-        for (int scale = 1; scale <= 2; ++scale) check(view, f, zoom, scale);
+        for (int scale = 1; scale <= 2; ++scale)
+            check(view, zoom == 2 && zoom2 ? zoom2 : f, zoom, scale, zoom == 2 && zoom2 ? 1 : zoom);
+}
+static void all_scales(sb_view *view, const frame *f) {
+    all_scales_with_zoom2(view, f, NULL);
 }
 
 static void flex_positioned(void) {
@@ -74,8 +78,13 @@ static void flex_positioned(void) {
     const frame expected = {100,20,1,0, {
         {6,3,38,11,0xaa0000,"first"}, {48,2,16,12,0x0000aa,"second"},
         {9,5,24,8,0x008800,"absolute"}}};
+    /* At 200%, the 2.5px gap is exactly 5 physical pixels. At 100% it
+     * snaps to 3, so doubling the 100% position would add one pixel. */
+    const frame expected_zoom2 = {200,40,2,0, {
+        {12,6,76,22,0xaa0000,"first"}, {95,4,32,24,0x0000aa,"second"},
+        {18,10,48,16,0x008800,"absolute"}}};
     sb_view *view = page(html);
-    all_scales(view, &expected);
+    all_scales_with_zoom2(view, &expected, &expected_zoom2);
     sb_view_destroy(view);
 }
 
@@ -150,11 +159,11 @@ static void scripted_reflow(void) {
     sb_script_result_dispose(&result);
     all_scales(view, &positioned);
     stage(realm, "flow");
-    check(view, &positioned, 1, 1);
+    check(view, &positioned, 1, 1, 1);
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     all_scales(view, &flow);
     stage(realm, "position");
-    check(view, &flow, 1, 1);
+    check(view, &flow, 1, 1, 1);
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     all_scales(view, &positioned);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
