@@ -478,14 +478,14 @@ The [An+B parser](../src/css/positions.c) accepts `odd`, `even`, signed integers
 
 ### Pinned reftest baseline
 
-[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 222 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 224 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
 
 ```sh
 ./build/test_wpt_baseline third_party/wpt
 ctest --test-dir build -R wpt_baseline -V
 ```
 
-The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **222 passes, 0 failures and 0 skips**.
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **224 passes, 0 failures and 0 skips**.
 
 | Test | Result | Observation |
 | --- | --- | --- |
@@ -1746,7 +1746,7 @@ The [CSS alignment](https://www.w3.org/TR/css-align-3/#propdef-justify-content) 
 ### Linear gradients
 
 - [CSS Images](https://www.w3.org/TR/css-images-3/#linear-gradients) supplies the stop ordering and interpolation rules. `background-image` and the single-image `background` shorthand support `linear-gradient` and [`repeating-linear-gradient`](https://www.w3.org/TR/css-images-3/#repeating-gradients) in all four cardinal directions, with bottom as the default. The [direction tests](../tests/test_gradient_direction.c) compare keywords and equivalent cardinal angles in degrees, gradians and turns at both densities. Reversed sampling preserves positioned stops and repeating bands. A single color shorthand clears the image. A color longhand preserves it.
-- The parser accepts two to twelve opaque stops within 2,047 bytes. Positions can be omitted or specified as absolute lengths from 0 to 32,767px or whole percentages from 0 to 100. Equal positions produce a hard edge. The [pixel tests](../tests/test_background_clip.c) check the padding-box origin, all three clips, scrolling, fractional zoom and both densities. [Canvas tests](../tests/test_alpha_paint.c) cover decreasing positions, repetition, root and body propagation, and a translucent overlay.
+- The parser accepts two to twelve opaque stops within 2,047 bytes. Positions can be omitted or specified as signed absolute lengths up to 32,767px, percentages up to ±1,000% with two decimal places, or bounded calculations. A [two-position stop](https://drafts.csswg.org/css-images-4/#color-stop-syntax) counts twice. Equal positions produce a hard edge. The [pixel tests](../tests/test_background_clip.c) check the padding-box origin, all three clips, scrolling, fractional zoom and both densities. [Canvas tests](../tests/test_alpha_paint.c) cover decreasing positions, repetition, root and body propagation, and a translucent overlay.
 - Diagonal directions, nonzero radians, exponent angles, multiple layers, translucent stops, color hints and explicit interpolation spaces remain open. Canvas gradients use viewport dimensions and inline backgrounds use fragment dimensions.
 
 ### Prefixed integer literals
@@ -2482,7 +2482,9 @@ A local Chrome 159 comparison used 200 grids each for definite plus automatic it
 
 In column flow the same search operates on up to eight rows and 256 columns. The [mixed span cases](../tests/test_grid_mixed_placement.c) use whole-pixel fixed rows. Transposing the Chrome comparison reproduced 796 mismatches in the four unit groups and 400 more with definite and automatic two-row spans. All 1,200 matched after the change. Explicit rectangles can also span multiple fixed columns. A locked row with an automatic column span searches for a contiguous run of cells, as does the transposed case with a locked column.
 
-Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 222 static reference pairs and do not execute upstream scripts.
+Automatic spans across rows reserve every cell in the rectangle, including collisions in later rows. Column flow transposes this search. The bounded implementation requires fixed whole-pixel tracks on both axes for partially placed spans along the flow direction. A Chrome 159 comparison used 200 cases apiece for a free two-track span, a span locked on the other axis and a 2×2 rectangle in each direction. All 1,200 failed before the change and matched afterward. The boundary tests place a final two-track span ending at the 256th track.
+
+Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 224 static reference pairs and do not execute upstream scripts.
 
 - The [column adapter](../tests/test_wpt_grid_spans.c) reads an eight-grid excerpt, supplies the applicable support styles and uses deterministic text metrics. It checks 28 annotated child sizes at each of two zooms. Mixed fixed and automatic column sizing reduced the mismatch count from 20 to zero.
 - The [growth adapter](../tests/test_wpt_grid_growth.c) checks the [original page](../third_party/wpt/css/css-grid/layout-algorithm/grid-spanning-items-unspanned-track-growth-limit-001.html) at 100% and 200% zoom. A second layout adds empty probes that reveal the inner edges at 100px and 225px. With the second item starting at 50px and the grid ending at 350px, both axes give tracks of 50px, 50px, 125px and 125px. A local control changing 300px to 299px produced 19 mismatches.
@@ -2497,6 +2499,8 @@ Variables also work in the supported [background image](../tests/test_css_var_ba
 
 The [display regression](../tests/test_css_var_display.c) switches a custom property between grid, flex, block and none, then restores the original pixels and link targets. The [automatic flow regression](../tests/test_css_var_grid_flow.c) checks both orientations. A [mixed placement control](../tests/test_grid_mixed_placement.c) switches two spanning cards between sparse and dense row flow. The final item moves into the gap at (20, 0) and returns to (20, 10) after restoration.
 
+Variable substitution also covers [position and visibility](../tests/test_css_var_position_visibility.c), [flex-flow](../tests/test_css_var_flex_flow.c) and [alignment properties](../tests/test_css_var_alignment.c). The shorthand components retain their own cascade priorities. A grid switching to centered items moves two 10px squares from (0, 0) and (40, 0) to (15, 15) and (55, 15).
+
 A trusted script can stage class and text edits on [up to 32 eligible elements](../tests/test_script_batch.c) before a single flush. The [paint test](../tests/test_script_batch_paint.c) checks frame publication, link hits, rollback and reload. The normal viewer continues to ignore page scripts.
 
 The [cycle tests](../tests/test_css_var_cycles.c) follow the [substitution algorithm](https://drafts.csswg.org/css-values-5/#substitution) and the [current Variables draft](https://drafts.csswg.org/css-variables-2/#using-variables). An unused fallback referencing its own property leaves the selected value intact. This agrees with Chrome 159 and differs from the older [dependency graph rule](https://www.w3.org/TR/css-variables-1/#cycles). A fallback inside a cycle cannot repair it. A property outside the cycle can still supply a fallback.
@@ -2504,6 +2508,10 @@ The [cycle tests](../tests/test_css_var_cycles.c) follow the [substitution algor
 ### Element navigation
 
 Trusted scripts can follow [element links](../tests/test_script_traversal.c), read [children](../tests/test_script_children.c) on elements and the document, and check [parentElement and contains()](../tests/test_script_contains.c). Containment includes the receiver itself and charges a script step per parent link. Text nodes have no script wrappers. The [namedItem tests](../tests/test_script_named_children.c) follow the [DOM collection lookup order](https://dom.spec.whatwg.org/#dom-htmlcollection-nameditem). An earlier name wins over a later matching ID. Chrome 159 preferred the later ID in that case.
+
+The [node name tests](../tests/test_script_node_names.c) distinguish HTML tag casing from XHTML and check node type and name. The [root tests](../tests/test_script_node_root.c) cover parentNode, ownerDocument, getRootNode() and isConnected on the supported attached tree. Detached nodes and shadow roots remain outside the binding.
+
+Trusted [setAttribute](../tests/test_script_set_class_attribute.c) and [removeAttribute](../tests/test_script_remove_class_attribute.c) calls support only class writes on eligible elements. Removing a class attribute makes the presence selector stop matching. Setting the attribute to an empty string preserves that match. Failed transactions restore the earlier state, and links retain their original destinations.
 
 The [name lookup tests](../tests/test_script_name_collection.c) cover a live document list matched by the name attribute, including non-form elements. An ID alone does not qualify. The current binding cannot insert nodes or edit names, so membership changes for name and tag searches remain untested.
 
@@ -2532,3 +2540,11 @@ A Chrome 159 comparison covered 1,600 boxes with calculated sides, shorthands an
 The [gap tests](../tests/test_percent_spacing.c) start with two 20px rows and a gap of `calc(10% + 10px)`. Both grid and flex measure a 50px container when its height is automatic. In grid the second row starts at 35px after resolving the percentage against that height. In a flex column it starts at 30px. A local Chrome 159 comparison covered 1,600 cases across both axes, including automatic heights and max-content grid widths. The mismatch count fell from 1,160 to zero.
 
 The [first-line tests](../tests/test_text_align.c) apply [text-indent](https://www.w3.org/TR/css-text-3/#text-indent-property) to the block’s own content width. The calculation survives inheritance, including when a variable is missing. The pinned block indentation test went from 26,122 mismatched pixels to zero. Intrinsic indentation of floats containing inline blocks and font-relative terms in calculations remain open.
+
+### Gradient stop comparisons
+
+The [gradient tests](../tests/test_gradient_direction.c) resolve calculated stops against the full gradient line before clipping. A 21px-wide box keeps the same transition when repainted as two tiles. The pinned calculation pair went from 249,451 differing pixels to zero. Moving its first hard edge by 1px in a temporary copy produced 100 differing pixels at 1× and 400 at 2×.
+
+The [double-position pair](../third_party/wpt/css/css-images/multiple-position-color-stop-linear-2.html) matches a six-stop reference. Its original mismatch covered 50,000 pixels across both densities. A Chrome 159 control with eight horizontal bands, reversed directions, repeating gradients and negative positions matched all 102,400 pixels after the change. A separate upstream horizontal case still differs because its reference uses an individual left border. It remains outside the passing subset.
+
+Wider stop positions initially broke the small-document [memory limit test](../tests/test_limits.c). Packing internal style flags restored the Mac node size to 840 bytes and the style size to 540 bytes. The test retains its original 32 KiB ceiling.

@@ -176,12 +176,13 @@ static bool grid_track_property(int p) { return grid_template_property(p) || gri
 static bool grid_line_property(int p) { return p >= GRID_ROW_START && p <= GRID_COLUMN_END; }
 static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT || p == TEXT_INDENT; }
 static bool flex_flow_property(int p) { return p == FLEX_DIRECTION || p == FLEX_WRAP; }
+static bool alignment_property(int p) { return p >= JUSTIFY_CONTENT && p <= JUSTIFY_SELF; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) ||
-           grid_track_property(p) || grid_line_property(p) || flex_flow_property(p);
+           grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || alignment_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -546,6 +547,9 @@ static bool calc_sum(calc_parser *p, int depth, calc_value *out) {
     }
 }
 
+static int mixed_length(int percent, int pixels, int limit) {
+    return -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * limit) + pixels + limit);
+}
 typedef enum { CALC_WIDTH, CALC_HEIGHT, CALC_INSET, CALC_SIGNED, CALC_NONNEGATIVE } calc_kind;
 static int calc_size(const char *s, calc_kind kind, int *out) {
     bool signed_length = kind == CALC_INSET || kind == CALC_SIGNED;
@@ -569,7 +573,7 @@ static int calc_size(const char *s, calc_kind kind, int *out) {
     } else {
         int limit = signed_length ? SB_SIGNED_CALC_PX : SB_CALC_PX;
         if (pixels < -limit || pixels >= limit) return 0;
-        *out = -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * limit) + pixels + limit);
+        *out = mixed_length(percent, pixels, limit);
     }
     return 1;
 }
@@ -1465,6 +1469,40 @@ static int gradient_angle(const char *s, int *quadrant) {
     return 1;
 }
 
+static bool gradient_position(const char *position, int32_t *out) {
+    int raw;
+    if ((*position == 'c' || *position == 'C') && calc_size(position, CALC_SIGNED, &raw)) {
+        *out = raw < 0 && !signed_calc(raw) ? SB_GRADIENT_NEGATIVE - raw : raw;
+        return true;
+    }
+    bool negative = *position == '-';
+    if (negative || *position == '+') ++position;
+    if (*position == '+' || *position == '-') return false;
+    if (percentage_hundredths(position, &raw)) {
+        if (negative) raw = -raw;
+        *out = raw >= 0 && raw <= 10000 && !(raw % 100) ?
+               -1 - raw / 100 : mixed_length(raw, 0, SB_SIGNED_CALC_PX);
+    } else {
+        if (!length_value(position, 0, &raw)) return false;
+        *out = negative ? SB_GRADIENT_NEGATIVE + raw : raw;
+    }
+    return true;
+}
+/* Scan one color or length while preserving spaces inside functions. */
+static char *gradient_token(char **remaining) {
+    char *start = *remaining, *cursor = start;
+    int depth = 0;
+    while (*cursor && (!ws(*cursor) || depth)) {
+        if (*cursor == '(') ++depth;
+        else if (*cursor == ')' && --depth < 0) return NULL;
+        ++cursor;
+    }
+    if (depth) return NULL;
+    if (*cursor) *cursor++ = 0;
+    while (ws(*cursor)) ++cursor;
+    *remaining = cursor;
+    return start;
+}
 /* A bounded, single-layer subset with opaque stops. */
 static int gradient_value(const char *s, sb_gradient *out) {
     char storage[2048];
@@ -1499,37 +1537,23 @@ static int gradient_value(const char *s, sb_gradient *out) {
             gradient.reverse = quadrant == 0 || quadrant == 3;
             if (!delimiter_char) return 0;
         } else {
-            if (gradient.count == SB_GRADIENT_STOPS) return 0;
-            char *cursor = stop;
-            int depth = 0;
-            while (*cursor && (!ws(*cursor) || depth)) {
-                if (*cursor == '(') ++depth;
-                else if (*cursor == ')') {
-                    if (!depth) return 0;
-                    --depth;
+            char *name = gradient_token(&stop);
+            int color;
+            if (!name || !value(COLOR, name, &color)) return 0;
+            /* A two-position stop expands to two adjacent stops of the
+             * same color. Count both against the existing stop bound. */
+            int positions = 0;
+            do {
+                if (positions == 2 || gradient.count == SB_GRADIENT_STOPS) return 0;
+                int32_t position = INT16_MIN;
+                if (*stop) {
+                    char *token = gradient_token(&stop);
+                    if (!token || !gradient_position(token, &position)) return 0;
                 }
-                ++cursor;
-            }
-            if (depth) return 0;
-            char *position = cursor;
-            if (*cursor) { *cursor++ = 0; position = trim(cursor); }
-            int color, raw;
-            if (!value(COLOR, stop, &color)) return 0;
-            gradient.colors[gradient.count] = (uint32_t)color;
-            if (!*position)
-                gradient.positions[gradient.count] = INT16_MIN;
-            else if ((*position == 'c' || *position == 'C') && calc_size(position, CALC_SIGNED, &raw)) {
-                gradient.positions[gradient.count] =
-                    raw < 0 && !signed_calc(raw) ? SB_GRADIENT_NEGATIVE - raw : raw;
-            } else {
-                if (!length_value(position, 1, &raw)) return 0;
-                if (raw < 0) {
-                    int percentage = raw == INT_MIN ? 0 : -raw;
-                    if (percentage > 100) return 0;
-                    gradient.positions[gradient.count] = (int16_t)(-1 - percentage);
-                } else gradient.positions[gradient.count] = (int16_t)raw;
-            }
-            ++gradient.count;
+                gradient.colors[gradient.count] = (uint32_t)color;
+                gradient.positions[gradient.count++] = position;
+                ++positions;
+            } while (*stop);
         }
         first_part = false;
         if (!delimiter_char) break;
@@ -1707,6 +1731,19 @@ static int flex_flow_values(char *tokens[], int count, int values[2]) {
     }
     values[0] = direction; values[1] = wrap; return 1;
 }
+static void place_properties(int shorthand, int *align, int *justify) {
+    *align = shorthand == PLACE_ITEMS ? ALIGN_ITEMS : shorthand == PLACE_SELF ? ALIGN_SELF : ALIGN_CONTENT;
+    *justify = shorthand == PLACE_ITEMS ? JUSTIFY_ITEMS : shorthand == PLACE_SELF ? JUSTIFY_SELF : JUSTIFY_CONTENT;
+}
+static int place_values(int shorthand, char *tokens[], int count, int values[2]) {
+    int align, justify;
+    place_properties(shorthand, &align, &justify);
+    if (count < 1 || count > 2) return 0;
+    if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
+                       eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
+                       eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
+    return value(align, tokens[0], &values[0]) && value(justify, tokens[count - 1], &values[1]);
+}
 /* Tokenize the supported shorthands before applying any component. */
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     char *tokens[7];
@@ -1764,14 +1801,9 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return 0;
     }
     if (p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT) {
-        int align = p == PLACE_ITEMS ? ALIGN_ITEMS : p == PLACE_SELF ? ALIGN_SELF : ALIGN_CONTENT;
-        int justify = p == PLACE_ITEMS ? JUSTIFY_ITEMS : p == PLACE_SELF ? JUSTIFY_SELF : JUSTIFY_CONTENT;
-        if (count < 1 || count > 2) return 0;
-        if (count == 2 && (eq_ascii(tokens[0], "inherit") || eq_ascii(tokens[0], "initial") ||
-                           eq_ascii(tokens[0], "unset") || eq_ascii(tokens[1], "inherit") ||
-                           eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
-        if (!value(align, tokens[0], &values[0]) ||
-            !value(justify, tokens[count - 1], &values[1])) return 0;
+        int align, justify;
+        place_properties(p, &align, &justify);
+        if (!place_values(p, tokens, count, values)) return 0;
         if (set_declaration(a, first, align, values[0], imp, NULL) ||
             set_declaration(a, first, justify, values[1], imp, NULL)) return -1;
         return 0;
@@ -2328,6 +2360,12 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if ((p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT) && contains_var(v)) {
+                int syntax = custom_syntax(a, v), align, justify;
+                place_properties(p, &align, &justify);
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, align, imp, v, true) ||
+                                    set_pending(a, &first, justify, imp, v, true))) *failed = 1;
             } else if (p == FLEX_FLOW && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -3135,6 +3173,7 @@ static int attribute_matches(sb_view *view, sb_style_budget *budget, const sb_no
     if (node->mutation_classes) {
         int class_name = term_equal(view, budget, "class", &name, fold_name);
         if (class_name < 0) return -1;
+        if (class_name && node->classes_removed) return 0;
         if (class_name) actual = node->classes;
     }
     if (!actual) {
@@ -3223,10 +3262,11 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
     for (size_t i = 0; i < state->count; ++i) if (state->changes[i].element == index) {
         const sb_document_change *change = &state->changes[i];
         text = change->text;
-        if (change->classes) {
+        if (change->classes || change->classes_removed) {
             staged = *node;
             staged.mutation_classes = true;
-            staged.classes = change->classes;
+            staged.classes_removed = change->classes_removed;
+            staged.classes = change->classes_removed ? "" : change->classes;
             node = &staged;
         }
         break;
@@ -3703,6 +3743,14 @@ static int pending_spacing_value(int property, char *text, int *out) {
         if (!flex_flow_values(tokens, count, values)) return 0;
         *out = values[property == FLEX_WRAP]; return 1;
     }
+    if (alignment_property(property)) {
+        int shorthand = property == ALIGN_ITEMS || property == JUSTIFY_ITEMS ? PLACE_ITEMS :
+                        property == ALIGN_SELF || property == JUSTIFY_SELF ? PLACE_SELF : PLACE_CONTENT;
+        int align, justify;
+        place_properties(shorthand, &align, &justify);
+        if (!place_values(shorthand, tokens, count, values)) return 0;
+        *out = values[property == justify]; return 1;
+    }
     int margin = property >= MARGIN_TOP && property <= MARGIN_LEFT;
     int inset = inset_property(property);
     int first = margin ? MARGIN_TOP : inset ? INSET_TOP : PADDING_TOP;
@@ -3845,13 +3893,18 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = d->prop == FONT_SIZE ? 16 : LINE_NORMAL;
                 else if (!value(d->prop, text, &resolved_value))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
+            } else if (alignment_property(d->prop)) {
+                if (!expanded || !(d->pending_shorthand
+                                   ? pending_spacing_value(d->prop, text, &resolved_value)
+                                   : value(d->prop, text, &resolved_value)))
+                    (void)value(d->prop, "initial", &resolved_value);
             } else if (!expanded || !(d->pending_shorthand
                                       ? pending_spacing_value(d->prop, text, &resolved_value)
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
                 !inset_property(d->prop) && !typography_property(d->prop) && !grid_track_property(d->prop) &&
-                !grid_line_property(d->prop) && !flex_flow_property(d->prop) &&
+                !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !alignment_property(d->prop) &&
                 d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
@@ -3966,28 +4019,28 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         }
         case JUSTIFY_CONTENT:
-            s->justify_content = d->value < 0 ? (parent ? parent->justify_content : SB_JUSTIFY_STRETCH)
-                                             : (sb_justify)d->value;
+            s->justify_content = resolved_value < 0 ? (parent ? parent->justify_content : SB_JUSTIFY_STRETCH)
+                                                    : (sb_justify)resolved_value;
             break;
         case ALIGN_CONTENT:
-            s->align_content = d->value < 0 ? (parent ? parent->align_content : SB_JUSTIFY_STRETCH)
-                                           : (sb_justify)d->value;
+            s->align_content = resolved_value < 0 ? (parent ? parent->align_content : SB_JUSTIFY_STRETCH)
+                                                  : (sb_justify)resolved_value;
             break;
         case ALIGN_ITEMS:
-            s->align_items = d->value < 0 ? (parent ? parent->align_items : SB_ITEM_STRETCH)
-                                         : (sb_item_align)d->value;
+            s->align_items = resolved_value < 0 ? (parent ? parent->align_items : SB_ITEM_STRETCH)
+                                                : (sb_item_align)resolved_value;
             break;
         case ALIGN_SELF:
-            s->align_self = d->value < 0 ? (parent ? parent->align_self : SB_ITEM_AUTO)
-                                        : (sb_item_align)d->value;
+            s->align_self = resolved_value < 0 ? (parent ? parent->align_self : SB_ITEM_AUTO)
+                                               : (sb_item_align)resolved_value;
             break;
         case JUSTIFY_ITEMS:
-            s->justify_items = d->value < 0 ? (parent ? parent->justify_items : SB_ITEM_STRETCH)
-                                            : (sb_item_align)d->value;
+            s->justify_items = resolved_value < 0 ? (parent ? parent->justify_items : SB_ITEM_STRETCH)
+                                                  : (sb_item_align)resolved_value;
             break;
         case JUSTIFY_SELF:
-            s->justify_self = d->value < 0 ? (parent ? parent->justify_self : SB_ITEM_AUTO)
-                                           : (sb_item_align)d->value;
+            s->justify_self = resolved_value < 0 ? (parent ? parent->justify_self : SB_ITEM_AUTO)
+                                                 : (sb_item_align)resolved_value;
             break;
         case PADDING_TOP:
         case PADDING_RIGHT:

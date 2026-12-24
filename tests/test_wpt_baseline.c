@@ -173,7 +173,17 @@ static void calc_gradient(const pair *p, const uint32_t *ref, int height) {
     }
     assert(ref[94 * WIDTH + 55] == 0x00ff00 && ref[95 * WIDTH + 55] == 0x0000ff);
 }
+static void two_position_stops(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height > 100);
+    for (int y = 0; y < 100; ++y)
+        for (int x = 0; x < 100; ++x)
+            assert(ref[y * WIDTH + x] == (y >= 25 && y < 75 ? 0x0000ff : 0xff0000));
+}
 static const pair cases[] = {
+    {"css/css-images/multiple-position-color-stop-linear-2.html",
+     "css/css-images/multiple-position-color-stop-linear-2-ref.html",
+     PASS, NULL, two_position_stops, 0, 0, 0, 0},
     {"css/css-values/calc-background-linear-gradient-1.html", "css/css-values/calc-background-linear-gradient-1-ref.html",
      PASS, NULL, calc_gradient, 0, 0, 0, 0},
     {"css/css-values/calc-text-indent-1.html", "css/css-values/calc-text-indent-1-ref.html",

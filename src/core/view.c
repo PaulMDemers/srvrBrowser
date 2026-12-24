@@ -290,8 +290,15 @@ static void publish_layout(sb_view *v, sb_layout next, bool check_visibility) {
 
 /* A first assignment of "" creates the class attribute. Its reflected
  * string was already empty, but [class] and [class=""] now match. */
-static bool same_class(const sb_node *target, const char *classes) {
+static bool same_class(const sb_node *target, const char *classes, bool removed) {
+    if (removed) {
+        if (target->mutation_classes) return target->classes_removed;
+        for (const sb_attr *a = target->attributes; a; a = a->next)
+            if (!strcmp(a->name, "class")) return false;
+        return true;
+    }
     if (!classes) return true;
+    if (target->mutation_classes && target->classes_removed) return false;
     if (strcmp(classes, target->classes)) return false;
     if (*classes || target->mutation_classes) return true;
     for (const sb_attr *a = target->attributes; a; a = a->next)
@@ -318,7 +325,7 @@ int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_
             if (changes[j].element == element) return sb_fail(v, "duplicate document update");
         const sb_node *target = &v->doc.nodes[element];
         size_t child = target->mutation_text_node ? target->mutation_text_node : target->first;
-        if (!same_class(target, classes) || (text && strcmp(text, v->doc.nodes[child].text))) changed = true;
+        if (!same_class(target, classes, changes[i].classes_removed) || (text && strcmp(text, v->doc.nodes[child].text))) changed = true;
     }
     if (!changed) return 0;
     if (v->doc.count > SIZE_MAX / sizeof(*v->doc.nodes))
@@ -334,9 +341,10 @@ int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_
     for (size_t i = 0; i < count; ++i) {
         size_t element = changes[i].element;
         const char *classes = changes[i].classes, *text = changes[i].text;
-        if (classes) {
-            shadow.nodes[element].classes = classes;
+        if (classes || changes[i].classes_removed) {
+            shadow.nodes[element].classes = changes[i].classes_removed ? "" : classes;
             shadow.nodes[element].mutation_classes = true;
+            shadow.nodes[element].classes_removed = changes[i].classes_removed;
         }
         if (text) {
             size_t child = shadow.nodes[element].mutation_text_node ?
@@ -379,7 +387,7 @@ fail:
 }
 
 int sb_document_update(sb_view *v, size_t element, const char *classes, const char *text) {
-    sb_document_change change = {element, classes, text};
+    sb_document_change change = {.element = element, .classes = classes, .text = text};
     return sb_document_update_many(v, &change, 1);
 }
 

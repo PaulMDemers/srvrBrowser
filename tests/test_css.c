@@ -609,7 +609,10 @@ static void gradient_styles(sb_view *view) {
            n[2].style.background == 0x008000);
     n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:none;"
                       "background-image:linear-gradient(red, rgba(1,2,3,.5), blue);"
-                      "background:linear-gradient(red 101%,blue);";
+                      "background:linear-gradient(red 1001%,blue);"
+                      "background:linear-gradient(red 0% 25% 50%,blue);"
+                      "background:linear-gradient(red 0% 10%,blue 10% 20%,gold 20% 30%,"
+                      "green 30% 40%,red 40% 50%,blue 50% 60%,green)";
     assert(!sb_style_document(&doc) && !n[2].style.gradient.count);
     n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:unset;"
                       "background-image:linear-gradient(45deg,red,blue);"

@@ -168,7 +168,7 @@ typedef struct {
     bool form_override, required, novalidate, readonly;
     bool checkbox, checked, disabled, hidden, xml_attributes;
     bool list_reversed, has_list_number, selected, multiple;
-    bool mutation_classes, mutation_text;
+    bool mutation_classes, classes_removed, mutation_text;
     sb_style style;
 } sb_node;
 typedef struct {
@@ -370,6 +370,7 @@ typedef enum {
 typedef struct {
     size_t element;
     const char *classes, *text;
+    bool classes_removed;
 } sb_document_change;
 typedef struct {
     sb_query_mode mode;

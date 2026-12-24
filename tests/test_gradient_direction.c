@@ -74,7 +74,29 @@ static void calculated_stops(void) {
     }
     sb_view_destroy(v);
 }
+static void two_position_bands(void) {
+    const char html[] = "<style>body{margin:0}.g{height:10px;"
+        "background:linear-gradient(to right,blue -20px 50%,green 50% 101%)}"
+        ".h{height:10px;background:linear-gradient(to right,red -10% 37.5%,"
+        "blue calc(50% - 5px) calc(50% + 5px),red 62.5% 130%)}</style>"
+        "<div class=g></div><div class=h></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1) && !sb_view_layout(v, 40));
+    for (int scale = 1; scale <= 2; ++scale) {
+        uint32_t pixels[80 * 40] = {0};
+        struct desk_canvas canvas;
+        assert(!desk_canvas_init_scaled(&canvas, pixels, 40, 20, 40 * scale, scale));
+        assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
+        for (int y = 0; y < 20 * scale; ++y) for (int x = 0; x < 40 * scale; ++x) {
+            uint32_t expected = y < 10 * scale ? (x < 20 * scale ? 0x0000ff : 0x008000) :
+                (x >= 15 * scale && x < 25 * scale ? 0x0000ff : 0xff0000);
+            assert(pixels[y * 40 * scale + x] == expected);
+        }
+    }
+    sb_view_destroy(v);
+}
 int main(void) {
+    two_position_bands();
     calculated_stops();
     for (int scale = 1; scale <= 2; ++scale) {
         direction("linear-gradient(to right,red,blue)", 0, 0, 0, scale);
