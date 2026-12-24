@@ -369,9 +369,40 @@ static void automatic_span_implicit_columns(void) {
     sb_view_destroy(view);
 }
 
+/* An explicit zero minimum keeps long content from setting the flexible
+ * track floor. Track sizes and positions are Chrome measurements. */
+static void flexible_columns(int repeat, int text, int definite) {
+    char html[1200];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-template-columns:%s;grid-auto-rows:10px;"
+        "column-gap:4px;background:red}#g>div{background:blue;%s}</style>"
+        "<div id=g><div id=a>%s</div><div id=b style='%s'></div><div id=c></div></div>",
+        repeat ? "repeat(3,1fr)" : "1fr 1fr 1fr", text ? "min-width:0" : "",
+        text ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "",
+        definite ? "grid-column:2/4;grid-row:1" : "grid-column:span 2");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int viewport[] = {98,158,308}, track[] = {30,50,100};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100) && !sb_view_layout(view, viewport[v] * z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        if (a->w != track[v] * z || b->x != (track[v] + 4) * z || b->w != (track[v] * 2 + 4) * z ||
+            c->x != 0 || c->y != 10 * z)
+            fprintf(stderr,"flex repeat %d text %d viewport %d z%d: a %d, b %d/%d, c %d,%d\n",
+                    repeat,text,viewport[v],z,a->w,b->x,b->w,c->x,c->y);
+        assert(a->w == track[v] * z && b->x == (track[v] + 4) * z &&
+               b->w == (track[v] * 2 + 4) * z && c->x == 0 && c->y == 10 * z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    for (int repeat = 0; repeat < 2; ++repeat)
+        for (int text = 0; text < 2; ++text)
+            for (int definite = 0; definite < 2; ++definite) flexible_columns(repeat, text, definite);
     automatic_span_implicit_columns();
     automatic_spans_only(0);
     automatic_spans_only(1);

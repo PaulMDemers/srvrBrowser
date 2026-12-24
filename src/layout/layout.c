@@ -3246,6 +3246,17 @@ static int grid_auto_span(int start, int end, unsigned negative) {
     return start < 0 ? -start : end < 0 ? -end : 1;
 }
 
+/* The existing 1fr sizing has no general automatic content minimum.
+ * Admit flexible spans only when every item has a zero horizontal floor:
+ * empty content, or simple text with an explicit zero minimum. */
+static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
+    const sb_style *s = &f->doc->nodes[node].style;
+    if (s->grid || s->flex_row || s->width || (s->min_width && s->min_width != INT_MIN) || s->border ||
+        s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) return false;
+    return zero_intrinsic_content(f->doc, node) ||
+           (s->min_width == INT_MIN && simple_intrinsic_text(f->doc, &f->doc->nodes[node]));
+}
+
 /* Grid 8.5, steps 1, 2 and 4. For row flow, reserve definite cells,
  * place row-locked items, then scan auto-row items. Explicit cells may
  * overlap; automatic placement skips occupied cells. Keep the matrix
@@ -3261,11 +3272,15 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     if (!cells) return -1;
     grid_range x_extent = *columns, y_extent = *rows;
     bool has_auto = false, has_fixed = false, has_row = false, has_column = false, has_auto_span = false;
+    bool flex_safe = !grid->fit_content_width && !grid->min_content_width && !grid->max_content_width;
+    bool flex_span = false;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
-        const sb_node *n = &f->doc->nodes[item_node(f, pos)];
+        size_t node = item_node(f, pos);
+        const sb_node *n = &f->doc->nodes[node];
         const sb_style *s = &n->style;
         if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
+        if (!grid_mixed_flex_child_safe(f, node)) flex_safe = false;
         grid_cell *cell = &cells[ordinal++];
         int span = grid_auto_span(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2);
         if (span && grid_auto_unit(s->grid_row_start, s->grid_row_end, s->grid_negative)) {
@@ -3297,13 +3312,16 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         }
         if (!grid_ranges(grid, s, &x, &y) || x.first < 0 || y.first < 0 ||
             x.limit > MIXED_COLUMNS || y.limit > MIXED_ROWS) return 0;
-        /* Mixed placement of multi-column items is currently limited to
-         * definite integer tracks; intrinsic column span sizing is separate. */
+        /* Mixed spanning placement admits fixed integer tracks and the
+         * bounded 1fr case checked against item minimums below. */
         if (x.limit > x.first + 1) for (int j = x.first; j < x.limit; ++j) {
             int value = grid_track_value(j, grid->grid_columns, grid->grid_count,
                                          grid->grid_auto_columns, grid->grid_auto_column_count);
             bool plain = j >= grid->grid_count || !grid->grid_column_min[j];
-            if (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))) return 0;
+            bool flex = j < grid->grid_count && value == SB_FLEX_ONE && plain;
+            if (flex) flex_span = true;
+            if (!flex && (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))))
+                return 0;
         }
         *cell = (grid_cell){.line = y.first, .slot = x.first,
                             .line_span = y.limit - y.first, .slot_span = x.limit - x.first};
@@ -3335,14 +3353,18 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         occupied[row] |= (unsigned char)(1u << col);
         next[row] = (unsigned char)(col + 1);
     }
-    /* Multi-column auto placement is restricted to integer fixed tracks
-     * until intrinsic column contributions for mixed cells are supported. */
-    if (has_auto_span) for (int i = 0; i < x_extent.limit; ++i) {
+    /* Flexible spans need zero item floors; general intrinsic minimums and
+     * non-unit flex factors remain on the existing fallback path. */
+    if (has_auto_span || flex_span) for (int i = 0; i < x_extent.limit; ++i) {
         int value = grid_track_value(i, grid->grid_columns, grid->grid_count,
                                      grid->grid_auto_columns, grid->grid_auto_column_count);
         bool plain = i >= grid->grid_count || !grid->grid_column_min[i];
-        if (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))) return 0;
+        bool flex = i < grid->grid_count && value == SB_FLEX_ONE && plain;
+        if (flex) flex_span = true;
+        if (!flex && (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))))
+            return 0;
     }
+    if (flex_span && !flex_safe) return 0;
     int row = 0, col = 0;
     for (size_t i = 0; i < count; ++i) {
         if (cells[i].line != INT_MIN) continue;
