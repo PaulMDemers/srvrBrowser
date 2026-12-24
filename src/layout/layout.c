@@ -3855,7 +3855,7 @@ static bool column_ratio_relayout_eligible(const flow *f, const sb_node *contain
         const sb_style *s = &n->style;
         if (++nodes > 4096) return false;
         if (!n->tag) {
-            if (n->parent == root)
+            if (n->parent == root || !definite)
                 for (const unsigned char *p = (const unsigned char *)n->text; *p; ++p)
                     if (!whitespace(*p)) return false;
             continue;
@@ -3864,8 +3864,15 @@ static bool column_ratio_relayout_eligible(const flow *f, const sb_node *contain
         if ((s->position != SB_STATIC && s->position != SB_RELATIVE) || s->float_side || s->clear_side ||
             s->grid || s->flex_row || s->display == SB_INLINE_BLOCK || sb_control_node(n) ||
             !strcmp(n->tag, "img")) return false;
+        if (!definite && (n->parent != root || n->first) &&
+            (s->position != SB_STATIC || s->z_index_set)) return false;
+        /* Keep auto-height relayout to static block descendants whose
+         * measurements do not depend on text, nested ratios or height percentages. */
+        if (!definite && n->parent != root &&
+            (s->display != SB_BLOCK || s->ratio_width ||
+             (s->height < 0 && s->height != INT_MIN))) return false;
         if (n->parent != root) continue;
-        if (!definite && (n->first || s->height <= 0)) return false;
+        if (!definite && s->height <= 0) return false;
         if (++items > 256 || s->display != SB_BLOCK || s->width ||
             s->fit_content_width || intrinsic_width(s) || s->margin_percent ||
             s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
@@ -3945,6 +3952,14 @@ static int flex_columns_relayout(flow *f, const sb_node *container) {
             if (s->ratio_width) {
                 if (aspect_transfer(f->layout, s, false, h, vertical, horizontal, &width)) goto fail;
             } else width = content_limit(item->box.width, horizontal);
+            if (!definite && f->doc->nodes[item->node].first && !s->min_width &&
+                (!s->clip_overflow || s->overflow_clip_only)) {
+                /* The auto cross size must still contain the descendants'
+                 * min-content width after the main size is flexed. */
+                int content_minimum = 0;
+                if (fit_auto_width(f, item->node, 0, f->width, &content_minimum)) goto fail;
+                if (width < content_minimum) width = content_minimum;
+            }
             item->relayout_width = constrained(width, limits);
             if (nonnegative_size(f->layout, (int64_t)item->relayout_width + horizontal +
                                  margins[1] + margins[3], &outer)) goto fail;
