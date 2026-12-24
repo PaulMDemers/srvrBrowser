@@ -325,7 +325,9 @@ int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_
             if (changes[j].element == element) return sb_fail(v, "duplicate document update");
         const sb_node *target = &v->doc.nodes[element];
         size_t child = target->mutation_text_node ? target->mutation_text_node : target->first;
-        if (!same_class(target, classes, changes[i].classes_removed) || (text && strcmp(text, v->doc.nodes[child].text))) changed = true;
+        if (!same_class(target, classes, changes[i].classes_removed) ||
+            (classes && changes[i].class_order_set && changes[i].classes_appended != target->classes_appended) ||
+            (text && strcmp(text, v->doc.nodes[child].text))) changed = true;
     }
     if (!changed) return 0;
     if (v->doc.count > SIZE_MAX / sizeof(*v->doc.nodes))
@@ -345,6 +347,15 @@ int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_
             shadow.nodes[element].classes = changes[i].classes_removed ? "" : classes;
             shadow.nodes[element].mutation_classes = true;
             shadow.nodes[element].classes_removed = changes[i].classes_removed;
+            if (changes[i].classes_removed) shadow.nodes[element].classes_appended = false;
+            else if (changes[i].class_order_set) shadow.nodes[element].classes_appended = changes[i].classes_appended;
+            else if (v->doc.nodes[element].classes_removed ||
+                     (!v->doc.nodes[element].mutation_classes && !*v->doc.nodes[element].classes)) {
+                bool found = false;
+                for (const sb_attr *a = v->doc.nodes[element].attributes; a; a = a->next)
+                    if (!strcmp(a->name, "class")) { found = true; break; }
+                if (!found || v->doc.nodes[element].classes_removed) shadow.nodes[element].classes_appended = true;
+            }
         }
         if (text) {
             size_t child = shadow.nodes[element].mutation_text_node ?

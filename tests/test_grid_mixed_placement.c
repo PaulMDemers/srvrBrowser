@@ -1402,12 +1402,48 @@ static void automatic_pattern_leading(void) {
     sb_view_destroy(view);
 }
 
+static void automatic_content_flex_columns(int dense, int text, int unequal) {
+    char html[1400];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;"
+        "grid-template-columns:%s;column-gap:2px;row-gap:4px;"
+        "font-size:10px;line-height:10px;background:red}#g>div{background:blue;min-width:0}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px'>%s</div><div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", unequal ? "1fr 2fr 1fr" : "1fr 1fr 1fr",
+        text ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int widths[2][3] = {{94,154,304},{124,204,404}}, tracks[] = {30,50,100};
+    const int xcol[2][5] = {{2,0,1,1,0}, {2,0,1,0,1}};
+    const int y[2][5] = {{0,47,0,47,84}, {0,0,0,52,52}};
+    const int h[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100) && !sb_view_layout(view, widths[unequal][v] * z));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int col = xcol[dense][j];
+            int x = col*(tracks[v]+2) + (unequal && col == 2 ? tracks[v] : 0);
+            int w = tracks[v]*(unequal && col == 1 ? 2 : 1);
+            assert(box->x == x*z && box->y == y[dense][j]*z && box->w == w*z && box->h == h[j]*z);
+        }
+        assert(fill(view,"g")->h == (dense ? 130 : 144)*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
     leading_default_auto(0);
     leading_default_auto(1);
+    for (int dense = 0; dense < 2; ++dense)
+        for (int text = 0; text < 2; ++text)
+            for (int unequal = 0; unequal < 2; ++unequal) automatic_content_flex_columns(dense, text, unequal);
     automatic_pattern_leading();
     automatic_pattern_unit_items();
     automatic_pattern_boundaries();

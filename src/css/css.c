@@ -1820,25 +1820,51 @@ static int border_components(sb_arena *a, decl **first, int p, char **tokens, in
     }
     return 0;
 }
+enum { OBJECT_HORIZONTAL = 1, OBJECT_VERTICAL, OBJECT_CENTER, OBJECT_PERCENT };
+static int object_position_part(const char *part, int *value) {
+    if (eq_ascii(part, "left")) { *value = -50; return OBJECT_HORIZONTAL; }
+    if (eq_ascii(part, "right")) { *value = 50; return OBJECT_HORIZONTAL; }
+    if (eq_ascii(part, "top")) { *value = -50; return OBJECT_VERTICAL; }
+    if (eq_ascii(part, "bottom")) { *value = 50; return OBJECT_VERTICAL; }
+    if (eq_ascii(part, "center")) { *value = 0; return OBJECT_CENTER; }
+    if (!isdigit((unsigned char)*part)) return 0;
+    int n = 0;
+    while (isdigit((unsigned char)*part)) {
+        int digit = *part++ - '0';
+        if (n > (100 - digit) / 10) return 0;
+        n = n * 10 + digit;
+    }
+    if (strcmp(part, "%")) return 0;
+    *value = n - 50;
+    return OBJECT_PERCENT;
+}
 static int object_position_values(char *tokens[], int count, int values[2]) {
-    if (count == 1 && eq_ascii(tokens[0], "center")) {
-        values[0] = values[1] = 0;
+    int parts[4], kinds[4];
+    if (count != 1 && count != 2 && count != 4) return 0;
+    for (int i = 0; i < count; ++i)
+        if (!(kinds[i] = object_position_part(tokens[i], &parts[i]))) return 0;
+    if (count == 1) {
+        values[0] = kinds[0] == OBJECT_VERTICAL ? 0 : parts[0];
+        values[1] = kinds[0] == OBJECT_VERTICAL ? parts[0] : 0;
         return 1;
     }
-    if (count != 2) return 0;
-    for (int i = 0; i < 2; ++i) {
-        const char *part = tokens[i];
-        if (eq_ascii(part, "center")) { values[i] = 0; continue; }
-        if (!isdigit((unsigned char)*part)) return 0;
-        int n = 0;
-        while (isdigit((unsigned char)*part)) {
-            int digit = *part++ - '0';
-            if (n > (100 - digit) / 10) return 0;
-            n = n * 10 + digit;
+    if (count == 4) {
+        if (kinds[1] != OBJECT_PERCENT || kinds[3] != OBJECT_PERCENT ||
+            !((kinds[0] == OBJECT_HORIZONTAL && kinds[2] == OBJECT_VERTICAL) ||
+              (kinds[0] == OBJECT_VERTICAL && kinds[2] == OBJECT_HORIZONTAL))) return 0;
+        for (int i = 0; i < 4; i += 2) {
+            int axis = kinds[i] == OBJECT_VERTICAL;
+            values[axis] = parts[i] < 0 ? parts[i + 1] : -parts[i + 1];
         }
-        if (strcmp(part, "%")) return 0;
-        values[i] = n - 50;
+        return 1;
     }
+    if (kinds[0] != OBJECT_PERCENT && kinds[1] != OBJECT_PERCENT &&
+        (kinds[0] == OBJECT_VERTICAL || kinds[1] == OBJECT_HORIZONTAL)) {
+        int temp = kinds[0]; kinds[0] = kinds[1]; kinds[1] = temp;
+        temp = parts[0]; parts[0] = parts[1]; parts[1] = temp;
+    }
+    if (kinds[0] == OBJECT_VERTICAL || kinds[1] == OBJECT_HORIZONTAL) return 0;
+    values[0] = parts[0]; values[1] = parts[1];
     return 1;
 }
 /* Tokenize the supported shorthands before applying any component. */

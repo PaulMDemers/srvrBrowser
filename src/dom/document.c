@@ -78,7 +78,9 @@ static void export_changes(const dom_binding *dom, sb_document_change *changes) 
     for (size_t i = 0; i < dom->change_count; ++i)
         changes[i] = (sb_document_change){.element = dom->changes[i].target,
             .classes = dom->changes[i].classes.bytes, .text = dom->changes[i].text.bytes,
-            .classes_removed = dom->changes[i].classes_removed};
+            .classes_removed = dom->changes[i].classes_removed,
+            .classes_appended = dom->changes[i].classes_appended,
+            .class_order_set = dom->changes[i].classes.bytes != NULL};
 }
 
 static void running(program *p, bool active) {
@@ -433,6 +435,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= 2 && js_matches(p, offset, length, "toggleAttribute")) method = DOM_TOGGLE_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "removeAttribute")) method = DOM_REMOVE_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "setAttribute")) method = DOM_SET_ATTRIBUTE;
+    if (id >= 2 && js_matches(p, offset, length, "getAttributeNames")) method = DOM_GET_ATTRIBUTE_NAMES;
     if (id >= 2 && js_matches(p, offset, length, "getAttribute")) method = DOM_GET_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "hasAttribute")) method = DOM_HAS_ATTRIBUTE;
     if (method) {
@@ -594,6 +597,16 @@ static bool copy_string(program *p, replacement *slot, const js_string *s, size_
     return true;
 }
 
+static bool class_attribute_present(program *, size_t, size_t, bool *);
+static bool class_set_order(program *p, size_t index, size_t offset, bool *appended) {
+    bool present;
+    if (!class_attribute_present(p, index, offset, &present)) return false;
+    const dom_change *change = find_change(binding_for(p), index);
+    *appended = !present || (change && change->classes.bytes ? change->classes_appended :
+                             document(p)->nodes[index].classes_appended);
+    return true;
+}
+
 static bool write_property(program *p, const instruction *key, size_t id, js_value value) {
     size_t offset = key->offset, length = key->name.length;
     if (id == SIZE_MAX) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "read-only event");
@@ -615,9 +628,11 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (classes ? !sb_class_update_target(document(p), index) :
                   !sb_text_update_target(document(p), index))
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
+    bool appended = false;
+    if (classes && !class_set_order(p, index, offset, &appended)) return false;
     dom_change *change = change_for(p, index, offset);
     if (!change || !copy_string(p, classes ? &change->classes : &change->text, value.string, offset)) return false;
-    if (classes) change->classes_removed = false;
+    if (classes) { change->classes_removed = false; change->classes_appended = appended; }
     return true;
 }
 
@@ -683,11 +698,14 @@ static bool set_class_attribute(program *p, js_value callee, const js_value *arg
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported attribute update");
     js_value value;
     if (!js_property_key(p, args[1], offset, &value)) return false;
+    bool appended;
+    if (!class_set_order(p, index, offset, &appended)) { js_release(p, value); return false; }
     dom_change *change = change_for(p, index, offset);
     ok = change && copy_string(p, &change->classes, value.string, offset);
     js_release(p, value);
     if (!ok) return false;
     change->classes_removed = false;
+    change->classes_appended = appended;
     *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
     return true;
 }
@@ -765,6 +783,64 @@ static bool toggle_class_attribute(program *p, js_value callee, const js_value *
     }
     *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = desired};
     return true;
+}
+
+static bool same_attribute_name(program *p, const char *a, const char *b,
+                                size_t offset, bool *equal) {
+    size_t i = 0;
+    for (;;) {
+        if (!(i % 64) && !js_step(&p->s, offset)) return false;
+        if (a[i] != b[i]) { *equal = false; return true; }
+        if (!a[i]) { *equal = true; return true; }
+        ++i;
+    }
+}
+
+static bool append_attribute_name(program *p, js_value array, size_t index, const char *name,
+                                  size_t offset, size_t *count) {
+    if (*count >= UINT32_MAX) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many attributes");
+    js_value value;
+    if (!string_result(p, name, index, offset, &value)) return false;
+    js_value key = {.kind = SB_SCRIPT_NUMBER, .number = (double)*count};
+    bool ok = js_write_computed(p, offset, array, key, value);
+    js_release(p, value);
+    if (ok) ++*count;
+    return ok;
+}
+
+/* Each call returns an independent array rooted while its fields allocate. */
+static bool attribute_names(program *p, js_value callee, size_t offset, js_value *out) {
+    if (callee.receiver < 2 || callee.receiver >= CHILDREN_BASE ||
+        callee.receiver - 2 >= document(p)->count || !document(p)->nodes[callee.receiver - 2].tag)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    size_t index = callee.receiver - 2;
+    bool present;
+    if (!class_attribute_present(p, index, offset, &present)) return false;
+    const sb_node *node = &document(p)->nodes[index];
+    const dom_change *change = find_change(binding_for(p), index);
+    bool appended = change && change->classes.bytes ? change->classes_appended : node->classes_appended;
+    js_value array;
+    if (!js_new_array(p, offset, &array)) return false;
+    frame root = {.caller = p->active, .stack = &array, .top = 1};
+    p->active = &root;
+    bool ok = true; size_t count = 0;
+    for (const sb_attr *a = node->attributes; a && ok; a = a->next) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        bool class_name;
+        if (!same_attribute_name(p, a->name, "class", offset, &class_name)) { ok = false; break; }
+        if (class_name && (!present || appended)) continue;
+        bool duplicate = false;
+        for (const sb_attr *earlier = node->attributes; earlier != a; earlier = earlier->next) {
+            if (!js_step(&p->s, offset) ||
+                !same_attribute_name(p, earlier->name, a->name, offset, &duplicate)) { ok = false; break; }
+            if (duplicate) break;
+        }
+        if (ok && !duplicate) ok = append_attribute_name(p, array, index, a->name, offset, &count);
+    }
+    if (ok && present && appended) ok = append_attribute_name(p, array, index, "class", offset, &count);
+    p->active = root.caller;
+    if (ok) *out = array;
+    return ok;
 }
 
 static bool attribute_method(program *p, js_value callee, const js_value *args, size_t argc,
@@ -1362,11 +1438,14 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
             pos += tokens[j].length;
         }
         next.bytes[pos] = 0;
+        bool appended;
+        if (!class_set_order(p, index, offset, &appended)) { free_replacement(p, &next); goto tokens_done; }
         dom_change *change = change_for(p, index, offset);
         if (!change) { free_replacement(p, &next); goto tokens_done; }
         free_replacement(p, &change->classes);
         change->classes = next;
         change->classes_removed = false;
+        change->classes_appended = appended;
     }
     *out = (toggle || replace) ? (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = result}
                                : (js_value){.kind = SB_SCRIPT_UNDEFINED};
@@ -1576,6 +1655,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         return dom_enqueue(p, args, argc, offset, out);
     if (callee.method == DOM_SET_TIMEOUT || callee.method == DOM_CLEAR_TIMEOUT)
         return dom_timeout(p, callee, args, argc, offset, out);
+    if (callee.method == DOM_GET_ATTRIBUTE_NAMES) return attribute_names(p, callee, offset, out);
     if (callee.method == DOM_TOGGLE_ATTRIBUTE) return toggle_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_SET_ATTRIBUTE) return set_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_REMOVE_ATTRIBUTE) return remove_class_attribute(p, callee, args, argc, offset, out);

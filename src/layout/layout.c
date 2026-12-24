@@ -3461,6 +3461,7 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     bool has_auto = false, has_fixed = false, has_row = false, has_column = false, has_auto_span = false;
     bool flex_safe = !grid->fit_content_width && !grid->min_content_width && !grid->max_content_width;
     bool flex_span = false, spanning_text_floor = false, has_partial_major_span = false;
+    bool zero_flex_floors = true;
     int largest_auto_span = 1;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
@@ -3469,6 +3470,8 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         const sb_style *s = &n->style;
         if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
         if (!grid_mixed_flex_child_safe(f, node)) flex_safe = false;
+        if (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only) &&
+            !zero_intrinsic_content(f->doc, node)) zero_flex_floors = false;
         grid_cell *cell = &cells[ordinal++];
         int span = grid_auto_span(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2);
         int line_span = grid_auto_span(s->grid_row_start, s->grid_row_end, s->grid_negative);
@@ -3549,9 +3552,23 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     if ((!has_auto && !has_row) || (!has_fixed && !(has_row && has_column) && !has_auto_span && !has_partial_major_span) ||
         x_extent.limit <= x_extent.first) return 0;
     if (!grid_mixed_place_ranges(grid, cells, count, &x_extent, &y_extent)) return 0;
-    if (has_partial_major_span && (!grid_mixed_fixed_tracks(grid, false, x_extent.first, x_extent.limit) ||
-        (!grid_mixed_fixed_tracks(grid, true, y_extent.first, y_extent.limit) &&
-         !grid_mixed_content_rows(grid, y_extent.first, y_extent.limit)))) return 0;
+    if (has_partial_major_span) {
+        if (!grid_mixed_fixed_tracks(grid, true, y_extent.first, y_extent.limit) &&
+            !grid_mixed_content_rows(grid, y_extent.first, y_extent.limit)) return 0;
+        if (!grid_mixed_fixed_tracks(grid, false, x_extent.first, x_extent.limit)) {
+            if (!grid_mixed_content_rows(grid, y_extent.first, y_extent.limit) ||
+                !flex_safe || !zero_flex_floors) return 0;
+            for (int i = x_extent.first; i < x_extent.limit; ++i) {
+                int value = grid_track_value(i, grid->grid_columns, grid->grid_count,
+                                             grid->grid_auto_columns, grid->grid_auto_column_count);
+                bool plain = i < 0 || i >= grid->grid_count || !grid->grid_column_min[i];
+                bool flex = i >= 0 && i < grid->grid_count && grid_mixed_flex_track(value) && plain;
+                if (flex) flex_span = true;
+                else if (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION)))
+                    return 0;
+            }
+        }
+    }
     /* Flexible spans need zero item floors; general intrinsic minimums and
      * sub-unit flex factors remain on the existing fallback path. */
     if (has_auto_span || flex_span) for (int i = x_extent.first; i < x_extent.limit; ++i) {

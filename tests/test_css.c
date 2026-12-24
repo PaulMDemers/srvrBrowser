@@ -1646,7 +1646,7 @@ int main(void) {
                         ".card {object-position:0% 100% !important}"
                         "img {object-position:100% 0%; object-position:101% 50%;"
                         "object-position:-1% 20%; object-position:50.5% 50%;"
-                        "object-position:40%; object-position:left top}"
+                        "object-position:top 40%; object-position:left right}"
                         "span {object-position:50% 50% 50%}";
         nodes[2].inline_css = "object-position:45% 65%";
         nodes[3].inline_css = "object-position:78% 50%";
