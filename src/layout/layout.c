@@ -534,6 +534,14 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
             signed_coordinate(f->layout, (int64_t)top + p->image->top, &by) ||
             signed_coordinate(f->layout, (int64_t)bx + p->image->edge_x, &ix) ||
             signed_coordinate(f->layout, (int64_t)by + p->image->edge_y, &iy)) return -1;
+        /* Empty inline blocks have no content command to carry a hit area.
+         * Preserve the full border box even for transparent or clipped paint. */
+        if (n->style.display == SB_INLINE_BLOCK &&
+            (!sb_paints_background(&n->style) || n->style.background_clip != SB_BACKGROUND_BORDER)) {
+            if (emit_rect(f->layout, SB_FILL, bx, by, p->image->box_width, p->image->box_height,
+                          0, p->node)) return -1;
+            f->layout->commands[f->layout->count - 1].transparency = 255;
+        }
         if (sb_paints_background(&n->style) && f->layout->canvas_source != p->node + 1) {
             size_t fill = f->layout->count;
             if (emit_background(f->layout, &n->style, p->node,
@@ -546,6 +554,7 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
             if (reserve_border(f->layout, &n->style, p->node, bx, by, &first) ||
                 finish_border(f->layout, first, p->image->box_width, p->image->box_height, b)) return -1;
         }
+        if (n->style.display == SB_INLINE_BLOCK) return 0;
         if (p->image->field || p->image->choice || p->image->button) {
             sb_op op = p->image->button ? SB_BUTTON : p->image->choice ? SB_CHOICE : SB_FIELD;
             sb_command *c = sb_emit(f->layout, op);
@@ -1159,7 +1168,8 @@ static bool empty_inline(const sb_document *doc, size_t node) {
         if (n->style.display == SB_NONE) continue;
         if (!n->tag) {
             for (s = n->text; *s; ++s) if (!whitespace((unsigned char)*s)) return false;
-        } else if (sb_control_node(n) || !strcmp(n->tag, "br") || !strcmp(n->tag, "img") || n->style.display == SB_BLOCK ||
+        } else if (sb_control_node(n) || !strcmp(n->tag, "br") || !strcmp(n->tag, "img") ||
+                   n->style.display == SB_BLOCK || n->style.display == SB_INLINE_BLOCK ||
                    !empty_inline(doc, i)) return false;
     }
     return true;
@@ -1180,11 +1190,12 @@ static int ratio_size(sb_layout *l, int value, int numerator, int denominator, i
     *out = (int)result;
     return 0;
 }
-static int image_dimensions(sb_layout *l, const sb_node *n, int available, int height_basis,
+static int atomic_dimensions(sb_layout *l, const sb_node *n, int available, int height_basis,
                             int *w, int *h) {
     const sb_style *s = &n->style;
     int padding[4], horizontal, vertical, width = s->width, height = s->height;
     bool auto_w = width == 0, auto_h = !has_height(height, height_basis);
+    bool ratio = s->display != SB_INLINE_BLOCK;
     if (box_edges(l, s, available, padding, &horizontal, &vertical)) return -1;
     if (auto_w) *w = sb_scaled(l, n->image_width);
     else {
@@ -1196,16 +1207,16 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int h
         if (resolved_height(l, s, height, height_basis, vertical, h)) return -1;
         if (s->border_box) *h = *h > vertical ? *h - vertical : 0;
     }
-    if (!auto_w && auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
-    if (auto_w && !auto_h && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
+    if (ratio && !auto_w && auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
+    if (ratio && auto_w && !auto_h && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
     bounds horizontal_limits, vertical_limits;
     if (width_bounds(l, s, available, horizontal, &horizontal_limits) ||
         height_bounds(l, s, height_basis, vertical, &vertical_limits)) return -1;
     int used = constrained(*w, horizontal_limits);
-    if (used != *w && auto_h && ratio_size(l, used, n->image_height, n->image_width, h)) return -1;
+    if (ratio && used != *w && auto_h && ratio_size(l, used, n->image_height, n->image_width, h)) return -1;
     *w = used;
     used = constrained(*h, vertical_limits);
-    if (used != *h && auto_w) {
+    if (ratio && used != *h && auto_w) {
         if (ratio_size(l, used, n->image_width, n->image_height, w)) return -1;
         *w = constrained(*w, horizontal_limits);
     }
@@ -1577,20 +1588,21 @@ static int children(flow *f, size_t node) {
                 if (flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             }
-        } else if (!strcmp(n->tag, "img")) {
+        } else if (n->style.display == SB_INLINE_BLOCK || !strcmp(n->tag, "img")) {
             reset_break_state(f);
             if (n->style.display == SB_BLOCK) {
                 if (flush_word(f) || flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             }
-            if (n->pixels && n->image_width > 0 && n->image_height > 0) {
+            if (n->style.display == SB_INLINE_BLOCK ||
+                (n->pixels && n->image_width > 0 && n->image_height > 0)) {
                 if (n->style.display == SB_BLOCK) {
                     if (positioned_block(f, i, f->x, f->width, NULL, 0)) return -1;
                 } else {
                     int iw, ih, padding[4], horizontal, vertical, bw, bh, outer_width, outer_height;
                     int margin[4];
                     fragment *p;
-                    if (flush_word(f) || image_dimensions(f->layout, n, f->width, f->child_height, &iw, &ih)) return -1;
+                    if (flush_word(f) || atomic_dimensions(f->layout, n, f->width, f->child_height, &iw, &ih)) return -1;
                     if (box_margins(f->layout, &n->style, f->width, margin)) return -1;
                     if (box_edges(f->layout, &n->style, f->width, padding, &horizontal, &vertical) ||
                         add(f->layout, iw, horizontal, &bw) ||
@@ -4631,7 +4643,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         } else if (fit_auto_width(&f, node, INT_MAX, percentage_basis, &forced_content_width)) return -1;
     }
     if (replaced) {
-        if (image_dimensions(l, &doc->nodes[node], percentage_basis, height_basis, &image_width, &image_height)) return -1;
+        if (atomic_dimensions(l, &doc->nodes[node], percentage_basis, height_basis, &image_width, &image_height)) return -1;
         inner_width = image_width;
     } else if (forced_content_width >= 0) {
         inner_width = forced_content_width;
@@ -4985,8 +4997,9 @@ static int logical_children(text_builder *b, size_t node) {
         }
         block = n->style.display == SB_BLOCK;
         if (block) logical_block(b, &n->style);
-        if (sb_control_node(n) || !strcmp(n->tag, "img")) {
-            if (sb_control_node(n) || (n->pixels && n->image_width > 0 && n->image_height > 0)) {
+        bool atomic = sb_control_node(n) || n->style.display == SB_INLINE_BLOCK;
+        if (atomic || !strcmp(n->tag, "img")) {
+            if (atomic || (n->pixels && n->image_width > 0 && n->image_height > 0)) {
                 if (logical_item(b, n->style.invisible)) return -1;
             } else if (n->alt && logical_text(b, n->alt, &n->style)) return -1;
         } else if (logical_children(b, i)) return -1;

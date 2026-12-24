@@ -273,7 +273,17 @@ static void conic_math(const pair *p, const uint32_t *ref, int height) {
         assert(ref[y*WIDTH+x] == expected);
     }
 }
+/* The reference arranges 25 empty inline blocks. Each contributes
+ * four 20px squares to one continuous 10 by 10 checkerboard. */
+static void conic_tiles(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height >= 200);
+    for (int y = 0; y < 200; ++y) for (int x = 0; x < 200; ++x)
+        assert(ref[y*WIDTH+x] == (((x/20+y/20)&1) ? 0 : 0xffffff));
+}
 static const pair cases[] = {
+    {"css/css-images/tiled-conic-gradients.html", "css/css-images/tiled-conic-gradients-ref.html",
+     PASS, NULL, conic_tiles, 0, 0, 0, 0},
     {"css/css-images/conic-gradient-math-function-percentage.html",
      "css/css-images/conic-gradient-math-function-percentage-ref.html",
      PASS, NULL, conic_math, 0, 0, 0, 0},

@@ -199,7 +199,7 @@ static bool pending_property(int p) {
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
            grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
 }
-enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
+enum { DISPLAY_FLEX = 4, DISPLAY_GRID = 5, DISPLAY_FLOW_ROOT = 6 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SIZE_INHERIT = INT_MAX };
@@ -1156,6 +1156,8 @@ static int value(int prop, const char *s, int *out) {
             *out = SB_BLOCK;
         else if (eq_ascii(s, "inline"))
             *out = SB_INLINE;
+        else if (eq_ascii(s, "inline-block"))
+            *out = SB_INLINE_BLOCK;
         else if (eq_ascii(s, "none"))
             *out = SB_NONE;
         else if (eq_ascii(s, "flex"))
@@ -5359,6 +5361,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); ++b)
                 if (!strcmp(n->tag, blocks[b]))
                     s->display = SB_BLOCK;
+            sb_display default_display = s->display;
             if (!strcmp(n->tag, "h1") || !strcmp(n->tag, "h2"))
                 s->font_size = 20;
             if (!strcmp(n->tag, "h3") || !strcmp(n->tag, "h4") || !strcmp(n->tag, "h5") ||
@@ -5509,6 +5512,12 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                                                  : box_relative(raw, s->font_size, box_root, 0);
                 }
             }
+            /* The atomic inline path currently handles empty, explicitly
+             * sized boxes. Preserve the ordinary fallback for other content. */
+            if (s->display == SB_INLINE_BLOCK &&
+                (n->first || !s->width || !s->height || s->position != SB_STATIC ||
+                 !strcmp(n->tag, "img") || !strcmp(n->tag, "br") || sb_control_node(n)))
+                s->display = default_display;
             if (s->position == SB_ABSOLUTE) s->float_side = SB_FLOAT_NONE;
             if ((s->float_side != SB_FLOAT_NONE || s->position == SB_ABSOLUTE ||
                  (i && (doc->nodes[n->parent].style.flex_row ||
