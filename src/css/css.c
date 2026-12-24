@@ -28,7 +28,7 @@ enum {
     TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
-    TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
+    TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
 };
 typedef enum { ATTR_PRESENT, ATTR_EQUAL, ATTR_WORD, ATTR_DASH, ATTR_PREFIX, ATTR_SUFFIX, ATTR_SUBSTRING } attr_op;
@@ -3155,7 +3155,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
             if (parsed_name <= 0) return parsed_name;
             if (prefix == ':') {
                 static const struct { const char *name; unsigned char kind; } pseudos[] = {
-                    {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED},
+                    {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED}, {"lang", TERM_LANG},
                     {"is", TERM_IS}, {"where", TERM_WHERE}, {"not", TERM_NOT},
                     {"has", TERM_HAS},
                     {"root", TERM_ROOT}, {"scope", TERM_SCOPE},
@@ -3174,6 +3174,14 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     if (j == n) { kind = pseudos[p].kind; break; }
                 }
                 if (!kind) return 0;
+                if (kind == TERM_LANG) {
+                    if (i == len || s[i++] != '(') return 0;
+                    while (i < len && ws(s[i])) ++i;
+                    int language = selector_name(arena, s, len, &i, &decoded, &decoded_length);
+                    if (language <= 0) return language;
+                    while (i < len && ws(s[i])) ++i;
+                    if (i == len || s[i++] != ')') return 0;
+                }
                 functional = kind == TERM_NTH_CHILD || kind == TERM_NTH_LAST_CHILD ||
                              kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE;
                 if (functional || list_kind(kind)) {
@@ -3633,9 +3641,36 @@ static int attribute_matches(sb_view *view, sb_style_budget *budget, const sb_no
 typedef struct {
     const unsigned char *structure;
     const sb_css_position *positions;
+    const sb_document *doc;
     size_t scope, count;
     const sb_document_change *changes;
 } selector_state;
+
+/* Language is inherited independently of CSS properties. HTML's literal
+ * xml:lang attribute has no such meaning. Charge each ancestor and scan. */
+static int language_matches(sb_view *view, sb_style_budget *budget, const selector_state *state,
+                            size_t index, const term *t) {
+    for (;;) {
+        if (budget && style_charge(view, budget)) return -1;
+        const sb_node *node = &state->doc->nodes[index];
+        const char *actual = NULL;
+        for (const sb_attr *a = node->attributes; a; a = a->next) {
+            if (budget && style_charge(view, budget)) return -1;
+            if (!strcmp(a->name, "lang")) { actual = a->value; break; }
+        }
+        if (actual) {
+            for (size_t i = 0; i < t->length; ++i) {
+                if (budget && !(i % 64) && style_charge(view, budget)) return -1;
+                if (!actual[i] || ascii_lower((unsigned char)actual[i]) != ascii_lower((unsigned char)t->name[i]))
+                    return 0;
+            }
+            if (budget && !(t->length % 64) && style_charge(view, budget)) return -1;
+            return actual[t->length] == 0 || actual[t->length] == '-';
+        }
+        if (!index) return 0;
+        index = node->parent;
+    }
+}
 
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
                             size_t index, const selector_state *state, const selector *sel, int part) {
@@ -3668,6 +3703,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_ID: matched = term_equal(view, budget, node->id, t, false); break;
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
+        case TERM_LANG: matched = language_matches(view, budget, state, index, t); break;
         /* Treat all hyperlinks as unvisited, independent of host history. */
         case TERM_VISITED: matched = 0; break;
         case TERM_LINK: {
@@ -4735,6 +4771,7 @@ static char *style_text(sb_arena *a, const sb_document *doc, size_t first) {
 
 static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
                              selector_state *state) {
+    state->doc = doc;
     sb_view *view = scratch->view;
     sb_style_budget *budget = view->style_budget;
     rule *r;
