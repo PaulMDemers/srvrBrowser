@@ -483,7 +483,9 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= 2 && js_matches(p, offset, length, "getAttributeNames")) method = DOM_GET_ATTRIBUTE_NAMES;
     if (id >= 2 && js_matches(p, offset, length, "hasAttributes")) method = DOM_HAS_ATTRIBUTES;
     if (id >= 2 && js_matches(p, offset, length, "getAttribute")) method = DOM_GET_ATTRIBUTE;
+    if (id >= 2 && js_matches(p, offset, length, "getAttributeNS")) method = DOM_GET_ATTRIBUTE_NS;
     if (id >= 2 && js_matches(p, offset, length, "hasAttribute")) method = DOM_HAS_ATTRIBUTE;
+    if (id >= 2 && js_matches(p, offset, length, "hasAttributeNS")) method = DOM_HAS_ATTRIBUTE_NS;
     if (method) {
         /* Carry the receiver across argument evaluation, which can itself
          * call another method or look up a different node. */
@@ -899,28 +901,46 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
                              size_t offset, js_value *out) {
     if (callee.receiver < 2 || callee.receiver - 2 >= document(p)->count)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
-    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing attribute name");
+    bool namespaced = callee.method == DOM_GET_ATTRIBUTE_NS || callee.method == DOM_HAS_ATTRIBUTE_NS;
+    if (argc < (namespaced ? 2u : 1u)) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing attribute name");
     size_t index = callee.receiver - 2;
     const sb_node *node = &document(p)->nodes[index];
     if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    /* The parser represents ordinary null-namespace attributes and the
+     * XHTML root's default xmlns declaration; it rejects other XML namespaces. */
+    enum { NS_NULL, NS_XMLNS, NS_OTHER } ns = NS_NULL;
+    if (namespaced && args[0].kind != SB_SCRIPT_NULL && args[0].kind != SB_SCRIPT_UNDEFINED) {
+        static const char xmlns[] = "http://www.w3.org/2000/xmlns/";
+        js_value uri;
+        if (!js_property_key(p, args[0], offset, &uri)) return false;
+        if (uri.string->length) {
+            ns = uri.string->length == sizeof xmlns - 1 ? NS_XMLNS : NS_OTHER;
+            for (size_t i = 0; ns == NS_XMLNS && i < sizeof xmlns - 1; ++i)
+                if (uri.string->units[i] != (unsigned char)xmlns[i]) ns = NS_OTHER;
+        }
+        js_release(p, uri);
+    }
     js_value name;
-    if (!js_property_key(p, args[0], offset, &name)) return false;
+    if (!js_property_key(p, args[namespaced ? 1 : 0], offset, &name)) return false;
     bool is_class;
-    if (!attribute_name(p, "class", name.string, node->xml_attributes, offset, &is_class)) {
+    if (!attribute_name(p, "class", name.string, namespaced || node->xml_attributes, offset, &is_class)) {
         js_release(p, name);
         return false;
     }
+    if (namespaced && ns != NS_NULL) is_class = false;
     dom_change *change = find_change(binding_for(p), index);
     const char *value = NULL;
     bool absent = is_class && ((change && change->classes_removed) ||
         ((!change || !change->classes.bytes) && node->mutation_classes && node->classes_removed));
-    if (!absent) {
+    if (!absent && (!namespaced || ns != NS_OTHER)) {
         if (is_class && change && change->classes.bytes) value = change->classes.bytes;
         else if (is_class && node->mutation_classes) value = node->classes;
         else for (const sb_attr *a = node->attributes; a; a = a->next) {
             bool matches;
-            if (!js_step(&p->s, offset) ||
-                !attribute_name(p, a->name, name.string, node->xml_attributes, offset, &matches)) {
+            if (!js_step(&p->s, offset)) { js_release(p, name); return false; }
+            bool attr_xmlns = node->xml_attributes && !strcmp(a->name, "xmlns");
+            if (namespaced && (attr_xmlns != (ns == NS_XMLNS))) continue;
+            if (!attribute_name(p, a->name, name.string, namespaced || node->xml_attributes, offset, &matches)) {
                 js_release(p, name);
                 return false;
             }
@@ -928,7 +948,7 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
         }
     }
     js_release(p, name);
-    if (callee.method == DOM_HAS_ATTRIBUTE) {
+    if (callee.method == DOM_HAS_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE_NS) {
         *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = value != NULL};
         return true;
     }
@@ -1764,7 +1784,8 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
     if (callee.method == DOM_TOGGLE_ATTRIBUTE) return toggle_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_SET_ATTRIBUTE) return set_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_REMOVE_ATTRIBUTE) return remove_class_attribute(p, callee, args, argc, offset, out);
-    if (callee.method == DOM_GET_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE)
+    if (callee.method == DOM_GET_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE ||
+        callee.method == DOM_GET_ATTRIBUTE_NS || callee.method == DOM_HAS_ATTRIBUTE_NS)
         return attribute_method(p, callee, args, argc, offset, out);
     if (callee.method == DOM_QUERY_SELECTOR || callee.method == DOM_QUERY_ALL || callee.method == DOM_MATCHES || callee.method == DOM_CLOSEST)
         return query_method(p, callee, args, argc, offset, out);

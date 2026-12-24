@@ -63,7 +63,9 @@ int main(void) {
     static const char script[] =
         "let card=document.getElementById('card');let box=document.getElementById('trigger');let probe=document.querySelector('span');let touched=0;"
         "function click(e){if(!box.checked || probe.hasAttributes())throw 1;probe.className='x';"
-        "let key='next';card.className=probe.hasAttributes()?'card '+card.dataset[key]:'card';e.preventDefault();}"
+        "let key='next';if(card.getAttributeNS(null,'data-next')!==card.dataset[key])throw 2;"
+        "card.className=probe.hasAttributes()?'card '+card.dataset[key]:'card';"
+        "if(!card.hasAttributeNS(null,'class'))throw 3;e.preventDefault();}"
         "box.addEventListener('click',click);"
         "function changed(){return card.className==='card wide' && !box.checked;}"
         "function work(){card.className='card';touched=1;let i=0;while(i<80){let x=card.dataset['missing'];i++;}return true;}"
