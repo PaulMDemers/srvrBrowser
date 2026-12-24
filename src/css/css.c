@@ -1689,8 +1689,8 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
             *out = factor;
             p = end;
         } else {
-            /* Percentage tracks cannot yet be combined with fixed maxima. */
-            if (*minimum == SB_GRID_MIN_CONTENT || *minimum >= SB_GRID_PERCENT || !grid_fixed_track(&p, out) ||
+            /* Percentage minima and maxima are not supported with fixed maxima. */
+            if (*minimum >= SB_GRID_PERCENT || !grid_fixed_track(&p, out) ||
                 *out >= SB_GRID_PERCENT) return 0;
         }
         while (ws(*p)) ++p;

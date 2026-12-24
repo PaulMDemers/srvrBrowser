@@ -2561,20 +2561,22 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
     for (int i = 0; i < count; ++i) {
         if (tracks[i] == SB_GRID_AUTO) continue;
         bool flex = flexible_track(tracks[i]);
-        if (flex && minima[i] == SB_GRID_MIN_CONTENT) {
+        int64_t minimum;
+        if (minima[i] == SB_GRID_MIN_CONTENT) {
             /* Column contributions include leading implicit tracks. Measured
              * row heights, in contrast, are indexed by explicit track. */
-            int minimum = measured ? measured[i] : axis->contributions[axis->leading + i].min;
-            sizes[i] = (int64_t)minimum * GRID_UNITS;
+            int content = measured ? measured[i] : axis->contributions[axis->leading + i].min;
+            minimum = (int64_t)content * GRID_UNITS;
         } else if (flex && measured && (!minima[i] || (basis < 0 && minima[i] >= SB_GRID_PERCENT)))
-            sizes[i] = (int64_t)measured[i] * GRID_UNITS;
-        else sizes[i] = grid_length(l, flex ? minima[i] : tracks[i], basis);
+            minimum = (int64_t)measured[i] * GRID_UNITS;
+        else minimum = grid_length(l, minima[i], basis);
         if (flex) {
-            flex_bases += sizes[i];
+            sizes[i] = minimum;
+            flex_bases += minimum;
             continue;
         }
+        sizes[i] = grid_length(l, tracks[i], basis);
         if (minima[i]) {
-            int64_t minimum = grid_length(l, minima[i], basis);
             if (sizes[i] < minimum) sizes[i] = minimum;
             /* Indefinite rows and max-content columns reach their limits. */
             if (basis >= 0 && sizes[i] > minimum) {
@@ -3399,7 +3401,7 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
             nonnegative_size(f->layout, (int64_t)preferred + extra, &maximum)) return -1;
         bounds *c = &axis->contributions[col];
         if (minimum > c->min) c->min = minimum;
-        /* Flexible tracks grow during fr allocation, after auto growth. */
+        /* For min-content floors the maximum comes from the track, not the item. */
         if (!content_min && maximum > c->max) c->max = maximum;
         if (c->max < c->min) c->max = c->min;
     }
@@ -3619,7 +3621,9 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
         if (value == SB_GRID_AUTO) {
             bounds *b = &rows->contributions[rows->leading + y.first];
             if (size > b->max) b->min = b->max = size;
-        } else if (flexible_track(value) && size > measured[y.first]) measured[y.first] = size;
+        } else if (y.first >= 0 && y.first < s->grid_row_count &&
+                   (flexible_track(value) || s->grid_row_min[y.first] == SB_GRID_MIN_CONTENT) &&
+                   size > measured[y.first]) measured[y.first] = size;
     }
     int height = f->child_height;
     if (height < 0) {

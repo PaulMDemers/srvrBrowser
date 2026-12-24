@@ -140,7 +140,26 @@ static void intrinsic_percentage_minima(void) {
     }
 }
 
+/* A fixed maximum cannot shrink either track below its intrinsic minimum. */
+static void minimum_above_maximum(void) {
+    const char html[] =
+        "<div style='display:grid;width:64px;height:60px;gap:4px;"
+        "grid-template-columns:minmax(min-content,20px) 1fr;"
+        "grid-template-rows:minmax(min-content,12px) 1fr'>"
+        "<div id=a style='background:red'><div style='width:38px;height:23px'></div></div>"
+        "<div></div><div></div><div id=b style='background:blue'></div></div>";
+    sb_view *view = page(html);
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        const sb_command *a = fill(view, "a"), *b = fill(view, "b");
+        assert(a->w == 38 * z && a->h == 23 * z);
+        assert(b->x == 42 * z && b->y == 27 * z && b->w == 22 * z && b->h == 33 * z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     definite_tracks(); nested_and_intrinsic(); fractional_intrinsic_rows(); intrinsic_percentage_minima();
+    minimum_above_maximum();
     puts("grid minmax geometry passed"); return 0;
 }
