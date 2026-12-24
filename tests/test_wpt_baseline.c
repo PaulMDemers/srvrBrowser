@@ -296,7 +296,36 @@ static void conic_hint(const pair *p, const uint32_t *ref, int height) {
         assert(ref[y*WIDTH+x] == expected);
     }
 }
+/* The independent reference uses four adjacent inline blocks. Verify
+ * box edges, the surrounding blue space and ink in every label. */
+static void percentage_cards(const pair *p, const uint32_t *ref, int height) {
+    const uint32_t colors[] = {0xffff00,0xffc0cb,0xadd8e6,0x808080};
+    assert(height >= 146);
+    int w = p->width;
+    for (int i = 0; i < 4; ++i) {
+        int ink = 0;
+        for (int x = 1+i*w; x < 1+(i+1)*w; ++x) {
+            for (int y = 17; y < 145; ++y) {
+                uint32_t color = ref[y*WIDTH+x];
+                if (y < 33 || y >= 129) assert(color == 0x0000ff);
+                else if (y >= 64) assert(color == colors[i]);
+                else if (color != colors[i]) ++ink;
+            }
+        }
+        assert(ink > 0 && ink < w*24);
+    }
+    assert(ref[100*WIDTH+1+4*w] == (w == 48 ? 0 : 0x0000ff));
+}
 static const pair cases[] = {
+    {"css/css-flexbox/flexbox_flex-0-0-Npercent.html",
+     "css/css-flexbox/flexbox_flex-0-0-Npercent-ref.html",
+     PASS, NULL, percentage_cards, 0, 0, 128, 96},
+    {"css/css-flexbox/flexbox_flex-0-1-Npercent.html",
+     "css/css-flexbox/flexbox_flex-0-1-Npercent-ref.html",
+     PASS, NULL, percentage_cards, 0, 0, 128, 96},
+    {"css/css-flexbox/flexbox_flex-0-1-Npercent-shrink.html",
+     "css/css-flexbox/flexbox_flex-0-1-Npercent-shrink-ref.html",
+     PASS, NULL, percentage_cards, 0, 0, 48, 96},
     {"css/css-images/conic-gradient-calc-angle-percentage.html",
      "css/css-images/conic-gradient-calc-angle-percentage-ref.html",
      PASS, NULL, conic_hint, 0, 0, 0, 0},
