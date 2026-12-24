@@ -52,7 +52,7 @@ bool dom_listen(program *p, js_value callee, const js_value *args, size_t argc,
 
     *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
     if (args[1].kind == SB_SCRIPT_NULL || args[1].kind == SB_SCRIPT_UNDEFINED) return true;
-    if (args[1].kind != SB_SCRIPT_FUNCTION || args[1].function == SIZE_MAX)
+    if (args[1].kind != SB_SCRIPT_FUNCTION || args[1].function >= p->function_count)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a script function");
     size_t node = callee.receiver - 2, function = args[1].function;
     dom_binding *dom = binding_for(p);

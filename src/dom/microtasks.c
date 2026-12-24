@@ -23,7 +23,7 @@ size_t dom_drop_jobs(dom_binding *dom) {
 }
 
 bool dom_enqueue(program *p, const js_value *args, size_t argc, size_t offset, js_value *out) {
-    if (argc != 1 || args[0].kind != SB_SCRIPT_FUNCTION || args[0].function == SIZE_MAX)
+    if (argc != 1 || args[0].kind != SB_SCRIPT_FUNCTION || args[0].function >= p->function_count)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected one script function");
     dom_job *job = js_reserve(p, 1, sizeof(*job), offset);
     if (!job) return false;

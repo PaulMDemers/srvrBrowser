@@ -56,7 +56,7 @@ bool dom_timeout(program *p, js_value callee, const js_value *args, size_t argc,
         return true;
     }
 
-    if (!argc || argc > 2 || args[0].kind != SB_SCRIPT_FUNCTION || args[0].function == SIZE_MAX)
+    if (!argc || argc > 2 || args[0].kind != SB_SCRIPT_FUNCTION || args[0].function >= p->function_count)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a script function and optional delay");
     int32_t delay = 0;
     if (argc == 2 && !integer_arg(p, args[1], offset, &delay)) return false;

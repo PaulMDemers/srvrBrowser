@@ -450,6 +450,10 @@ static void call_function(program *p, js_value function, size_t offset, bool pub
     if (invoke(p, &call)) {
         run_frames(p);
         if (publish && p->s.status == SB_SCRIPT_OK) js_publish(p, slots[0]);
+    } else if (p->s.pending.status != SB_SCRIPT_OK) {
+        js_exception reason = p->s.pending;
+        p->s.pending = (js_exception){0};
+        dispatch_throw(p, (js_value){.kind = SB_SCRIPT_UNDEFINED}, reason);
     }
     finish(p, &host);
 }
