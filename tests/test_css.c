@@ -2208,6 +2208,40 @@ int main(void) {
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid_row_count == 0 && nodes[1].style.grid_count == 0);
         nodes[2].inline_css = "";
+        nodes[1].inline_css =
+            "grid-template-rows:repeat(2,minmax(min-content,1fr) minmax(MIN-CONTENT,.25fr)) minmax(min-content,0fr);"
+            "grid-template-columns:8px;grid-template-columns:minmax(min-content,1fr);"
+            "grid-template-rows:minmax(min-content,10px);grid-template-rows:minmax(min-content,20%);"
+            "grid-template-rows:minmax(min-content,auto);grid-template-rows:minmax(min-content,min-content);"
+            "grid-template-rows:minmax(min-content,1fr) bogus;grid-template-rows:minmax(min-content,-1fr);";
+        nodes[2].inline_css = "grid-template-rows:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 5 && nodes[1].style.grid_rows[0] == SB_FLEX_ONE &&
+               nodes[1].style.grid_row_min[0] == SB_GRID_MIN_CONTENT && nodes[1].style.grid_rows[1] == 2500 &&
+               nodes[1].style.grid_row_min[1] == SB_GRID_MIN_CONTENT && nodes[1].style.grid_rows[4] == 0 &&
+               nodes[1].style.grid_row_min[4] == SB_GRID_MIN_CONTENT && nodes[1].style.grid_count == 1 &&
+               nodes[1].style.grid_columns[0] == -8 && nodes[2].style.grid_row_min[3] == SB_GRID_MIN_CONTENT);
+        nodes[1].inline_css = "grid-template-rows:minmax(min-content,2fr) !important;grid-template-rows:1fr";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_rows[0] == 2 * SB_FLEX_ONE &&
+               nodes[1].style.grid_row_min[0] == SB_GRID_MIN_CONTENT && nodes[2].style.grid_row_min[0] == SB_GRID_MIN_CONTENT);
+        nodes[1].inline_css = "grid-template:repeat(2,minmax(min-content,1fr))/20px;"
+                              "grid-template:minmax(min-content,1fr)/minmax(min-content,1fr)";
+        nodes[2].inline_css = "grid-template:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 2 && nodes[1].style.grid_row_min[1] == SB_GRID_MIN_CONTENT &&
+               nodes[1].style.grid_columns[0] == -20 && nodes[2].style.grid_row_min[1] == SB_GRID_MIN_CONTENT);
+        nodes[1].inline_css = "grid:minmax(min-content,1fr)/auto-flow";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 1 && nodes[1].style.grid_row_min[0] == SB_GRID_MIN_CONTENT &&
+               nodes[1].style.grid_count == 0 && nodes[1].style.grid_column_flow);
+        nodes[1].inline_css = "grid-template-rows:minmax(min-content,1fr);grid-template-rows:unset";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 0 && nodes[1].style.grid_row_min[0] == 0);
+        nodes[1].inline_css = "grid:minmax(min-content,1fr)/auto;grid-template:initial";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 0 && nodes[1].style.grid_count == 0);
+        nodes[2].inline_css = "";
         nodes[1].inline_css = "grid-template-columns:repeat(2, 1fr 2fr) 3fr !important;"
                               "grid-template-columns:none; grid-template-rows:none;"
                               "display:none; gap:6px";

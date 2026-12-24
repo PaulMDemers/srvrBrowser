@@ -194,6 +194,38 @@ static void item_cases(void) {
     sb_view_destroy(view);
 }
 
+static void value_cases(void) {
+    const char html[] = "<div id=a class='  a a 🌙  '></div><div id=b></div>";
+    const char script[] =
+        "let a=document.getElementById('a');let b=document.getElementById('b');let list=a.classList;let saved=list.value;"
+        "function initial(){return list===a.classList && saved==='  a a 🌙  ' && b.classList.value==='' && !b.hasAttribute('class');}"
+        "function write(){list.value=' foo foo bar ';return list.value===' foo foo bar ' && a.className===' foo foo bar ' && "
+        "a.getAttribute('class')===' foo foo bar ' && list.length===2 && list.item(1)==='bar' && a.matches('.foo') && "
+        "b.classList.value==='' && !b.hasAttribute('class');}"
+        "function persisted(){return list.value===' foo foo bar ' && saved==='  a a 🌙  ' && a.matches('.foo');}"
+        "function tokens(){list.add('next');return list.value==='foo bar next' && list.length===3;}"
+        "function empty(){list.value='';return list.value==='' && a.hasAttribute('class') && list.length===0;}"
+        "function name(){a.className=' x x y ';return list.value===' x x y ' && list.length===2;}"
+        "function invalid(){list.value='temporary';list.value='bad\\0token';}"
+        "function pending(){list.value='different';return list.value==='different';}"
+        "function other(){b.classList.value='other';}"
+        "function after(){return list.value===' x x y ' && !b.hasAttribute('class');}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_realm *realm = NULL; sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "initial", SB_SCRIPT_OK, 1); call(realm, "write", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); call(realm, "persisted", SB_SCRIPT_OK, 1);
+    call(realm, "tokens", SB_SCRIPT_OK, 1); call(realm, "empty", SB_SCRIPT_OK, 1);
+    call(realm, "name", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "invalid", SB_SCRIPT_TYPE, 0); call(realm, "after", SB_SCRIPT_OK, 1);
+    call(realm, "pending", SB_SCRIPT_OK, 1); call(realm, "other", SB_SCRIPT_TYPE, 0);
+    call(realm, "after", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK); sb_view_destroy(view);
+}
+
 int main(void) {
     const char html[] = "<div id=a class='  Alpha Alpha beta&#9;'>A</div><div id=b>B</div>";
     const char script[] =
@@ -261,5 +293,6 @@ int main(void) {
     length_cases();
     length_budget();
     item_cases();
+    value_cases();
     return 0;
 }

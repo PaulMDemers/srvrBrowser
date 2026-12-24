@@ -2512,6 +2512,36 @@ static int64_t grid_growth(const grid_axis *axis, const int64_t *room, int count
     return low;
 }
 
+/* CSS Grid 11.7. Indefinite flexible rows share the largest contribution
+ * per fr. Bases use GRID_UNITS; return intrinsic sizes in 1/64px so the
+ * product of a measured height and a large factor stays representable. */
+static int intrinsic_flex_rows(sb_layout *l, const int32_t *tracks, int count, const int *measured,
+                               const int64_t *bases, uint64_t *sizes) {
+    uint64_t numerator = 0, denominator = 1;
+    for (int i = 0; i < count; ++i) {
+        if (!flexible_track(tracks[i])) continue;
+        int weight = tracks[i], size = measured[i];
+        int64_t base = bases[i];
+        if (base > (int64_t)INT_MAX * GRID_UNITS) return error(l, "grid row overflow");
+        /* A sub-unit factor that cannot reach its floor when sized to
+         * this item is inflexible for that contribution (Grid 11.7.1). */
+        if (base / GRID_UNITS > size || !weight || (int64_t)size * weight * (GRID_UNITS / SB_FLEX_ONE) < base)
+            size = (int)(base / GRID_UNITS);
+        if (weight < SB_FLEX_ONE) weight = SB_FLEX_ONE;
+        if (ratio_order(size, weight, numerator, denominator) > 0) {
+            numerator = size;
+            denominator = weight;
+        }
+    }
+    for (int i = 0; i < count; ++i) if (flexible_track(tracks[i])) {
+        uint64_t product = numerator * tracks[i];
+        uint64_t size = product / denominator * 64 + product % denominator * 64 / denominator;
+        uint64_t minimum = (uint64_t)bases[i] / (GRID_UNITS / 64);
+        sizes[i] = size > minimum ? size : minimum;
+    }
+    return 0;
+}
+
 /* Percentages use the inner container size before gaps. Only fr tracks
  * divide what remains after gaps and all fixed and percentage tracks. */
 static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, const int32_t *minima,
@@ -2531,9 +2561,11 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
     for (int i = 0; i < count; ++i) {
         if (tracks[i] == SB_GRID_AUTO) continue;
         bool flex = flexible_track(tracks[i]);
-        sizes[i] = grid_length(l, flex ? minima[i] : tracks[i], basis);
+        if (flex && measured && (!minima[i] || minima[i] == SB_GRID_MIN_CONTENT ||
+                                 (basis < 0 && minima[i] >= SB_GRID_PERCENT)))
+            sizes[i] = (int64_t)measured[i] * GRID_UNITS;
+        else sizes[i] = grid_length(l, flex ? minima[i] : tracks[i], basis);
         if (flex) {
-            if (measured && !minima[i]) sizes[i] = (int64_t)measured[i] * GRID_UNITS;
             flex_bases += sizes[i];
             continue;
         }
@@ -2548,6 +2580,14 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             }
         }
         fixed += sizes[i];
+    }
+    if (basis < 0 && measured) {
+        uint64_t intrinsic[SB_GRID_COLUMNS] = {0};
+        if (intrinsic_flex_rows(l, tracks, count, measured, sizes, intrinsic)) return -1;
+        for (int i = 0; i < count; ++i) if (flexible_track(tracks[i])) {
+            if (intrinsic[i] > (uint64_t)limit / (GRID_UNITS / 64)) return error(l, "grid row overflow");
+            sizes[i] = (int64_t)intrinsic[i] * (GRID_UNITS / 64);
+        }
     }
     /* Explicit and implicit auto tracks use the same measured limits.
      * A fixed implicit pattern can coexist with explicit auto columns. */
@@ -2651,40 +2691,28 @@ static int expand_grid_rows(flow *f, const sb_style *s, grid_row *pending, size_
     int measured[SB_GRID_COLUMNS] = {0};
     int64_t bases[SB_GRID_COLUMNS] = {0};
     size_t index = count;
-    uint64_t numerator = 0, denominator = 1;
+    uint64_t numerator, denominator;
     int natural = *bottom - f->y, fixed = natural;
     for (grid_row *row = pending; row; row = row->previous) {
         --index;
         if (index >= s->grid_row_count || !flexible_track(s->grid_rows[index])) continue;
-        int size = row->end - row->top, weight = s->grid_rows[index];
+        int size = row->end - row->top;
         measured[index] = size;
         fixed -= size;
         /* An explicit minimum replaces the automatic content floor.
          * The content still contributes to an indefinite grid's size. */
         int minimum = s->grid_row_min[index];
         bool automatic = !minimum || (minimum >= SB_GRID_PERCENT && f->child_height < 0);
-        int64_t base = automatic ? (int64_t)size * GRID_UNITS : grid_length(f->layout, minimum, f->child_height);
-        bases[index] = base * 64 / GRID_UNITS;
-        if (base > (int64_t)INT_MAX * GRID_UNITS) return error(f->layout, "grid row overflow");
-        /* A sub-unit factor that cannot reach its floor when sized to
-         * this item is inflexible for that contribution (Grid 11.7.1). */
-        if (base / GRID_UNITS > size || !weight || (int64_t)size * weight * (GRID_UNITS / SB_FLEX_ONE) < base)
-            size = (int)(base / GRID_UNITS);
-        if (weight < SB_FLEX_ONE) weight = SB_FLEX_ONE;
-        if (ratio_order(size, weight, numerator, denominator) > 0) {
-            numerator = size;
-            denominator = weight;
-        }
+        bases[index] = automatic ? (int64_t)size * GRID_UNITS : grid_length(f->layout, minimum, f->child_height);
     }
     /* Resolve the intrinsic height first, then size against that height.
      * Retain 1/64px between passes. Rounding the container to whole pixels
      * too early can change which rows reach their content minimum. */
-    uint64_t intrinsic = (uint64_t)fixed * 64;
-    for (int i = 0; i < s->grid_row_count; ++i) if (flexible_track(s->grid_rows[i])) {
-        uint64_t product = numerator * s->grid_rows[i];
-        uint64_t size = product / denominator * 64 + product % denominator * 64 / denominator;
-        uint64_t minimum = (uint64_t)bases[i];
-        intrinsic += size > minimum ? size : minimum;
+    uint64_t intrinsic = (uint64_t)fixed * 64, sizes[SB_GRID_COLUMNS] = {0};
+    if (intrinsic_flex_rows(f->layout, s->grid_rows, s->grid_row_count, measured, bases, sizes)) return -1;
+    for (int i = 0; i < s->grid_row_count; ++i) {
+        intrinsic += sizes[i];
+        bases[i] /= GRID_UNITS / 64;
     }
     uint64_t rounded = (intrinsic + 32) / 64;
     int height;
@@ -3376,7 +3404,7 @@ typedef struct {
     grid_axis x;
     size_t lines, children_count;
     int leading_rows;
-    bool numbered;
+    bool numbered, content_rows;
     grid_cell *cells;
 } grid_plan;
 
@@ -3416,13 +3444,18 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
         if (locked < 0) return -1;
         numbered = locked != 0;
     }
-    /* Placement currently needs resolved row edges. Preserve automatic
-     * flow for unsupported mixtures and content-dependent row measurements. */
+    /* The content-row pass records a row range for each item, so numbered
+     * placement can survive an indefinite flexible row in these templates. */
+    plan->content_rows = false;
+    for (i = 0; i < style->grid_row_count; ++i)
+        if (style->grid_rows[i] == SB_GRID_AUTO || style->grid_row_min[i] == SB_GRID_MIN_CONTENT)
+            plan->content_rows = true;
     numbered = numbered && children_count &&
                (style->grid_auto_row_count || (!placed_rows.first && placed_rows.limit == style->grid_row_count));
     if (numbered && f->child_height < 0) {
         for (i = 0; i < style->grid_row_count; ++i)
-            if (style->grid_rows[i] >= 0) numbered = false;
+            if (style->grid_rows[i] >= SB_GRID_PERCENT ||
+                (!plan->content_rows && flexible_track(style->grid_rows[i]))) numbered = false;
         for (int j = 0; j < style->grid_auto_row_count; ++j) {
             bool leading = style->grid_auto_row_count - j <= -placed_rows.first;
             bool trailing = j + style->grid_row_count < placed_rows.limit;
@@ -3505,7 +3538,7 @@ done:
     return result;
 }
 
-/* For explicit auto rows, lay out each item once at the resolved column
+/* For content-sized rows, lay out each item once at the resolved column
  * width. Keep its command range until every item in its row has contributed.
  * This also preserves paint order across columns and numbered placements. */
 typedef struct {
@@ -3618,9 +3651,6 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
     flex_item row[SB_GRID_COLUMNS] = {{0}};
     grid_row *pending = NULL;
     bool patterned = lines > style->grid_row_count && style->grid_auto_row_count;
-    bool auto_rows = false;
-    for (i = 0; i < style->grid_row_count; ++i)
-        if (style->grid_rows[i] == SB_GRID_AUTO) auto_rows = true;
     bool complete = lines && (lines == style->grid_row_count || patterned);
     bool definite_rows = complete && f->child_height >= 0;
     bool cyclic = false;
@@ -3646,14 +3676,14 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
     int64_t row_spacing = definite_rows || fixed_rows ?
         (int64_t)style->row_gap * (style->row_gap_percent ? f->child_height : zoom) * 100 :
         (int64_t)row_gap * 10000;
-    if (grid_axis_init(f->layout, &y_axis, patterned || auto_rows ? lines : style->grid_row_count, plan->leading_rows) ||
+    if (grid_axis_init(f->layout, &y_axis, patterned || plan->content_rows ? lines : style->grid_row_count, plan->leading_rows) ||
         grid_tracks(f->layout, x_axis, style->grid_columns,
                     style->grid_column_min, style->grid_count, f->width, column_spacing,
                     style->justify_content, style->grid_auto_columns, style->grid_auto_column_count, NULL))
         return -1;
     for (i = 0; i < columns; ++i)
         if (add(f->layout, f->x, x_axis->spans[i].start, &x_axis->spans[i].start)) return -1;
-    if (auto_rows) return grid_content_rows(f, container, plan, &y_axis);
+    if (plan->content_rows) return grid_content_rows(f, container, plan, &y_axis);
     if (grid_tracks(f->layout, &y_axis, style->grid_rows, style->grid_row_min,
                     style->grid_row_count, f->child_height, row_spacing,
                     definite_rows ? style->align_content : SB_JUSTIFY_START,

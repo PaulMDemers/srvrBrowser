@@ -170,6 +170,14 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= CLASSLIST_BASE && id != SIZE_MAX) {
         if (id - CLASSLIST_BASE >= document(p)->count)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
+        if (js_matches(p, offset, length, "value")) {
+            size_t index = id - CLASSLIST_BASE;
+            const sb_node *node = &document(p)->nodes[index];
+            if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
+            const dom_binding *dom = binding_for(p);
+            const char *classes = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+            return string_result(p, classes, index, offset, out);
+        }
         if (js_matches(p, offset, length, "length"))
             return class_length(p, id - CLASSLIST_BASE, offset, out);
         if (js_matches(p, offset, length, "add")) method = DOM_CLASS_ADD;
@@ -293,11 +301,15 @@ static bool copy_string(program *p, replacement *slot, const js_string *s, size_
 static bool write_property(program *p, const instruction *key, size_t id, js_value value) {
     size_t offset = key->offset, length = key->name.length;
     if (id == SIZE_MAX) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "read-only event");
-    if (id < 2 || id - 2 >= document(p)->count || value.kind != SB_SCRIPT_STRING)
+    bool list = id >= CLASSLIST_BASE;
+    if (value.kind != SB_SCRIPT_STRING || (list ? id - CLASSLIST_BASE >= document(p)->count :
+                                          id < 2 || id - 2 >= document(p)->count))
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected an element and a string");
-    size_t index = id - 2;
-    bool classes = js_matches(p, offset, length, "className");
-    bool text = js_matches(p, offset, length, "textContent");
+    size_t index = list ? id - CLASSLIST_BASE : id - 2;
+    if (!document(p)->nodes[index].tag)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "invalid element update");
+    bool classes = list ? js_matches(p, offset, length, "value") : js_matches(p, offset, length, "className");
+    bool text = !list && js_matches(p, offset, length, "textContent");
     if (!classes && !text)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element write");
     if (classes ? !sb_class_update_target(document(p), index) :
