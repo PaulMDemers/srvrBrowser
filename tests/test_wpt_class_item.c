@@ -3,16 +3,17 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Six original WPT checkItems inputs, with the helper's item() checks only.
- * Bracket access, full harness, and other element types are excluded. */
+/* Six original WPT checkItems inputs and supported indexed assertions.
+ * Negative and 0xffffffff bracket keys, the full harness, and other element
+ * types are excluded because non-index host properties are unsupported. */
 typedef struct { const char *original, *value, *checks; } item_case;
 static const item_case cases[] = {
     {"checkItems(null, []);", "null", ""},
-    {"checkItems(\"a\", [\"a\"]);", "\"a\"", "e.classList.item(0)==='a' && "},
-    {"checkItems(\"aa AA aa\", [\"aa\", \"AA\"]);", "\"aa AA aa\"", "e.classList.item(0)==='aa' && e.classList.item(1)==='AA' && "},
-    {"checkItems(\"a b\", [\"a\", \"b\"]);", "\"a b\"", "e.classList.item(0)==='a' && e.classList.item(1)==='b' && "},
-    {"checkItems(\"   a  a b\", [\"a\", \"b\"]);", "\"   a  a b\"", "e.classList.item(0)==='a' && e.classList.item(1)==='b' && "},
-    {"checkItems(\"\\t\\n\\f\\r a\\t\\n\\f\\r b\\t\\n\\f\\r \", [\"a\", \"b\"]);", "\"\\t\\n\\f\\r a\\t\\n\\f\\r b\\t\\n\\f\\r \"", "e.classList.item(0)==='a' && e.classList.item(1)==='b' && "}
+    {"checkItems(\"a\", [\"a\"]);", "\"a\"", "e.classList.item(0)==='a' && e.classList[0]==='a' && "},
+    {"checkItems(\"aa AA aa\", [\"aa\", \"AA\"]);", "\"aa AA aa\"", "e.classList.item(0)==='aa' && e.classList[0]==='aa' && e.classList.item(1)==='AA' && e.classList[1]==='AA' && "},
+    {"checkItems(\"a b\", [\"a\", \"b\"]);", "\"a b\"", "e.classList.item(0)==='a' && e.classList[0]==='a' && e.classList.item(1)==='b' && e.classList[1]==='b' && "},
+    {"checkItems(\"   a  a b\", [\"a\", \"b\"]);", "\"   a  a b\"", "e.classList.item(0)==='a' && e.classList[0]==='a' && e.classList.item(1)==='b' && e.classList[1]==='b' && "},
+    {"checkItems(\"\\t\\n\\f\\r a\\t\\n\\f\\r b\\t\\n\\f\\r \", [\"a\", \"b\"]);", "\"\\t\\n\\f\\r a\\t\\n\\f\\r b\\t\\n\\f\\r \"", "e.classList.item(0)==='a' && e.classList[0]==='a' && e.classList.item(1)==='b' && e.classList[1]==='b' && "}
 };
 static sb_metrics measure(void *context, int size, const char *text) {
     (void)context; return (sb_metrics){(int)strlen(text) * 5, size, 4};
@@ -41,8 +42,9 @@ int main(int argc, char **argv) {
             "let e=document.getElementById('target');let value=%s;"
             "function run(){if(value!==null)e.className=value;return check();}"
             "function check(){return %s e.classList.item(-1)===null && e.classList.item(%d)===null && "
-            "e.classList.item(4294967295)===null && e.classList.item(4294967294)===null;}",
-            cases[i].value, cases[i].checks, count);
+            "e.classList.item(4294967295)===null && e.classList.item(4294967294)===null && "
+            "e.classList[%d]===undefined && e.classList[4294967294]===undefined;}",
+            cases[i].value, cases[i].checks, count, count);
         assert(n > 0 && (size_t)n < sizeof script);
         sb_view *view = sb_view_create(measure, NULL, NULL);
         assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
@@ -52,6 +54,6 @@ int main(int argc, char **argv) {
         assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); call_true(realm, "check");
         assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK); sb_view_destroy(view);
     }
-    puts("WPT classList item subset: 6 inputs, 33 item assertions");
+    puts("WPT classList subset: 6 inputs, 33 item and 21 indexed assertions per pass");
     return 0;
 }
