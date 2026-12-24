@@ -226,8 +226,11 @@ static bool live_collection_read(program *, const dom_live_collection *, size_t,
 static bool payload_is(const void *payload, unsigned kind) {
     return payload && *(const unsigned *)payload == kind;
 }
-static bool static_node_list(js_value base) {
-    return payload_is(js_host_payload(base), DOM_PAYLOAD_NODELIST);
+static bool node_list(js_value base) {
+    void *payload = js_host_payload(base);
+    if (payload_is(payload, DOM_PAYLOAD_NODELIST)) return true;
+    return payload_is(payload, DOM_PAYLOAD_LIVE_COLLECTION) &&
+           ((const dom_live_collection *)payload)->filter == LIVE_BY_NAME;
 }
 
 static bool class_length(program *p, size_t index, size_t offset, js_value *out);
@@ -396,6 +399,12 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         if (payload_is(payload, DOM_PAYLOAD_EVENT)) return dom_read_event(p, key, base, payload, out);
         if (payload_is(payload, DOM_PAYLOAD_LIVE_COLLECTION)) {
             const dom_live_collection *list = payload;
+            if (list->filter == LIVE_BY_NAME && js_matches(p, key->offset, key->name.length, "forEach")) {
+                *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
+                                  .method = JS_INTRINSIC_NODELIST_FOR_EACH, .instance = JS_INTRINSIC_NODELIST_FOR_EACH};
+                if (key->token == JS_LPAREN) { out->object_receiver = true; out->object = base.object; }
+                return true;
+            }
             if (js_matches(p, key->offset, key->name.length, "length"))
                 return live_collection_read(p, list, key->offset, LIVE_COLLECTION_COUNT, 0, NULL, out);
             if (js_matches(p, key->offset, key->name.length, "item") ||
@@ -1867,7 +1876,7 @@ sb_script_status sb_script_dom_create(sb_view *view, const char *source, size_t 
         .global = global, .attach = attach, .detach = detach,
         .valid = valid, .can_eval = can_eval, .running = running, .flush = flush,
         .read = read_property, .read_key = read_key, .read_index = read_index, .indexed_length = indexed_length,
-        .iterable_length = indexed_length, .static_node_list = static_node_list,
+        .iterable_length = indexed_length, .node_list = node_list,
         .write = write_property, .write_key = write_key, .call = call_method
     };
     return js_realm_create(source, length, options, &host, view, out, result);

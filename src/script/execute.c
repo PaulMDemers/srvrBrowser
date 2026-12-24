@@ -90,8 +90,8 @@ static bool invoke(program *p, const instruction *code) {
                 (js_value){.kind = SB_SCRIPT_OBJECT, .object = callee.object};
             if (!from_map && !node_list && (!callee.object_receiver || !js_is_array(array)))
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid array receiver");
-            if (node_list && (!callee.object_receiver || !p->host.static_node_list ||
-                              !p->host.static_node_list(array) || !p->host.indexed_length || !p->host.read_index))
+            if (node_list && (!callee.object_receiver || !p->host.node_list ||
+                              !p->host.node_list(array) || !p->host.indexed_length || !p->host.read_index))
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid NodeList receiver");
             size_t callback = base + (from_map ? 2 : 1);
             if ((!from_map && !code->argc) || caller->stack[callback].kind != SB_SCRIPT_FUNCTION)
@@ -442,8 +442,9 @@ static bool execute(program *p) {
             } else {
                 index = reverse ? --iteration->index : iteration->index++;
                 if (iteration->method == JS_INTRINSIC_NODELIST_FOR_EACH) {
-                    present = true;
                     if (!p->host.read_index(p, offset, js_host_id(f->stack[0]), f->stack[0], index, &value)) return false;
+                    /* A live NodeList may shrink below its captured length. */
+                    present = value.kind != SB_SCRIPT_UNDEFINED;
                 } else if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
             }
             if (!present && iteration->method != JS_INTRINSIC_ARRAY_FIND &&

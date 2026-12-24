@@ -11,12 +11,12 @@
     "width:84px;height:10px;background:#eeeeee}.item{display:block;width:20px;"                                        \
     "height:10px;background:#cc0000}.item.wide{width:40px;background:#008800}"                                         \
     ".item a{display:block;width:100%;height:10px;background:inherit}</style>"
-static const char initial[] = STYLE "<div class=grid><div id=a class='item initial' true=wide false=initial><a href=first></a></div>"
-                                    "<div id=b class='item initial' true=wide false=initial><a href=second></a></div></div><span id=label>old</span>";
-static const char updated[] = STYLE "<div class=grid><div id=a class='item wide' true=wide false=initial><a href=first></a></div>"
-                                    "<div id=b class='item wide' true=wide false=initial><a href=second></a></div></div><span id=label>42</span>";
+static const char initial[] = STYLE "<div class=grid><div id=a name=shared class='item initial' true=wide false=initial><a href=first></a></div>"
+                                    "<div id=b name=shared class='item initial' true=wide false=initial><a href=second></a></div></div><span id=label>old</span>";
+static const char updated[] = STYLE "<div class=grid><div id=a name=shared class='item wide' true=wide false=initial><a href=first></a></div>"
+                                    "<div id=b name=shared class='item wide' true=wide false=initial><a href=second></a></div></div><span id=label>42</span>";
 static const char script_template[] =
-    "let saved=document.querySelectorAll('.initial');let label=document.getElementById('label');"
+    "let saved=document.querySelectorAll('.initial');let live=document.getElementsByName('shared');let label=document.getElementById('label');"
     "function initial(){return saved.length===2 && saved[0]===document.getElementById('a') && "
     "saved[1]===document.getElementById('b') && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}"
     "function widen(){%s label.textContent=42;if(label.textContent!=='42')return false;"
@@ -55,7 +55,8 @@ static const char script_template[] =
     "function hugeMapped(v){v.className='item wide';return Array(4294967295);}"
     "function failedFlatMapLimit(){return [saved[0]].flatMap(hugeMapped);}"
     "function failedFromMap(){return Array.from(saved,failEach);}"
-    "function failedNodeList(){return saved.forEach(failEach);}";
+    "function failedNodeList(){return saved.forEach(failEach);}"
+    "function failedLiveNodeList(){return live.forEach(failEach);}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -143,7 +144,7 @@ static void run(const char *label, const char *widen, const char *restore) {
         !strcmp(label, "array findLast") || !strcmp(label, "array findLastIndex") ||
         !strcmp(label, "array reduce") || !strcmp(label, "array reduceRight") ||
         !strcmp(label, "array flatMap") || !strcmp(label, "array from mapper") ||
-        !strcmp(label, "nodelist forEach")) {
+        !strcmp(label, "nodelist forEach") || !strcmp(label, "live nodelist forEach")) {
         const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
                            !strcmp(label, "array splice") ? "failedSplice" :
                            !strcmp(label, "array flat") ? "failedFlat" :
@@ -161,7 +162,8 @@ static void run(const char *label, const char *widen, const char *restore) {
                            !strcmp(label, "array reduce") ? "failedReduce" :
                            !strcmp(label, "array reduceRight") ? "failedReduceRight" :
                            !strcmp(label, "array flatMap") ? "failedFlatMap" :
-                           !strcmp(label, "array from mapper") ? "failedFromMap" : "failedNodeList";
+                           !strcmp(label, "array from mapper") ? "failedFromMap" :
+                           !strcmp(label, "nodelist forEach") ? "failedNodeList" : "failedLiveNodeList";
         sb_script_result failure = {0};
         sb_script_status expected = (!strcmp(label, "array forEach") || !strcmp(label, "array map") ||
                                      !strcmp(label, "array filter") || !strcmp(label, "array some") ||
@@ -169,7 +171,8 @@ static void run(const char *label, const char *widen, const char *restore) {
                                      !strcmp(label, "array findIndex") || !strcmp(label, "array findLast") ||
                                      !strcmp(label, "array findLastIndex") || !strcmp(label, "array reduce") ||
                                      !strcmp(label, "array reduceRight") || !strcmp(label, "array flatMap") ||
-                                     !strcmp(label, "array from mapper") || !strcmp(label, "nodelist forEach")) ?
+                                     !strcmp(label, "array from mapper") || !strcmp(label, "nodelist forEach") ||
+                                     !strcmp(label, "live nodelist forEach")) ?
                                     SB_SCRIPT_UNCAUGHT : SB_SCRIPT_LIMIT;
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == expected);
         sb_script_result_dispose(&failure);
@@ -354,6 +357,7 @@ int main(void) {
         "let n=Array.from(saved,initialName);"
         "saved[0].className=n[0];saved[1].className=n[1];");
     run("nodelist forEach", "saved.forEach(markWide);", "saved['forEach'](markInitial);");
+    run("live nodelist forEach", "live.forEach(markWide);", "live['forEach'](markInitial);");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"

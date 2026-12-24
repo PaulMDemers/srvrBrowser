@@ -103,7 +103,7 @@ typedef struct js_host {
     bool (*read_index)(program *p, size_t offset, size_t id, js_value base, uint32_t index, js_value *out);
     bool (*indexed_length)(program *p, js_value base, size_t offset, uint32_t *out);
     bool (*iterable_length)(program *p, js_value base, size_t offset, uint32_t *out);
-    bool (*static_node_list)(js_value base);
+    bool (*node_list)(js_value base);
     bool (*write)(program *p, const instruction *key, size_t id, js_value value);
     bool (*write_key)(program *p, size_t offset, size_t id, const js_string *key,
                       js_value value, bool *handled);
