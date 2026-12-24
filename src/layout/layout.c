@@ -2023,10 +2023,10 @@ done:
 static bool intrinsic_width(const sb_style *s) {
     return s->min_content_width || s->max_content_width;
 }
-/* A sequence of ordinary, fixed-width blocks has a definite intrinsic
- * width equal to the largest outer child width. Keep cyclic sizes, floats,
- * controls, and complex descendants on the existing flex fallback. */
-static bool simple_fixed_block_children(const sb_document *doc, const sb_node *item) {
+/* Bound flex-card intrinsic measurement to ordinary fixed-size or simple
+ * text blocks. Cyclic sizes, floats, controls and complex descendants keep
+ * the existing fallback. */
+static bool simple_block_children(const sb_document *doc, const sb_node *item) {
     if (item->style.grid || item->style.flex_row || item->style.flex_column) return false;
     bool found = false;
     for (size_t i = item->first; i; i = doc->nodes[i].next) {
@@ -2039,47 +2039,46 @@ static bool simple_fixed_block_children(const sb_document *doc, const sb_node *i
         if (s->display == SB_NONE) continue;
         if (s->display != SB_BLOCK || s->position != SB_STATIC || s->float_side || s->clear_side ||
             s->grid || s->flex_row || s->flex_column || s->flex || sb_control_node(n) ||
-            !strcmp(n->tag, "img") || !strcmp(n->tag, "br") || s->width <= 0 || s->width >= SB_WIDTH_CH ||
+            !strcmp(n->tag, "img") || !strcmp(n->tag, "br") ||
+            (s->width && (s->width < 0 || s->width >= SB_WIDTH_CH)) ||
             (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
             (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
+            s->fit_content_width || s->min_content_width || s->max_content_width ||
             s->padding[1] < 0 || s->padding[3] < 0 || (s->margin_percent & 10u) ||
             s->margin[1] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
-            (n->first && !simple_intrinsic_text(doc, n))) return false;
+            (!s->width && !simple_intrinsic_text(doc, n)) ||
+            (s->width && n->first && !simple_intrinsic_text(doc, n))) return false;
         found = true;
     }
     return found;
 }
 
-/* Auto-width text blocks contribute their own min/max text widths. Keep
- * child constraints and box edges on the existing fallback for now. */
-static bool simple_text_block_children(const sb_document *doc, const sb_node *item) {
-    if (item->style.grid || item->style.flex_row || item->style.flex_column) return false;
-    bool found = false;
-    for (size_t i = item->first; i; i = doc->nodes[i].next) {
-        const sb_node *n = &doc->nodes[i];
-        const sb_style *s = &n->style;
-        if (!n->tag) {
-            for (const char *p = n->text; *p; ++p) if (!whitespace((unsigned char)*p)) return false;
-            continue;
-        }
-        if (s->display == SB_NONE) continue;
-        if (s->display != SB_BLOCK || s->position != SB_STATIC || s->float_side || s->clear_side ||
-            s->grid || s->flex_row || s->flex_column || s->flex || sb_control_node(n) ||
-            !strcmp(n->tag, "img") || !strcmp(n->tag, "br") || s->width || s->min_width || s->max_width ||
-            s->fit_content_width || s->min_content_width || s->max_content_width || s->border ||
-            s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3] ||
-            (s->margin_percent & 10u) || !simple_intrinsic_text(doc, n)) return false;
-        found = true;
-    }
-    return found;
-}
-static int text_block_widths(flow *f, const sb_node *item, int *minimum, int *maximum) {
+static int flex_item_sizes(flow *, size_t, int *, int *, flex_item *, int *, int *);
+static int block_children_widths(flow *f, const sb_node *item, int *minimum, int *maximum) {
     *minimum = *maximum = 0;
+    flow intrinsic = *f;
+    intrinsic.width = 0;
     for (size_t i = item->first; i; i = f->doc->nodes[i].next) {
         const sb_node *n = &f->doc->nodes[i];
         int lo, hi;
         if (!n->tag || n->style.display == SB_NONE) continue;
-        if (intrinsic_text_widths(f, n, &lo, &hi)) return -1;
+        if (n->style.width) {
+            int extra, base;
+            if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, NULL) ||
+                nonnegative_size(f->layout, (int64_t)base + extra, &lo)) return -1;
+            hi = lo;
+        } else {
+            int padding[4], margins[4], edge, vertical;
+            bounds limits;
+            if (intrinsic_text_widths(&intrinsic, n, &lo, &hi) ||
+                box_edges(f->layout, &n->style, 0, padding, &edge, &vertical) ||
+                box_margins(f->layout, &n->style, 0, margins) ||
+                width_bounds(f->layout, &n->style, 0, edge, &limits)) return -1;
+            lo = constrained(lo, limits);
+            hi = constrained(hi, limits);
+            if (nonnegative_size(f->layout, (int64_t)lo + edge + margins[1] + margins[3], &lo) ||
+                nonnegative_size(f->layout, (int64_t)hi + edge + margins[1] + margins[3], &hi)) return -1;
+        }
         if (lo > *minimum) *minimum = lo;
         if (hi > *maximum) *maximum = hi;
     }
@@ -2104,24 +2103,19 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
     bool grid = item && s->grid && intrinsic_width(s) && (auto_min || !basis);
     bool text = (item || max_contribution) && !grid && (auto_min || !basis) &&
                 simple_intrinsic_text(f->doc, &f->doc->nodes[node]);
-    bool fixed_blocks = item && (auto_min || !basis) && !grid && !text &&
-                        simple_fixed_block_children(f->doc, &f->doc->nodes[node]);
-    bool text_blocks = item && (auto_min || !basis) && !grid && !text && !fixed_blocks &&
-                       simple_text_block_children(f->doc, &f->doc->nodes[node]);
-    if (text_blocks) {
-        if (text_block_widths(f, &f->doc->nodes[node], &min_content, &preferred)) return -1;
-    } else if (fixed_blocks) {
-        if (fit_auto_width(f, node, INT_MAX, f->width, &preferred)) return -1;
-        min_content = preferred;
+    bool block_children = item && (auto_min || !basis) && !grid && !text &&
+                          simple_block_children(f->doc, &f->doc->nodes[node]);
+    if (block_children) {
+        if (block_children_widths(f, &f->doc->nodes[node], &min_content, &preferred)) return -1;
     } else if (grid) {
         int status = grid_flex_widths(f, node, vertical, auto_min ? &min_content : NULL, &preferred);
         if (status) return status;
     } else if (text && intrinsic_text_widths(f, &f->doc->nodes[node], &min_content, &preferred)) return -1;
     if (!basis) {
         if (nonnegative_size(f->layout, (int64_t)f->width - *extra, base)) return -1;
-        if (text || grid || fixed_blocks || text_blocks) {
+        if (text || grid || block_children) {
             if (s->fit_content_width) *base = constrained(*base, (bounds){min_content, preferred});
-            else if ((text || text_blocks) && (s->min_content_width || (max_contribution && !s->max_content_width)))
+            else if ((text || block_children) && (s->min_content_width || (max_contribution && !s->max_content_width)))
                 *base = min_content;
             else *base = preferred;
         } else if (fit_auto_width(f, node, f->width, f->width, base)) return -1;
@@ -2657,8 +2651,7 @@ static int flex_children(flow *f, size_t node) {
         if (!n->style.flex_basis && !n->style.width &&
             !n->style.fit_content_width && !(n->style.grid && intrinsic_width(&n->style)) &&
             !zero_intrinsic_content(f->doc, i) &&
-            !simple_intrinsic_text(f->doc, n) && !simple_fixed_block_children(f->doc, n) &&
-            !simple_text_block_children(f->doc, n)) return 0;
+            !simple_intrinsic_text(f->doc, n) && !simple_block_children(f->doc, n)) return 0;
         flex_item *item = sb_alloc(&f->layout->arena, sizeof *item);
         if (!item) return -1;
         item->node = i;
