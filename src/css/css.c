@@ -170,10 +170,14 @@ static bool spacing_property(int p) {
 }
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
 static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT; }
+static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
+static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN; }
+static bool grid_track_property(int p) { return grid_template_property(p) || grid_auto_property(p); }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP ||
            p == ROW_GAP || p == COLUMN_GAP ||
-           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p);
+           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) ||
+           grid_track_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -1532,7 +1536,12 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->value = n;
     (*slot)->important = imp;
     (*slot)->color_kind = kind;
-    if (pending_property(p)) { (*slot)->pending = NULL; (*slot)->has_pending = false; (*slot)->pending_shorthand = false; }
+    if (pending_property(p)) {
+        /* Track arrays and pending text share a union. Preserve an existing
+         * parsed array only when the previous value was also parsed. */
+        if (!grid_track_property(p) || !tracks || (*slot)->has_pending) (*slot)->pending = NULL;
+        (*slot)->has_pending = false; (*slot)->pending_shorthand = false;
+    }
     if (tracks) {
         if (!(*slot)->tracks) {
             (*slot)->tracks = sb_alloc(a, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
@@ -1992,13 +2001,16 @@ static int grid_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int
     *out_count = count;
     return 1;
 }
-static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
-    int32_t tracks[2 * SB_GRID_COLUMNS];
-    int count;
-    if (eq_ascii(text, "inherit")) { memset(tracks, 0, sizeof(tracks)); count = -1; }
+static int grid_template_value(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *count) {
+    if (eq_ascii(text, "inherit")) { memset(tracks, 0, 2 * SB_GRID_COLUMNS * sizeof *tracks); *count = -1; }
     else if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) {
-        memset(tracks, 0, sizeof(tracks)); count = 0;
-    } else if (!grid_parse(text, tracks, &count)) return 0;
+        memset(tracks, 0, 2 * SB_GRID_COLUMNS * sizeof *tracks); *count = 0;
+    } else if (!grid_parse(text, tracks, count)) return 0;
+    return 1;
+}
+static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
+    int32_t tracks[2 * SB_GRID_COLUMNS]; int count;
+    if (!grid_template_value(text, tracks, &count)) return 0;
     return set_declaration(a, first, prop, count, imp, tracks);
 }
 /* Fixed implicit tracks preserve the distinction between zero px and 0%. */
@@ -2008,8 +2020,8 @@ static int grid_auto_track(const char **cursor, int32_t *out) {
     *cursor = p;
     return 1;
 }
-static int grid_auto_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
-    int32_t tracks[2 * SB_GRID_COLUMNS] = {0};
+static int grid_auto_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *out_count) {
+    memset(tracks, 0, 2 * SB_GRID_COLUMNS * sizeof *tracks);
     int count = 0;
     if (eq_ascii(text, "inherit")) count = -1;
     else if (!eq_ascii(text, "auto") && !eq_ascii(text, "initial") && !eq_ascii(text, "unset")) {
@@ -2022,6 +2034,11 @@ static int grid_auto_value(sb_arena *a, decl **first, int prop, const char *text
         }
         if (!count) return 0;
     }
+    *out_count = count; return 1;
+}
+static int grid_auto_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
+    int32_t tracks[2 * SB_GRID_COLUMNS]; int count;
+    if (!grid_auto_parse(text, tracks, &count)) return 0;
     return set_declaration(a, first, prop, count, imp, tracks);
 }
 static int grid_flow_value(char *text, int *out) {
@@ -3406,7 +3423,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 
 /* Custom properties are computed per element and live only in this restyle's
  * scratch arena. The supported color, background, size, spacing, gap, inset
- * and font declarations use this bounded substitution path. */
+ * font and grid-template longhands use this bounded substitution path. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity, resolving;
@@ -3636,6 +3653,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->order = o;
         r->color_kind = d->color_kind;
         int resolved_value = d->value;
+        int32_t pending_tracks[2 * SB_GRID_COLUMNS] = {0};
         if (d->has_pending) {
             char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
             int expanded = custom_expand(custom, d->pending, d->pending + strlen(d->pending), buffer, &used, 0);
@@ -3690,6 +3708,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = SB_BACKGROUND_BORDER;
                 s->background_clip = resolved_value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                         : (sb_background_clip)resolved_value;
+            } else if (grid_track_property(d->prop)) {
+                if (!expanded || !(grid_template_property(d->prop)
+                                  ? grid_template_value(text, pending_tracks, &resolved_value)
+                                  : grid_auto_parse(text, pending_tracks, &resolved_value))) {
+                    memset(pending_tracks, 0, sizeof pending_tracks);
+                    resolved_value = 0;
+                }
             } else if (typography_property(d->prop)) {
                 if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset"))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
@@ -3702,7 +3727,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
-                !inset_property(d->prop) && !typography_property(d->prop) &&
+                !inset_property(d->prop) && !typography_property(d->prop) && !grid_track_property(d->prop) &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
@@ -3744,23 +3769,29 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->gap = s->gap_percent ? resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET : resolved_value;
             break;
         case GRID_COLUMNS:
-            s->grid_count = d->value < 0 ? (parent ? parent->grid_count : 0) : (uint8_t)d->value;
-            memcpy(s->grid_columns, d->value < 0 && parent ? parent->grid_columns : d->tracks, sizeof(s->grid_columns));
-            memcpy(s->grid_column_min, d->value < 0 && parent ? parent->grid_column_min : d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_column_min));
+            s->grid_count = resolved_value < 0 ? (parent ? parent->grid_count : 0) : (uint8_t)resolved_value;
+            memcpy(s->grid_columns, resolved_value < 0 && parent ? parent->grid_columns :
+                   d->has_pending ? pending_tracks : d->tracks, sizeof(s->grid_columns));
+            memcpy(s->grid_column_min, resolved_value < 0 && parent ? parent->grid_column_min :
+                   d->has_pending ? pending_tracks + SB_GRID_COLUMNS : d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_column_min));
             break;
         case GRID_ROWS:
-            s->grid_row_count = d->value < 0 ? (parent ? parent->grid_row_count : 0) : (uint8_t)d->value;
-            memcpy(s->grid_rows, d->value < 0 && parent ? parent->grid_rows : d->tracks, sizeof(s->grid_rows));
-            memcpy(s->grid_row_min, d->value < 0 && parent ? parent->grid_row_min : d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_row_min));
+            s->grid_row_count = resolved_value < 0 ? (parent ? parent->grid_row_count : 0) : (uint8_t)resolved_value;
+            memcpy(s->grid_rows, resolved_value < 0 && parent ? parent->grid_rows :
+                   d->has_pending ? pending_tracks : d->tracks, sizeof(s->grid_rows));
+            memcpy(s->grid_row_min, resolved_value < 0 && parent ? parent->grid_row_min :
+                   d->has_pending ? pending_tracks + SB_GRID_COLUMNS : d->tracks + SB_GRID_COLUMNS, sizeof(s->grid_row_min));
             break;
         case GRID_AUTO_ROWS:
-            s->grid_auto_row_count = d->value < 0 ? (parent ? parent->grid_auto_row_count : 0) : (uint8_t)d->value;
-            memcpy(s->grid_auto_rows, d->value < 0 && parent ? parent->grid_auto_rows : d->tracks,
+            s->grid_auto_row_count = resolved_value < 0 ? (parent ? parent->grid_auto_row_count : 0) : (uint8_t)resolved_value;
+            memcpy(s->grid_auto_rows, resolved_value < 0 && parent ? parent->grid_auto_rows :
+                   d->has_pending ? pending_tracks : d->tracks,
                    sizeof(s->grid_auto_rows));
             break;
         case GRID_AUTO_COLUMN:
-            s->grid_auto_column_count = d->value < 0 ? (parent ? parent->grid_auto_column_count : 0) : (uint8_t)d->value;
-            memcpy(s->grid_auto_columns, d->value < 0 && parent ? parent->grid_auto_columns : d->tracks,
+            s->grid_auto_column_count = resolved_value < 0 ? (parent ? parent->grid_auto_column_count : 0) : (uint8_t)resolved_value;
+            memcpy(s->grid_auto_columns, resolved_value < 0 && parent ? parent->grid_auto_columns :
+                   d->has_pending ? pending_tracks : d->tracks,
                    sizeof(s->grid_auto_columns));
             break;
         case GRID_AUTO_FLOW:
