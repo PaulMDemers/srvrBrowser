@@ -178,7 +178,7 @@ enum {
     GAP_SHORTHAND,
     GRID_SHORTHAND,
     GRID_TEMPLATE_SHORTHAND,
-    GRID_ROW_SHORTHAND, GRID_COLUMN_SHORTHAND, GRID_AREA_SHORTHAND
+    GRID_ROW_SHORTHAND, GRID_COLUMN_SHORTHAND, GRID_AREA_SHORTHAND, FONT_SHORTHAND
 };
 static bool sizing_property(int p) { return p >= WIDTH && p <= MAX_HEIGHT; }
 static bool spacing_property(int p) {
@@ -1571,7 +1571,7 @@ static int property(const char *s) {
                  {"padding-right", PADDING_RIGHT},
                  {"padding-bottom", PADDING_BOTTOM},
                  {"padding-left", PADDING_LEFT},
-                 {"font-size", FONT_SIZE},
+                 {"font-size", FONT_SIZE}, {"font", FONT_SHORTHAND},
                  {"line-height", LINE_HEIGHT},
                  {"visibility", VISIBILITY},
                  {"white-space", WHITESPACE},
@@ -3141,6 +3141,111 @@ static int style_charge(sb_view *view, sb_style_budget *budget);
 static int custom_syntax(sb_arena *arena, const char *text);
 /* The selector identifier scanner also decodes escaped property names. */
 static int selector_name(sb_arena *, const char *, size_t, size_t *, const char **, size_t *);
+/* The metrics callback currently receives size only. Validate a family
+ * list before publishing either of the two supported font longhands. */
+static bool font_families(char *p) {
+    static const char *const generic_names[] = {
+        "serif", "sans-serif", "system-ui", "cursive", "fantasy", "monospace", "math",
+        "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded"
+    };
+    for (;;) {
+        while (ws(*p)) ++p;
+        if (*p == '"' || *p == '\'') {
+            char quote = *p++;
+            while (*p && *p != quote) {
+                if (*p == '\n' || *p == '\r' || *p == '\f') return false;
+                if (*p == '\\' && p[1]) ++p;
+                ++p;
+            }
+            if (*p != quote) return false;
+            ++p;
+            while (ws(*p)) ++p;
+        } else {
+            int words = 0;
+            bool generic = false;
+            while (*p && *p != ',') {
+                char *name = p;
+                if (*p == '-') ++p;
+                if ((unsigned char)*p < 0x80 && (!ident(*p) || isdigit((unsigned char)*p))) return false;
+                while (ident(*p) || (unsigned char)*p >= 0x80) ++p;
+                char saved = *p;
+                *p = 0;
+                bool reserved = eq_ascii(name, "inherit") || eq_ascii(name, "initial") ||
+                                eq_ascii(name, "unset") || eq_ascii(name, "revert") ||
+                                eq_ascii(name, "revert-layer") || eq_ascii(name, "default");
+                for (size_t i = 0; i < sizeof generic_names / sizeof generic_names[0]; ++i)
+                    if (eq_ascii(name, generic_names[i])) generic = true;
+                *p = saved;
+                if (reserved) return false;
+                if (++words > 1 && generic) return false;
+                if (*p && *p != ',' && !ws(*p)) return false;
+                while (ws(*p)) ++p;
+            }
+            if (!words) return false;
+        }
+        if (!*p) return true;
+        if (*p++ != ',') return false;
+    }
+}
+
+/* Parse optional face descriptors for the metrics shorthand. Each can
+ * occur once. A normal token fills any one of the unused positions. */
+enum { FONT_DEFAULT_DESCRIPTOR = 1, FONT_STYLE_DESCRIPTOR = 2, FONT_VARIANT_DESCRIPTOR = 4,
+       FONT_WEIGHT_DESCRIPTOR = 8, FONT_WIDTH_DESCRIPTOR = 16 };
+static int font_descriptor(const char *word) {
+    if (eq_ascii(word, "normal")) return FONT_DEFAULT_DESCRIPTOR;
+    if (eq_ascii(word, "italic") || eq_ascii(word, "oblique")) return FONT_STYLE_DESCRIPTOR;
+    if (eq_ascii(word, "small-caps")) return FONT_VARIANT_DESCRIPTOR;
+    if (eq_ascii(word, "bold") || eq_ascii(word, "bolder") || eq_ascii(word, "lighter")) return FONT_WEIGHT_DESCRIPTOR;
+    static const char *const widths[] = {"ultra-condensed", "extra-condensed", "condensed", "semi-condensed",
+                                         "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"};
+    for (size_t i = 0; i < sizeof widths / sizeof widths[0]; ++i)
+        if (eq_ascii(word, widths[i])) return FONT_WIDTH_DESCRIPTOR;
+    if (*word == '+') ++word;
+    int weight = 0;
+    while (isdigit((unsigned char)*word)) {
+        weight = weight * 10 + (*word++ - '0');
+        if (weight > 1000) return 0;
+    }
+    return weight && !*word ? FONT_WEIGHT_DESCRIPTOR : 0;
+}
+
+static bool font_metrics_value(char *text, int *size, int *line) {
+    char *p = text;
+    *line = LINE_NORMAL;
+    int seen = 0;
+    for (int i = 0; i < 4; ++i) {
+        char *after = p;
+        while (*after && !ws(*after) && *after != '/') ++after;
+        if (!ws(*after)) break;
+        char saved = *after;
+        *after = 0;
+        int kind = font_descriptor(p);
+        *after = saved;
+        if (!kind) break;
+        if (kind != FONT_DEFAULT_DESCRIPTOR && (kind & seen)) return false;
+        seen |= kind;
+        p = after;
+        while (ws(*p)) ++p;
+    }
+    for (int part = 0; part < 2; ++part) {
+        while (ws(*p)) ++p;
+        char *token = p;
+        while (*p && !ws(*p) && *p != '/') ++p;
+        if (!*p || token == p) return false;
+        char separator = *p;
+        *p = 0;
+        bool valid = part ? (line_value(token, line) && *line != LINE_INHERIT) :
+                            value(FONT_SIZE, token, size);
+        *p = separator;
+        if (!valid) return false;
+        while (ws(*p)) ++p;
+        if (*p != '/') return font_families(p);
+        ++p;
+    }
+    return false;
+}
+
 static decl *declarations(sb_arena *a, char *s, int *failed) {
     decl *first = NULL;
     while (*s) {
@@ -3201,6 +3306,15 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if (p == FONT_SHORTHAND) {
+                int size, line;
+                if (contains_var(v) || eq_ascii(v, "inherit") || eq_ascii(v, "initial") || eq_ascii(v, "unset")) {
+                    int syntax = custom_syntax(a, v);
+                    if (syntax < 0 || (syntax && (set_pending(a, &first, FONT_SIZE, imp, v, true) ||
+                                                 set_pending(a, &first, LINE_HEIGHT, imp, v, true)))) *failed = 1;
+                } else if (font_metrics_value(v, &size, &line) &&
+                           (set_declaration(a, &first, FONT_SIZE, size, imp, NULL) ||
+                            set_declaration(a, &first, LINE_HEIGHT, line, imp, NULL))) *failed = 1;
             } else if (p == OBJECT_POSITION && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -5989,7 +6103,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
                 else if (eq_ascii(text, "initial"))
                     resolved_value = d->prop == FONT_SIZE ? INITIAL_FONT_SIZE : LINE_NORMAL;
-                else if (!value(d->prop, text, &resolved_value))
+                else if (d->pending_shorthand) {
+                    int size, line;
+                    if (!font_metrics_value(text, &size, &line))
+                        resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
+                    else resolved_value = d->prop == FONT_SIZE ? size : line;
+                } else if (!value(d->prop, text, &resolved_value))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
             } else if (object_style_property(d->prop)) {
                 if (expanded && eq_ascii(text, "inherit"))

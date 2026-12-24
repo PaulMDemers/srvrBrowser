@@ -42,7 +42,52 @@ static void lines(const char *declaration, int expected) {
     sb_view_destroy(v);
 }
 
+static void font_shorthand(void) {
+    lines("font:10px/1 Ahem", 10);
+    lines("font:italic small-caps 600 condensed 12px/1.5 Arial, sans-serif", 18);
+    lines("font:normal normal normal bold 10pt / 24px system-ui", 24);
+    lines("font:12px/1.5 聖書, serif", 18);
+    lines("font:16px/2 monospace;font:bold 500 14px/1 serif", 32);
+    lines("font:16px/2 monospace;font:italic oblique 14px/1 serif", 32);
+    lines("font:16px/2 monospace;font:1001 14px/1 serif", 32);
+    lines("font:16px/2 monospace;font:normal normal normal normal normal 14px/1 serif", 32);
+    lines("line-height:45px;font:normal 12px 'Test Face', sans-serif", 12);
+    lines("font:16px / 125% Times New Roman", 20);
+    lines("font-size:24px!important;font:12px/1.5 serif", 36);
+    lines("line-height:22px!important;font:12px/1.5 serif", 22);
+    lines("font:10px/1 serif!important;line-height:30px", 10);
+    lines("font:20px/1.5 Ahem; font:10px/1", 30);
+    lines("font:20px/1.5 Ahem; font:10px/1 serif monospace", 30);
+    lines("font:20px/1.5 Ahem; font:10px/1 sans-serif,", 30);
+    lines("font:20px/1.5 Ahem; font:10px/inherit Family", 30);
+    lines("font:20px/1.5 Ahem; font:10px//1 Family", 30);
+    lines("--font:10px/2 serif;font:var(--font);font-size:14px", 28);
+    lines("font:var(--missing,14px / 1.5 monospace)", 21);
+
+    sb_view *v = page("<style>html,body,div{margin:0;padding:0}"
+                      "body{font:20px/2 serif}#box{font:var(--type,12px/1.5 Ahem)}"
+                      "#box.large{--type:120% / 30px 'Some Family',serif}"
+                      "#box.bad{--type:10px/1}#box.reset{font:initial}"
+                      "#box.parent{font:inherit}</style>"
+                      "<div id=box>One<br><a href=next>Two</a></div>", 200);
+    const char *classes[] = {"", "large", "bad", "reset", "parent", ""};
+    const int sizes[] = {12, 24, 20, 16, 20, 12}, heights[] = {18, 30, 40, 16, 40, 18};
+    size_t box = by_id(v, "box");
+    for (int i = 0; i < 6; ++i) {
+        if (i) assert(!sb_document_update(v, box, classes[i], NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *one = text(v, "One"), *two = text(v, "Two");
+            assert(one->font_size == sizes[i] * z && two->font_size == sizes[i] * z);
+            assert(two->y - one->y == heights[i] * z);
+            assert(two->link && sb_view_link_at(v, two->x + 1, two->y + 1) == two->link);
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    font_shorthand();
     lines("line-height:0", 0);
     lines("line-height:.5", 10);
     lines("line-height:1.5", 30);

@@ -73,13 +73,6 @@ static int run(const char *root, const char *path, fixture kind) {
     memcpy(adapted + prefix + 7 + css_length, "</style>", 8);
     memcpy(adapted + prefix + 7 + css_length + 8, where + strlen(link), suffix);
     size_t adapted_length = prefix + 7 + css_length + 8 + suffix;
-    if (implicit) {
-        /* The engine accepts longhands for grid.css's font:10px/1 Ahem. */
-        const char metrics[] = "<style>.sizedToGridArea{font-size:10px;line-height:10px}</style>";
-        assert(adapted_length + sizeof metrics <= sizeof adapted);
-        memcpy(adapted + adapted_length, metrics, sizeof metrics - 1);
-        adapted_length += sizeof metrics - 1;
-    }
     adapted[adapted_length] = 0;
     sb_view *v = sb_view_create(implicit ? ahem : measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, adapted, adapted_length));
