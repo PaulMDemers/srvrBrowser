@@ -1,4 +1,6 @@
 #include "internal.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static bool name_start(unsigned char c) {
@@ -169,6 +171,110 @@ bool js_decode_string(js_state *s, js_token token, uint16_t *out) {
     return true;
 }
 
+/* Decimal digits with optional separators, charging cancellation during scans. */
+static bool decimal_digits(js_state *s, size_t *at, size_t start, bool required) {
+    const char *source = s->source;
+    bool have = false;
+    while (*at < s->length) {
+        if (!((*at - start) % 64) && !js_poll_cancel(s, *at)) return false;
+        unsigned char c = (unsigned char)source[*at];
+        if (digit(c)) { have = true; ++*at; continue; }
+        if (c == '_') {
+            if (!have || *at + 1 >= s->length || !digit((unsigned char)source[*at + 1]))
+                return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid numeric separator");
+            have = false; ++*at; continue;
+        }
+        break;
+    }
+    if (required && !have) return js_fail(s, SB_SCRIPT_SYNTAX, start, "missing decimal digits");
+    return true;
+}
+/* Returns true for a digit-starting decimal with dot or exponent. Prefix
+ * scan is bounded and leaves radix/integer handling to the existing path. */
+static bool is_float_literal(js_state *s, size_t start, bool *result) {
+    size_t at = start;
+    *result = s->source[at] == '.';
+    if (*result) return true;
+    if (s->source[at] == '0' && at + 1 < s->length &&
+        (s->source[at + 1] == 'x' || s->source[at + 1] == 'X' ||
+         s->source[at + 1] == 'o' || s->source[at + 1] == 'O' ||
+         s->source[at + 1] == 'b' || s->source[at + 1] == 'B')) return true;
+    while (at < s->length && (digit((unsigned char)s->source[at]) || s->source[at] == '_')) {
+        if (!((at - start) % 64) && !js_poll_cancel(s, at)) return false;
+        ++at;
+    }
+    *result = at < s->length && (s->source[at] == '.' || s->source[at] == 'e' || s->source[at] == 'E');
+    return true;
+}
+static bool decimal_literal(js_state *s, size_t start, size_t *end, double *out) {
+    const char *source = s->source;
+    size_t p = start;
+    if (source[p] != '.') {
+        bool zero = source[p] == '0';
+        if (!decimal_digits(s, &p, start, true)) return false;
+        if (zero && p != start + 1) return js_fail(s, SB_SCRIPT_SYNTAX, start, "leading zero");
+    }
+    if (p < s->length && source[p] == '.') {
+        ++p;
+        if (!decimal_digits(s, &p, start, source[start] == '.')) return false;
+    }
+    if (p < s->length && (source[p] == 'e' || source[p] == 'E')) {
+        ++p;
+        if (p < s->length && (source[p] == '+' || source[p] == '-')) ++p;
+        if (!decimal_digits(s, &p, start, true)) return false;
+    }
+    if (p < s->length && name_part((unsigned char)source[p]))
+        return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid decimal literal");
+    /* Every binary64 rounding midpoint has a terminating decimal expansion
+     * within 768 significant digits. Retain 800 digits and one sticky digit
+     * for any nonzero discarded tail; no decimal separator reaches strtod. */
+    size_t span = p - start;
+    if (span > (size_t)(INT64_MAX / 2 - 2048))
+        return js_fail(s, SB_SCRIPT_LIMIT, start, "decimal literal too long");
+    int64_t cap = (int64_t)span + 1024, exponent = 0;
+    size_t significant = 0, kept = 0, fractional = 0, i = start;
+    bool dot = false, started = false, sticky = false;
+    char buffer[864];
+    for (; i < p && source[i] != 'e' && source[i] != 'E'; ++i) {
+        if (!((i - start) % 64) && !js_poll_cancel(s, i)) return false;
+        char c = source[i];
+        if (c == '.') { dot = true; continue; }
+        if (c == '_') continue;
+        if (dot) ++fractional;
+        if (!started && c == '0') continue;
+        started = true; ++significant;
+        if (kept < 800) buffer[kept++] = c;
+        else if (c != '0') sticky = true;
+    }
+    if (i < p) {
+        ++i;
+        bool negative = false;
+        if (i < p && (source[i] == '+' || source[i] == '-')) negative = source[i++] == '-';
+        for (; i < p; ++i) {
+            if (!((i - start) % 64) && !js_poll_cancel(s, i)) return false;
+            if (source[i] == '_') continue;
+            int d = source[i] - '0';
+            if (exponent > (cap - d) / 10) exponent = cap;
+            else exponent = exponent * 10 + d;
+        }
+        if (negative) exponent = -exponent;
+    }
+    if (!started) buffer[kept++] = '0';
+    else {
+        if (sticky) buffer[kept++] = '1';
+        exponent += (int64_t)significant - (int64_t)kept - (int64_t)fractional;
+    }
+    int n = snprintf(buffer + kept, sizeof buffer - kept, "e%lld", (long long)exponent);
+    if (n < 0 || (size_t)n >= sizeof buffer - kept)
+        return js_fail(s, SB_SCRIPT_LIMIT, start, "decimal conversion failed");
+    char *tail;
+    *out = strtod(buffer, &tail);
+    if (tail != buffer + kept + (size_t)n)
+        return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid decimal literal");
+    *end = p;
+    return true;
+}
+
 bool js_next(js_state *s, js_token *out) {
     const char *source = s->source;
     size_t length = s->length, p = s->cursor;
@@ -246,45 +352,52 @@ bool js_next(js_state *s, js_token *out) {
         else if (word_is(word, n, "void")) out->kind = JS_VOID;
         else if (reserved(word, n)) return js_fail(s, SB_SCRIPT_SYNTAX, start, "reserved word");
         else out->kind = JS_NAME;
-    } else if (digit(c)) {
-        uint64_t value = c - '0';
-        unsigned base = 10;
-        if (c == '0' && p < length) {
-            unsigned char prefix = (unsigned char)source[p];
-            if (prefix == 'x' || prefix == 'X') base = 16;
-            else if (prefix == 'o' || prefix == 'O') base = 8;
-            else if (prefix == 'b' || prefix == 'B') base = 2;
-        }
-        if (base != 10) ++p;
-        size_t first = p;
-        bool have_digit = base == 10;
-        while (p < length) {
-            if (base != 10 && (p - first) % 64 == 0 && !js_poll_cancel(s, p)) return false;
-            unsigned char next = (unsigned char)source[p];
-            if (next == '_') {
-                int following = p + 1 < length ? hex((unsigned char)source[p + 1]) : -1;
-                if (!have_digit || (base == 10 && c == '0') || following < 0 ||
-                    (unsigned)following >= base)
-                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid numeric separator");
-                ++p;
-                have_digit = false;
-                continue;
+    } else if (digit(c) || (c == '.' && p < length && digit((unsigned char)source[p]))) {
+        bool floating;
+        if (!is_float_literal(s, start, &floating)) return false;
+        if (floating) {
+            if (!decimal_literal(s, start, &p, &out->number)) return false;
+            out->kind = JS_NUMBER;
+        } else {
+            uint64_t value = c - '0';
+            unsigned base = 10;
+            if (c == '0' && p < length) {
+                unsigned char prefix = (unsigned char)source[p];
+                if (prefix == 'x' || prefix == 'X') base = 16;
+                else if (prefix == 'o' || prefix == 'O') base = 8;
+                else if (prefix == 'b' || prefix == 'B') base = 2;
             }
-            int d = hex(next);
-            if (d < 0 || (unsigned)d >= base) break;
-            if (base == 10 && c == '0')
-                return js_fail(s, SB_SCRIPT_SYNTAX, start, "leading zero");
-            if (value > (UINT64_C(9007199254740991) - (unsigned)d) / base)
-                return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
-            value = value * base + (unsigned)d;
-            have_digit = true;
-            ++p;
+            if (base != 10) ++p;
+            size_t first = p;
+            bool have_digit = base == 10;
+            while (p < length) {
+                if (base != 10 && (p - first) % 64 == 0 && !js_poll_cancel(s, p)) return false;
+                unsigned char next = (unsigned char)source[p];
+                if (next == '_') {
+                    int following = p + 1 < length ? hex((unsigned char)source[p + 1]) : -1;
+                    if (!have_digit || (base == 10 && c == '0') || following < 0 ||
+                        (unsigned)following >= base)
+                        return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid numeric separator");
+                    ++p;
+                    have_digit = false;
+                    continue;
+                }
+                int d = hex(next);
+                if (d < 0 || (unsigned)d >= base) break;
+                if (base == 10 && c == '0')
+                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "leading zero");
+                if (value > (UINT64_C(9007199254740991) - (unsigned)d) / base)
+                    return js_fail(s, SB_SCRIPT_SYNTAX, start, "integer out of range");
+                value = value * base + (unsigned)d;
+                have_digit = true;
+                ++p;
+            }
+            if (!have_digit) return js_fail(s, SB_SCRIPT_SYNTAX, start, "missing radix digits");
+            if (p < length && (name_part((unsigned char)source[p]) || source[p] == '.'))
+                return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid integer literal");
+            out->kind = JS_NUMBER;
+            out->number = (double)value;
         }
-        if (!have_digit) return js_fail(s, SB_SCRIPT_SYNTAX, start, "missing radix digits");
-        if (p < length && (name_part((unsigned char)source[p]) || source[p] == '.'))
-            return js_fail(s, SB_SCRIPT_SYNTAX, start, "invalid integer literal");
-        out->kind = JS_NUMBER;
-        out->number = (double)value;
     } else {
         switch (c) {
             case ';': out->kind = JS_SEMI; break;

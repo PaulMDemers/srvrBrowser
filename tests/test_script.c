@@ -514,6 +514,50 @@ static void declaration_lists(void) {
     sb_script_result_dispose(&result);
 }
 
+static int cancel_decimal(void *context) {
+    unsigned *polls = context;
+    return ++*polls >= 8;
+}
+static void decimal_literals(void) {
+    number("1.5;", 1.5);
+    number(".5;", 0.5);
+    number("1.;", 1.0);
+    number("1e2;", 100.0);
+    number("1.2e-3;", 0.0012);
+    number("1_2.5_0e+1;", 125.0);
+    number("-0.0;", -0.0);
+    number("5e-324;", 5e-324);
+    number("1.00000000000000011102230246251565404236316680908203125;", 1.0);
+    number("1.000000000000000111022302462515654042363166809082031251;", nextafter(1.0, 2.0));
+    char long_literal[1200];
+    const char midpoint[] = "1.00000000000000011102230246251565404236316680908203125";
+    size_t used = strlen(midpoint);
+    memcpy(long_literal, midpoint, used);
+    memset(long_literal + used, '0', 900); used += 900;
+    long_literal[used++] = '1'; long_literal[used++] = ';'; long_literal[used] = 0;
+    number(long_literal, nextafter(1.0, 2.0));
+    long_literal[used - 2] = '0';
+    number(long_literal, 1.0);
+    sb_script_result bounded;
+    sb_script_options options = sb_script_defaults();
+    options.source_bytes = used - 1;
+    assert(sb_script_run(long_literal, used, &options, &bounded) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&bounded);
+    options = sb_script_defaults(); options.steps = 0;
+    assert(sb_script_run(long_literal, used, &options, &bounded) == SB_SCRIPT_LIMIT);
+    sb_script_result_dispose(&bounded);
+    unsigned polls = 0;
+    options = sb_script_defaults(); options.cancelled = cancel_decimal; options.context = &polls;
+    assert(sb_script_run(long_literal, used, &options, &bounded) == SB_SCRIPT_CANCELLED && polls >= 8);
+    sb_script_result_dispose(&bounded);
+    number("0.0e999999999999999999999999;", 0.0);
+    number("1e-999999999999999999999999;", 0.0);
+    boolean("1e309 > 1e308;", 1);
+    boolean("let x={a:2}; x.a === 2 && .5 === 1/2;", 1);
+    const char *bad[] = {"1e;", "1e+;", "1._0;", "1_.0;", ".5_;", "1.0__1;", "1e_1;", "1.0x;", "0_1.0;"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) (void)run(bad[i], SB_SCRIPT_SYNTAX);
+}
+
 static void numeric_separators(void) {
     number("1_000_000;", 1000000);
     number("10_0 + 1_0;", 110);
@@ -1339,7 +1383,7 @@ int main(void) {
     error_at("let a; a = missing;", SB_SCRIPT_REFERENCE, 11);
     const char *bad[] = {"1++2;", "const x;", "x = 1;",
                          "let x = 1", "let f = function named(){};",
-                         "let x = ;", "1 == 1;", "1.5;", "9007199254740992;",
+                         "let x = ;", "1 == 1;", "9007199254740992;",
                          "let café = 1;", "/* unclosed", "let let = 1;"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         sb_script_status expected = !strcmp(bad[i], "x = 1;") ? SB_SCRIPT_REFERENCE : SB_SCRIPT_SYNTAX;
@@ -1376,6 +1420,7 @@ int main(void) {
     computed_properties();
     declaration_lists();
     comma_operator();
+    decimal_literals();
     numeric_separators();
     prefixed_integers();
     bitwise_operators();

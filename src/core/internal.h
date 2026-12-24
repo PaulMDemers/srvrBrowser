@@ -48,7 +48,7 @@ typedef struct {
     sb_item_align align_items, align_self;
     sb_item_align justify_items, justify_self;
     int32_t grid_columns[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
-    int32_t grid_rows[SB_GRID_COLUMNS]; /* fr, integer px, fractional px, or tagged percent */
+    int32_t grid_rows[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
     int32_t grid_column_min[SB_GRID_COLUMNS], grid_row_min[SB_GRID_COLUMNS]; /* 0 absent, zero, integer/fractional px, or tagged percent */
     int32_t grid_auto_rows[SB_GRID_COLUMNS], grid_auto_columns[SB_GRID_COLUMNS];
     int32_t grid_row_start, grid_row_end, grid_column_start, grid_column_end;
