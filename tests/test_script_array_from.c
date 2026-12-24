@@ -47,16 +47,26 @@ int main(void){
         "function map(x){return x;}function invalid(){try{Array.from();}catch(e){if(e.name!=='TypeError')return false;}"
         "try{Array.from(a.dataset);}catch(e){if(e.name!=='TypeError')return false;}"
         "try{Array.from(a);}catch(e){if(e.name!=='TypeError')return false;}"
-        "try{Array.from(live,map);}catch(e){if(e.name!=='TypeError')return false;}try{Array.from({},map);}catch(e){return e.name==='TypeError';}return false;}"
+        "if(Array.from(live,map)[1]!==b)return false;try{Array.from({},map);}catch(e){return e.name==='TypeError';}return false;}"
+        "function removeFirst(v,i){if(i===0)v.className='one';return v;}"
+        "function liveMap(){let x=Array.from(live,removeFirst);let ok=x.length===1 && x[0]===a && live.length===1 && live[0]===b;"
+        "a.className='hit one';return ok && live.length===2;}"
+        "function staticMap(){let x=Array.from(staticList,removeFirst);let ok=x.length===2 && x[0]===a && x[1]===b;"
+        "a.className='hit one';return ok;}"
+        "function removeToken(v,i){if(i===0)a.className='one';return v;}"
+        "function tokenMap(){let x=Array.from(a.classList,removeToken);let ok=x.length===1 && x[0]==='hit';"
+        "a.className='hit one';return ok;}"
         "function churn(){let i=0;while(i<400){let x=Array.from(live);i=i+1;}return saved[0]===a && saved[1]===b;}";
     sb_view *v=sb_view_create(measure,NULL,NULL);assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,320));
     sb_script_options o=sb_script_defaults();o.memory_bytes=131072;o.steps=1000000;sb_script_realm *r=NULL;sb_script_result out={0};
     sb_script_status created=sb_script_dom_create(v,script,strlen(script),&o,&r,&out);
     if(created!=SB_SCRIPT_OK)fprintf(stderr,"create: %s (%s) at %zu\n",sb_script_status_name(created),out.message,out.offset);
     assert(created==SB_SCRIPT_OK);sb_script_result_dispose(&out);
-    call(r,"initial",SB_SCRIPT_OK,1);call(r,"invalid",SB_SCRIPT_OK,1);call(r,"reject",SB_SCRIPT_TYPE,0);
+    call(r,"initial",SB_SCRIPT_OK,1);call(r,"invalid",SB_SCRIPT_OK,1);call(r,"liveMap",SB_SCRIPT_OK,1);
+    call(r,"staticMap",SB_SCRIPT_OK,1);call(r,"tokenMap",SB_SCRIPT_OK,1);call(r,"reject",SB_SCRIPT_TYPE,0);
     call(r,"stage",SB_SCRIPT_OK,1);assert(sb_script_dom_flush(r)==SB_SCRIPT_OK);call(r,"persisted",SB_SCRIPT_OK,1);
     call(r,"independent",SB_SCRIPT_OK,1);call(r,"bad",SB_SCRIPT_TYPE,0);call(r,"persisted",SB_SCRIPT_OK,1);call(r,"churn",SB_SCRIPT_OK,1);
-    assert(!sb_view_load_html(v,"<p>new</p>",10));call(r,"persisted",SB_SCRIPT_INVALID,0);assert(sb_script_realm_destroy(r)==SB_SCRIPT_OK);sb_view_destroy(v);standalone();budget();cancelled();
+    assert(!sb_view_load_html(v,"<p>new</p>",10));call(r,"persisted",SB_SCRIPT_INVALID,0);call(r,"liveMap",SB_SCRIPT_INVALID,0);
+    assert(sb_script_realm_destroy(r)==SB_SCRIPT_OK);sb_view_destroy(v);standalone();budget();cancelled();
     puts("Array.from indexed collections passed");return 0;
 }

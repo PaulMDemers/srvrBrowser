@@ -45,7 +45,7 @@ int main(void) {
     check("let a=Array.from('');a.length===0 && Array.isArray(a);");
     check("let f=Array.from;let a=f('ok');a.length===2 && a[1]==='k';");
     check("let a=Array.from([,undefined,7]);a.length===3 && a.indexOf(undefined)===0 && a[2]===7;");
-    check("function map(x){return x;}try{Array.from('x',map);}catch(e){e.name==='TypeError';}");
+    check("function map(x){return x;}let a=Array.from('x',map);a.length===1 && a[0]==='x';");
     const char *stress = "function make(){return 'A'+'🌙'+'B';}let i=0;let a;"
         "while(i<400){a=Array.from(make());i++;}a[1]==='🌙';";
     sb_script_options options = sb_script_defaults();
