@@ -4542,6 +4542,9 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
         int value = grid_track_value(i, grid->grid_rows, grid->grid_row_count,
                                      grid->grid_auto_rows, grid->grid_auto_row_count);
         bool plain = i < 0 || i >= grid->grid_row_count || !grid->grid_row_min[i];
+        /* Unit items in implicit intrinsic rows are measured separately
+         * once the placement pass has assigned their slots. */
+        if (!has_span && (i < 0 || i >= grid->grid_row_count) && grid_content_track(value)) continue;
         /* Leading unit placement can use the content-row measurement pass. */
         if (value == SB_GRID_AUTO && !has_span && (x_extent.first < 0 || y_extent.first < 0)) continue;
         if (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))) return 0;

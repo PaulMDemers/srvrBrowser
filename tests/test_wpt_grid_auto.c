@@ -25,9 +25,13 @@ static sb_metrics measure(void *context, int size, const char *text) {
     (void)context;
     return (sb_metrics){(int)strlen(text) * 5, size, 4};
 }
-static const sb_command *clip(const sb_view *v, size_t node) {
+static sb_metrics ahem(void *context, int size, const char *text) {
+    (void)context;
+    return (sb_metrics){(int)strlen(text) * size, size, 0};
+}
+static const sb_command *command(const sb_view *v, size_t node, sb_op op) {
     for (size_t i = 0; i < v->layout.count; ++i)
-        if (v->layout.commands[i].node == node && v->layout.commands[i].op == SB_PUSH_CLIP)
+        if (v->layout.commands[i].node == node && v->layout.commands[i].op == op)
             return &v->layout.commands[i];
     return NULL;
 }
@@ -48,12 +52,17 @@ static int selected(const char *classes) {
            !strcmp(classes, "grid oneColumnTwoRows") || !strcmp(classes, "grid twoColumnsOneRow") ||
            !strcmp(classes, "grid twoColumnsTwoRows");
 }
-int main(int argc, char **argv) {
-    assert(argc == 2); /* argv[1]: third_party/wpt */
+/* The implicit-track fixtures supply their own sizing rules. Reuse the
+ * original support stylesheet and a one-em advance for Ahem. Select the
+ * fixed and intrinsic cases, excluding implicit minmax() for now. */
+typedef enum { EXPLICIT, IMPLICIT, AUTO_FLOW } fixture;
+static int run(const char *root, const char *path, fixture kind) {
+    bool implicit = kind != EXPLICIT, flow = kind == AUTO_FLOW;
     char html[16384], css[8192], adapted[32768];
-    size_t length = read_file(argv[1], "css/css-grid/grid-definition/explicit-grid-size-001.html", html, sizeof html);
-    size_t css_length = read_file(argv[1], "css/support/grid.css", css, sizeof css);
-    const char *link = "<link href=\"/css/support/grid.css\" rel=\"stylesheet\"/>";
+    size_t length = read_file(root, path, html, sizeof html);
+    size_t css_length = read_file(root, "css/support/grid.css", css, sizeof css);
+    const char *link = implicit ? "<link rel=\"stylesheet\" href=\"/css/support/grid.css\">" :
+                        "<link href=\"/css/support/grid.css\" rel=\"stylesheet\"/>";
     const char *where = strstr(html, link);
     assert(where && !strstr(where + strlen(link), link));
     size_t prefix = (size_t)(where - html), suffix = length - prefix - strlen(link);
@@ -64,8 +73,15 @@ int main(int argc, char **argv) {
     memcpy(adapted + prefix + 7 + css_length, "</style>", 8);
     memcpy(adapted + prefix + 7 + css_length + 8, where + strlen(link), suffix);
     size_t adapted_length = prefix + 7 + css_length + 8 + suffix;
+    if (implicit) {
+        /* The engine accepts longhands for grid.css's font:10px/1 Ahem. */
+        const char metrics[] = "<style>.sizedToGridArea{font-size:10px;line-height:10px}</style>";
+        assert(adapted_length + sizeof metrics <= sizeof adapted);
+        memcpy(adapted + adapted_length, metrics, sizeof metrics - 1);
+        adapted_length += sizeof metrics - 1;
+    }
     adapted[adapted_length] = 0;
-    sb_view *v = sb_view_create(measure, NULL, NULL);
+    sb_view *v = sb_view_create(implicit ? ahem : measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, adapted, adapted_length));
     int errors = 0;
     for (int scale = 1; scale <= 2; ++scale) {
@@ -73,18 +89,25 @@ int main(int argc, char **argv) {
         size_t grids = 0, items = 0;
         for (size_t i = 0; i < v->doc.count; ++i) {
             const sb_node *grid = &v->doc.nodes[i];
-            if (!grid->tag || strcmp(grid->tag, "div") || !selected(grid->classes)) continue;
+            if (!grid->tag || strcmp(grid->tag, "div")) continue;
+            if (implicit) {
+                if (!strstr(grid->classes, "grid gridAutoMinMaxContent") &&
+                    !strstr(grid->classes, "grid gridAutoFixedFixed")) continue;
+            } else if (!selected(grid->classes)) continue;
             ++grids;
-            const sb_command *parent = clip(v, i);
+            sb_op op = implicit ? SB_FILL : SB_PUSH_CLIP;
+            const sb_command *parent = command(v, i, op);
             assert(parent);
             size_t count = 0;
             for (size_t j = grid->first; j; j = v->doc.nodes[j].next) {
                 const sb_node *node = &v->doc.nodes[j];
                 if (!node->tag) continue;
-                assert(!strcmp(node->tag, "div") && !strcmp(node->classes, "autoRowAutoColumn"));
+                assert(!strcmp(node->tag, "div"));
+                if (implicit) assert(strstr(node->classes, "sizedToGridArea"));
+                else assert(!strcmp(node->classes, "autoRowAutoColumn"));
                 int x = expected(node, "data-offset-x"), y = expected(node, "data-offset-y");
                 int w = expected(node, "data-expected-width"), h = expected(node, "data-expected-height");
-                const sb_command *box = clip(v, j);
+                const sb_command *box = command(v, j, op);
                 if (!box || box->w != w * scale || box->h != h * scale ||
                     box->x != parent->x + x * scale || box->y != parent->y + y * scale) {
                     fprintf(stderr, "%s item %zu at %d%%: expected offset %d,%d size %dx%d, got %d,%d %dx%d\n",
@@ -99,12 +122,22 @@ int main(int argc, char **argv) {
             size_t expected_count = !strcmp(grid->classes, "grid twoColumnsTwoRows") ? 4u :
                 (!strcmp(grid->classes, "grid oneColumnTwoRows") ||
                  !strcmp(grid->classes, "grid twoColumnsOneRow")) ? 2u : 1u;
+            if (implicit) expected_count = flow ? 2 : 1;
             assert(count == expected_count);
         }
-        assert(grids == 5 && items == 10);
+        if (!implicit) assert(grids == 5 && items == 10);
+        else if (flow) assert(grids == 8 && items == 16);
+        else assert(grids == 2 && items == 2);
     }
     sb_view_destroy(v);
+    return errors;
+}
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    int errors = run(argv[1], "css/css-grid/grid-definition/explicit-grid-size-001.html", EXPLICIT);
+    errors += run(argv[1], "css/css-grid/implicit-grids/grid-auto-columns-rows-resolution-001.html", IMPLICIT);
+    errors += run(argv[1], "css/css-grid/implicit-grids/grid-auto-columns-rows-auto-flow-resolution-001.html", AUTO_FLOW);
     if (errors) fprintf(stderr, "%d WPT implicit-grid geometry mismatches\n", errors);
-    else puts("WPT implicit-grid subset: 5 grids, 10 items at 100% and 200%");
+    else puts("WPT implicit-grid subset: 15 grids, 28 items at 100% and 200%");
     return errors ? 1 : 0;
 }
