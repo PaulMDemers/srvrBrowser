@@ -1559,19 +1559,26 @@ static char *gradient_token(char **remaining) {
     *remaining = cursor;
     return start;
 }
+static int radial_header(const char *text, sb_gradient *gradient);
 /* A bounded, single-layer subset. Stop colors use the background alpha encoding. */
 static int gradient_value(const char *s, sb_gradient *out) {
     char storage[2048];
     size_t length = strlen(s);
     const char *prefix = s;
     bool repeating = css_word(&prefix, "repeating-linear-gradient");
-    if (length >= sizeof storage || (!repeating && !css_word(&prefix, "linear-gradient")) || *prefix++ != '(' ||
-        length < 2 || s[length - 1] != ')') return 0;
+    bool radial = false;
+    if (!repeating && !css_word(&prefix, "linear-gradient")) {
+        repeating = css_word(&prefix, "repeating-radial-gradient");
+        if (!repeating && !css_word(&prefix, "radial-gradient")) return 0;
+        radial = true;
+    }
+    if (length >= sizeof storage || *prefix++ != '(' || s[length - 1] != ')') return 0;
     size_t inner = (size_t)(s + length - 1 - prefix);
     if (inner >= sizeof storage) return 0;
     memcpy(storage, prefix, inner);
     storage[inner] = 0;
-    sb_gradient gradient = {.vertical = true, .repeating = repeating};
+    sb_gradient gradient = {.vertical = true, .repeating = repeating, .radial = radial,
+                            .radius = {SB_FARTHEST_CORNER, 0}};
     char *part = storage;
     bool first_part = true;
     for (;;) {
@@ -1581,10 +1588,12 @@ static int gradient_value(const char *s, sb_gradient *out) {
         char *stop = trim(part);
         const char *direction = stop;
         int angle;
-        if (first_part && css_word(&direction, "to") && ws(*direction)) {
+        if (first_part && radial && radial_header(stop, &gradient)) {
+            if (!delimiter_char) return 0;
+        } else if (first_part && !radial && css_word(&direction, "to") && ws(*direction)) {
             while (ws(*direction)) ++direction;
             if (!gradient_direction(direction, &gradient) || !delimiter_char) return 0;
-        } else if (first_part && gradient_angle(stop, &angle)) {
+        } else if (first_part && !radial && gradient_angle(stop, &angle)) {
             if (angle % 9000) gradient.angle = (uint16_t)angle;
             else {
                 gradient.vertical = angle == 0 || angle == 18000;
@@ -1939,6 +1948,60 @@ static int shorthand_tokens(char *v, char **tokens, int capacity) {
             *v++ = 0;
     }
     return count;
+}
+
+/* The optional radial prelude is either a shape/size, an at-position,
+ * or both. Leave the first color stop intact if it is not a prelude. */
+static int radial_header(const char *text, sb_gradient *gradient) {
+    char storage[2048], *parts[8];
+    size_t length = strlen(text);
+    if (!length || length >= sizeof storage) return 0;
+    memcpy(storage, text, length + 1);
+    int count = shorthand_tokens(storage, parts, 8);
+    if (!count) return 0;
+    int center[2] = {0}, radii[2] = {SB_FARTHEST_CORNER, 0};
+    int shape = 0, sizes = 0;
+    bool keyword = false;
+    for (int i = 0; i < count; ++i) {
+        char *token = parts[i];
+        if (eq_ascii(token, "at")) {
+            if (!object_position_values(parts + i + 1, count - i - 1, center)) return 0;
+            break;
+        }
+        if (eq_ascii(token, "circle") || eq_ascii(token, "ellipse")) {
+            if (shape) return 0;
+            shape = eq_ascii(token, "circle") ? 1 : 2;
+            continue;
+        }
+        if (sizes) return 0;
+        if (eq_ascii(token, "closest-side")) radii[0] = SB_CLOSEST_SIDE;
+        else if (eq_ascii(token, "farthest-side")) radii[0] = SB_FARTHEST_SIDE;
+        else if (eq_ascii(token, "closest-corner")) radii[0] = SB_CLOSEST_CORNER;
+        else if (eq_ascii(token, "farthest-corner")) radii[0] = SB_FARTHEST_CORNER;
+        else {
+            for (; sizes < 2 && i < count; ++i) {
+                int value;
+                int kind = object_position_part(parts[i], &value);
+                if (kind != OBJECT_LENGTH && kind != OBJECT_PERCENT) break;
+                if (kind == OBJECT_LENGTH ? sb_object_length_pixels(value) < 0 : value < -5000) return 0;
+                radii[sizes++] = value;
+            }
+            if (!sizes) return 0;
+            --i;
+            continue;
+        }
+        keyword = true;
+        sizes = 1;
+    }
+    if (!keyword && sizes) {
+        if (shape && sizes != shape) return 0;
+        if (sizes == 1 && !sb_object_is_length(radii[0])) return 0;
+        shape = sizes;
+    }
+    gradient->circle = shape == 1;
+    memcpy(gradient->center, center, sizeof center);
+    memcpy(gradient->radius, radii, sizeof radii);
+    return 1;
 }
 
 /* A pending shorthand retains its grammar even if a later declaration

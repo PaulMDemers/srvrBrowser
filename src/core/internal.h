@@ -30,12 +30,17 @@ typedef enum {
 enum { SB_GRID_COLUMNS = 8, SB_GRID_ZERO = INT_MIN, SB_GRID_AUTO = INT_MIN + 1,
        SB_GRID_MIN_CONTENT = INT_MIN + 2, SB_GRID_FRACTION = -32768, SB_GRID_SCALE = 64000, SB_GRID_PERCENT = 0x40000000 };
 enum { SB_GRADIENT_STOPS = 12, SB_GRADIENT_NEGATIVE = 32768 };
+enum { SB_FARTHEST_CORNER = INT_MIN, SB_CLOSEST_CORNER, SB_FARTHEST_SIDE, SB_CLOSEST_SIDE };
 typedef struct {
     uint32_t colors[SB_GRADIENT_STOPS];
     /* Nonnegative px, SB_GRADIENT_NEGATIVE plus the magnitude for negative px,
      * -1 minus the percentage, INT16_MIN for omitted, or a signed calc tag. */
     int32_t positions[SB_GRADIENT_STOPS];
+    /* Radial axes share the position encoding used for replaced content.
+     * A size keyword in radius[0] determines both radii. */
+    int32_t center[2], radius[2];
     uint8_t count;
+    bool radial : 1, circle : 1;
     bool vertical : 1, repeating : 1, reverse : 1, corner : 1, translucent : 1;
     uint16_t angle; /* Non-axis directions, clockwise hundredths of a degree. */
 } sb_gradient;
@@ -93,6 +98,9 @@ static inline bool sb_object_length_far(int value) {
 typedef struct {
     /* Pack the bounded layout enums to keep physical border data inline. */
     sb_display display : 3;
+    sb_background_clip background_clip : 3;
+    sb_fit object_fit : 4;
+    sb_position position : 3;
     sb_float float_side : 3, clear_side : 3;
     sb_justify justify_content : 5, align_content : 5;
     sb_item_align align_items : 4, align_self : 4;
@@ -115,7 +123,6 @@ typedef struct {
     uint32_t color, background;
     sb_gradient gradient;
     uint32_t decoration_color, decoration_colors[3]; /* Originating underline, overline, strike colors. */
-    sb_background_clip background_clip;
     /* 0 auto/unconstrained, positive px or tagged ch, INT_MIN zero.
      * Widths use -1..-1000 for whole percentages. Fractions use
      * -(1000 + hundredths of a percent). */
@@ -123,7 +130,6 @@ typedef struct {
     uint16_t width_font, min_width_font; /* Original font basis for inherited ch lengths. */
     /* 0 auto/none, INT_MIN zero px, positive px, -(1 + hundredths of a percent). */
     int height, min_height, max_height;
-    sb_fit object_fit;
     int margin[4]; /* top, right, bottom, left, with SB_MARGIN_AUTO for auto */
     int border; /* Maximum width. Also the uniform width for host-constructed styles. */
     uint32_t border_color; /* Top edge RGB, or the uniform color. */
@@ -131,7 +137,6 @@ typedef struct {
     uint32_t border_colors[4]; /* Clockwise, high byte is transparency. */
     uint8_t border_solid, border_current;
     bool border_sides;
-    sb_position position;
     int inset[4]; /* top, right, bottom, left in signed CSS px or hundredths of a percent */
     unsigned inset_mask; /* bit set for a specified length, clear for auto */
     int z_index;

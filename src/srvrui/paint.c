@@ -482,7 +482,7 @@ static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, int64
     if (g->count == 1) return gradient_stop(g->colors[0], backdrop);
     if (g->repeating) {
         int64_t cycle = stops[g->count - 1] - stops[0];
-        if (cycle < (g->angle ? 10000 : 100)) return gradient_average(g, stops, cycle, backdrop);
+        if (cycle < (g->angle || g->radial ? 10000 : 100)) return gradient_average(g, stops, cycle, backdrop);
         int64_t offset = (t - stops[0]) % cycle;
         if (offset < 0) offset += cycle;
         t = stops[0] + offset;
@@ -508,6 +508,43 @@ static int64_t gradient_offset(int at, int64_t origin, int64_t period) {
     return t < 0 ? t + period : t;
 }
 
+/* Resolve a position or radius in physical pixels against the full
+ * padding box. Keyword positions are stored relative to the midpoint. */
+static double gradient_axis(int value, double size, int zoom, int64_t scale) {
+    int pixels = 0;
+    if (sb_object_is_length(value)) {
+        pixels = sb_object_length_pixels(value);
+        value = sb_object_length_far(value) ? 5000 : -5000;
+    } else if (sb_object_is_calc(value)) sb_object_calc_parts(value, &value, &pixels);
+    return (size * (5000 + value) + (double)pixels * (zoom ? zoom : 100) * scale) / 10000;
+}
+
+typedef struct { double x, y, radius, ratio; bool flat; } radial_geometry;
+static radial_geometry radial_box(const sb_gradient *g, double w, double h, int zoom, int64_t scale) {
+    double x = gradient_axis(g->center[0], w, zoom, scale);
+    double y = gradient_axis(g->center[1], h, zoom, scale);
+    double rx, ry;
+    int size = g->radius[0];
+    if (size <= SB_CLOSEST_SIDE) {
+        bool near = size == SB_CLOSEST_SIDE || size == SB_CLOSEST_CORNER;
+        bool corner = size == SB_FARTHEST_CORNER || size == SB_CLOSEST_CORNER;
+        double a = near ? fmin(fabs(x), fabs(w - x)) : fmax(fabs(x), fabs(w - x));
+        double b = near ? fmin(fabs(y), fabs(h - y)) : fmax(fabs(y), fabs(h - y));
+        if (g->circle) rx = ry = corner ? hypot(a, b) : near ? fmin(a, b) : fmax(a, b);
+        else {
+            /* A corner ellipse keeps the aspect ratio of its side ellipse. */
+            rx = corner ? a * sqrt(2.0) : a;
+            ry = corner ? b * sqrt(2.0) : b;
+        }
+    } else {
+        rx = gradient_axis(g->radius[0], w, zoom, scale);
+        ry = g->circle ? rx : gradient_axis(g->radius[1], h, zoom, scale);
+    }
+    /* CSS Images 3 degeneracies: zero width mirrors the horizontal
+     * distance, zero height uses the last color or the repeating average. */
+    return (radial_geometry){x, y, rx, g->circle ? 1.0 : ry ? rx / ry : 0, rx > 0 && ry == 0};
+}
+
 static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                           const sb_gradient *g, int64_t x0, int64_t y0,
                           int64_t width, int64_t height, int zoom, uint32_t base, unsigned transparency) {
@@ -517,7 +554,12 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     int64_t length = g->vertical ? height : width;
     int64_t period = length * scale;
     double dx = 0, dy = 0, line = 0;
-    if (g->angle) {
+    bool projected = g->angle || g->radial;
+    radial_geometry radial = {0};
+    if (g->radial) {
+        radial = radial_box(g, width * scale, height * scale, zoom, scale);
+        line = radial.radius;
+    } else if (g->angle) {
         /* Project the rectangle onto the CSS direction. For keywords the
          * normal to the other diagonal has components (height, width). */
         if (g->corner) {
@@ -540,7 +582,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
         int pos = g->positions[i];
         if (pos == INT16_MIN) continue;
         int64_t stop;
-        if (g->angle && pos < 0) {
+        if (projected && pos < 0) {
             if (pos <= -SB_CALC_BASE) {
                 int64_t absolute = sb_signed_calc_exact(pos, 0, zoom);
                 int64_t percent = sb_signed_calc_exact(pos, 1, zoom) - absolute;
@@ -553,7 +595,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
         } else if (pos < 0) stop = period * (-1 - pos);
         else {
             if (pos >= SB_GRADIENT_NEGATIVE) pos = SB_GRADIENT_NEGATIVE - pos;
-            stop = scale * pos * (zoom ? zoom : 100) * (g->angle ? 100 : 1);
+            stop = scale * pos * (zoom ? zoom : 100) * (projected ? 100 : 1);
         }
         stops[i] = i && stop < stops[previous] ? stops[previous] : stop;
         int steps = i - previous;
@@ -564,7 +606,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     }
     int64_t at = gradient_offset(g->vertical ? r.y : r.x, (g->vertical ? y0 : x0) * scale, period);
     uint32_t *first = canvas->pixels + (size_t)r.y * canvas->stride + r.x;
-    if (g->angle || g->translucent) {
+    if (projected || g->translucent) {
         int64_t w = width * scale, h = height * scale;
         int64_t start = gradient_offset(r.x, x0 * scale, w);
         int64_t v = gradient_offset(r.y, y0 * scale, h);
@@ -574,7 +616,17 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
             int64_t u = start;
             for (int x = 0; x < r.w; ++x) {
                 int64_t t;
-                if (g->angle) {
+                if (g->radial) {
+                    double distance = hypot(u + 0.5 - radial.x, (v + 0.5 - radial.y) * radial.ratio);
+                    /* Extremely flat ellipses may project far beyond the
+                     * representable stop range. Keep repeating phase finite. */
+                    double sample = distance * 10000;
+                    if (sample >= (double)INT64_MAX / 2) {
+                        int64_t cycle = stops[g->count - 1] - stops[0];
+                        sample = g->repeating && cycle ? fmod(sample, (double)cycle) : stops[g->count - 1];
+                    }
+                    t = (int64_t)llround(sample);
+                } else if (g->angle) {
                     double tx = (dx < 0 ? w - u - 0.5 : u + 0.5) * fabs(dx);
                     t = (int64_t)llround((tx + ty) * 10000);
                 } else {
@@ -584,7 +636,10 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                 uint32_t backdrop = base;
                 if (g->translucent && transparency)
                     backdrop = transparency == 255 ? row[x] : composite(base, row[x], transparency);
-                row[x] = gradient_color(g, stops, t, backdrop);
+                if (radial.flat)
+                    row[x] = g->repeating ? gradient_average(g, stops, stops[g->count - 1] - stops[0], backdrop)
+                                          : gradient_stop(g->colors[g->count - 1], backdrop);
+                else row[x] = gradient_color(g, stops, t, backdrop);
                 if (++u == w) u = 0;
             }
             if (++v == h) v = 0;
