@@ -1329,37 +1329,32 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
     replacement *values = arguments ? js_reserve(p, arguments, sizeof(*values), offset) : NULL;
     if (arguments && !values) return false;
     bool ok = false;
+    /* Convert every argument before token validation, as the DOMString
+     * arguments are converted before the DOMTokenList operation runs. */
+    for (size_t a = 0; a < arguments; ++a) {
+        js_value token;
+        if (!js_property_key(p, args[a], offset, &token)) goto done;
+        bool copied = copy_string(p, &values[a], token.string, offset);
+        js_release(p, token);
+        if (!copied) goto done;
+    }
     /* DOMTokenList.replace checks both empty tokens before whitespace. */
-    if (replace) {
-        for (size_t a = 0; a < 2; ++a) {
-            if (args[a].kind != SB_SCRIPT_STRING) {
-                js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a string token");
-                goto done;
-            }
-            if (!args[a].string->length) {
-                js_raise(&p->s, SB_SCRIPT_SYNTAX, offset, "empty token");
-                goto done;
-            }
-        }
+    if (replace && (!values[0].bytes[0] || !values[1].bytes[0])) {
+        js_raise(&p->s, SB_SCRIPT_SYNTAX, offset, "empty token");
+        goto done;
     }
     for (size_t a = 0; a < arguments; ++a) {
-        if (!replace && args[a].kind != SB_SCRIPT_STRING) {
-            js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a string token");
-            goto done;
-        }
-        const js_string *s = args[a].string;
-        if (!replace && !contains && !s->length) {
+        if (!replace && !contains && !values[a].bytes[0]) {
             js_raise(&p->s, SB_SCRIPT_SYNTAX, offset, "empty token");
             goto done;
         }
-        for (size_t i = 0; i < s->length; ++i) {
+        for (size_t i = 0; values[a].bytes[i]; ++i) {
             if (!(i % 64) && !js_step(&p->s, offset)) goto done;
-            if (!contains && class_space(s->units[i])) {
+            if (!contains && class_space((unsigned char)values[a].bytes[i])) {
                 js_raise(&p->s, SB_SCRIPT_INVALID_CHARACTER, offset, "whitespace in token");
                 goto done;
             }
         }
-        if (!copy_string(p, &values[a], s, offset)) goto done;
     }
     /* Polls above can invalidate a document; a successful poll preserves it. */
     node = &document(p)->nodes[index];

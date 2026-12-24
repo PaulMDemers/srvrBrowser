@@ -144,5 +144,9 @@ int main(void) {
         "saved[0].classList.value=null;saved[1].classList.value=null;"
         "if(saved[0].className!=='null')return false;"
         "saved[0].classList.add('item','initial');saved[1].classList.add('item','initial');");
+    run("token primitive", "saved[0].classList.remove('initial');saved[1].classList.remove('initial');"
+                           "saved[0].classList.add(true,'item','wide');saved[1].classList.add(true,'item','wide');",
+        "saved[0].classList.remove('wide');saved[1].classList.remove('wide');"
+        "saved[0].classList.add(null,'item','initial');saved[1].classList.add(null,'item','initial');");
     return 0;
 }
