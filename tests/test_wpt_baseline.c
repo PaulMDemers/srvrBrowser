@@ -336,7 +336,21 @@ static void padded_columns(const pair *p, const uint32_t *reference, int height)
     {"css/css-conditional/at-supports-" name ".html", "css/css-conditional/at-supports-001-ref.html", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 
+#define CASCADE_GREEN(name) \
+    {"css/css-cascade/" name ".html", \
+     "css/css-cascade/reference/ref-filled-green-100px-square.xht", PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
+
 static const pair cases[] = {
+    CASCADE_GREEN("revert-layer-001"),
+    CASCADE_GREEN("revert-layer-002"),
+    CASCADE_GREEN("revert-layer-003"),
+    CASCADE_GREEN("revert-layer-005"),
+    CASCADE_GREEN("revert-layer-006"),
+    CASCADE_GREEN("revert-layer-007"),
+    CASCADE_GREEN("revert-layer-009"),
+    CASCADE_GREEN("revert-layer-012"),
+    CASCADE_GREEN("revert-val-001"),
+    CASCADE_GREEN("revert-val-002"),
     SUPPORTS("001"), SUPPORTS("002"), SUPPORTS("003"), SUPPORTS("007"),
     SUPPORTS("010"), SUPPORTS("016"), SUPPORTS("038"), SUPPORTS("039"),
     SUPPORTS("selector-001"), SUPPORTS("selector-003"), SUPPORTS("selector-004"),

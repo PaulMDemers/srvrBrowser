@@ -431,6 +431,57 @@ static void wpt_variable_fallback(const char *directory) {
     sb_view_destroy(view);
 }
 
+/* Native checks of three pinned origin-default reftests and the initial,
+ * changed, and restored states of the original script-driven WPT case. */
+static void wpt_origin(const char *directory) {
+    const char *files[] = {"revert-layer-006.html", "revert-val-001.html", "revert-val-002.html", "revert-val-004.html"};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) {
+        char path[2048], html[4096];
+        int n = snprintf(path, sizeof path, "%s/%s", directory, files[i]);
+        assert(n > 0 && (size_t)n < sizeof path);
+        FILE *file = fopen(path, "rb");
+        assert(file);
+        size_t length = fread(html, 1, sizeof html, file);
+        assert(feof(file) && !ferror(file));
+        fclose(file);
+        sb_view *view = sb_srvrui_create(NULL);
+        assert(view && !sb_view_load_html(view, html, length) && !sb_view_layout(view, 400));
+        size_t outer = 0, inner = 0;
+        for (size_t j = 0; j < view->doc.count; ++j) {
+            if (!strcmp(view->doc.nodes[j].id, "outer")) outer = j;
+            if (!strcmp(view->doc.nodes[j].id, i == 3 ? "div" : "inner")) inner = j;
+        }
+        assert(inner);
+        if (i == 3) {
+            assert(view->doc.nodes[inner].style.display == SB_INLINE);
+            assert(!sb_document_update(view, inner, "revert", NULL));
+            assert(view->doc.nodes[inner].style.display == SB_BLOCK);
+            assert(!sb_document_update(view, inner, "", NULL));
+            assert(view->doc.nodes[inner].style.display == SB_INLINE);
+        } else {
+            assert(outer && view->doc.nodes[inner].style.display == SB_BLOCK);
+            const sb_command *fill = NULL;
+            for (size_t j = 0; j < view->layout.count; ++j)
+                if (view->layout.commands[j].op == SB_FILL && view->layout.commands[j].node == outer)
+                    fill = &view->layout.commands[j];
+            assert(fill && fill->w == 100 && fill->h == 100 && fill->y + 100 < 400);
+            for (int density = 1; density <= 2; ++density) {
+                int stride = 400 * density;
+                uint32_t *pixels = calloc((size_t)stride * 400 * density, sizeof *pixels);
+                assert(pixels);
+                struct desk_canvas canvas;
+                assert(!desk_canvas_init_scaled(&canvas, pixels, 400, 400, stride, density));
+                assert(!sb_srvrui_paint(view, &canvas, (struct desk_rect){0,0,400,400}, 0));
+                for (int y = 0; y < 100 * density; ++y)
+                    for (int x = 0; x < 100 * density; ++x)
+                        assert(pixels[(size_t)(fill->y * density + y) * stride + fill->x * density + x] == 0x008000);
+                free(pixels);
+            }
+        }
+        sb_view_destroy(view);
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     for (size_t i = 0; i < sizeof samples / sizeof samples[0]; ++i) {
@@ -460,4 +511,5 @@ int main(int argc, char **argv) {
     class_change();
     wpt(argv[1]);
     wpt_variable_fallback(argv[1]);
+    wpt_origin(argv[1]);
 }
