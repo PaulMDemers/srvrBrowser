@@ -30,6 +30,7 @@ const char *sb_script_status_name(sb_script_status status) {
         case SB_SCRIPT_INVALID: return "InvalidArgument";
         case SB_SCRIPT_UNCAUGHT: return "UncaughtException";
         case SB_SCRIPT_INVALID_CHARACTER: return "InvalidCharacterError";
+        case SB_SCRIPT_RANGE: return "RangeError";
     }
     return "Unknown";
 }
