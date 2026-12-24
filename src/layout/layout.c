@@ -3405,6 +3405,64 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         if (!content_min && maximum > c->max) c->max = maximum;
         if (c->max < c->min) c->max = c->min;
     }
+    /* Resolve a definite two-column span after all single-track items.
+     * This bounded case has only auto tracks: each receives half of any
+     * unmet contribution, with the gutter counted once. Collect the largest
+     * increase before applying it so source order cannot affect the result.
+     * Other spanning track combinations retain their existing behavior. */
+    if (numbered && !cells && axis->count == 2 && !s->gap_percent &&
+        grid_track_value(-axis->leading, s->grid_columns, s->grid_count,
+                         s->grid_auto_columns, s->grid_auto_column_count) == SB_GRID_AUTO &&
+        grid_track_value(1 - axis->leading, s->grid_columns, s->grid_count,
+                         s->grid_auto_columns, s->grid_auto_column_count) == SB_GRID_AUTO) {
+        int increase_min = 0, span_max = 0;
+        int gap = sb_scaled(f->layout, s->gap);
+        for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+            size_t i = item_node(f, pos);
+            const sb_node *n = &f->doc->nodes[i];
+            grid_range x, y;
+            if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE ||
+                !grid_ranges(s, &n->style, &x, &y) ||
+                x.first != -axis->leading || x.limit != 2 - axis->leading) continue;
+            int extra, base, preferred, minimum, maximum;
+            if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, &preferred) ||
+                nonnegative_size(f->layout, (int64_t)base + extra, &minimum) ||
+                nonnegative_size(f->layout, (int64_t)preferred + extra, &maximum)) return -1;
+            int64_t min_deficit = (int64_t)minimum - gap - axis->contributions[0].min - axis->contributions[1].min;
+            if (min_deficit > increase_min) increase_min = (int)min_deficit;
+            if (maximum > span_max) span_max = maximum;
+        }
+        /* First grow bases toward their existing limits, then share any
+         * remaining deficit beyond those limits (Grid 11.5.1). */
+        int room[2], added[2] = {0, 0}, remaining = increase_min;
+        for (int i = 0; i < 2; ++i)
+            room[i] = axis->contributions[i].max - axis->contributions[i].min;
+        while (remaining && (room[0] || room[1])) {
+            int count = (room[0] > 0) + (room[1] > 0);
+            int share = remaining / count, extra = remaining % count;
+            for (int i = 0; i < 2; ++i) if (room[i]) {
+                int amount = share + (extra > 0);
+                if (extra) --extra;
+                if (amount > room[i]) amount = room[i];
+                room[i] -= amount;
+                added[i] += amount;
+                remaining -= amount;
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            bounds *c = &axis->contributions[i];
+            if (nonnegative_size(f->layout, (int64_t)c->min + added[i] + remaining / 2 + (i < remaining % 2),
+                                 &c->min)) return -1;
+            if (c->max < c->min) c->max = c->min;
+        }
+        int64_t deficit = (int64_t)span_max - gap - axis->contributions[0].max - axis->contributions[1].max;
+        int increase_max = deficit > 0 ? (int)deficit : 0;
+        for (int i = 0; i < 2; ++i) {
+            bounds *c = &axis->contributions[i];
+            if (nonnegative_size(f->layout, (int64_t)c->max + increase_max / 2 + (i < increase_max % 2),
+                                 &c->max)) return -1;
+        }
+    }
     return 0;
 }
 

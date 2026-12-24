@@ -1,0 +1,85 @@
+#include "core/internal.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static sb_metrics measure(void *context, int size, const char *text) {
+    (void)context;
+    return (sb_metrics){(int)strlen(text) * 5, size, 0};
+}
+
+static const sb_command *fill(const sb_view *view, const char *id) {
+    for (size_t n = 0; n < view->doc.count; ++n)
+        if (!strcmp(view->doc.nodes[n].id, id))
+            for (size_t i = 0; i < view->layout.count; ++i)
+                if (view->layout.commands[i].node == n && view->layout.commands[i].op == SB_FILL)
+                    return &view->layout.commands[i];
+    assert(!"missing fill");
+    return NULL;
+}
+
+static void check(int width, int reverse, const char *tracks, int gap,
+                  int expected, int second, int second_zoom) {
+    const char *a = "<div style='grid-row:1;grid-column:1;width:40px'></div>";
+    const char *b = "<div style='grid-row:1;grid-column:2;width:60px'></div>";
+    char span[160], html[2048];
+    snprintf(span, sizeof span, "<div style='grid-row:2;grid-column:1 / 3;width:%dpx'></div>", width);
+    snprintf(html, sizeof html,
+             "<style>body{margin:0}.grid{display:grid;width:max-content;grid-template-columns:%s;"
+             "grid-template-rows:10px 10px 10px;column-gap:%dpx;background:#eee}</style>"
+             "<div id=g class=grid>%s%s%s"
+             "<div id=l style='grid-row:3;grid-column:1;background:red'></div>"
+             "<div id=r style='grid-row:3;grid-column:2;background:blue'></div></div>",
+             tracks, gap, reverse ? span : a, b, reverse ? a : span);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    for (int zoom = 1; zoom <= 2; ++zoom) {
+        assert(!sb_view_set_zoom(view, zoom * 100));
+        int got = fill(view, "g")->w, position = fill(view, "r")->x;
+        int expected_position = zoom == 1 ? second : second_zoom;
+        if (got != expected * zoom || position != expected_position)
+            fprintf(stderr, "span %d, tracks %s, gap %d, reverse %d, zoom %d: "
+                    "width %d expected %d, second %d expected %d\n",
+                    width, tracks, gap, reverse, zoom, got, expected * zoom, position, expected_position);
+        assert(got == expected * zoom && position == expected_position);
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_text(const char *sizing, int span, int expected, int first) {
+    char html[1536];
+    snprintf(html, sizeof html,
+             "<style>body{margin:0}.grid{display:grid;width:%s;"
+             "grid-template-columns:auto auto;grid-template-rows:10px 10px 10px;background:red}"
+             "</style><div id=g class=grid>"
+             "<div style='grid-row:1;grid-column:1'>aa aa aa aa aa</div>"
+             "<div style='grid-row:1;grid-column:2;width:20px'></div>"
+             "<div style='grid-row:2;grid-column:1 / 3;width:%dpx'></div>"
+             "<div id=l style='grid-row:3;grid-column:1;background:red'></div>"
+             "<div id=r style='grid-row:3;grid-column:2;background:blue'></div></div>",
+             sizing, span);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    /* First track min/max 10/70, second 20/20. The span grows the
+     * first track to its limit, then grows both beyond their limits. */
+    assert(fill(view, "g")->w == expected && fill(view, "r")->x == first);
+    sb_view_destroy(view);
+}
+
+int main(void) {
+    mixed_text("max-content", 90, 90, 70);
+    mixed_text("max-content", 100, 100, 75);
+    mixed_text("max-content", 108, 108, 79);
+    mixed_text("max-content", 140, 140, 95);
+    mixed_text("min-content", 100, 100, 75);
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        check(168, reverse, "auto auto", 8, 168, 78, 156);
+        check(208, reverse, "auto auto", 8, 208, 98, 196);
+        check(80, reverse, "auto auto", 8, 108, 48, 96);
+        check(101, reverse, "auto auto", 0, 101, 41, 81);
+        check(168, reverse, "40px 60px", 8, 108, 48, 96);
+        check(168, reverse, "40px minmax(0px,60px)", 8, 108, 48, 96);
+    }
+    puts("grid spanning contributions passed");
+    return 0;
+}
