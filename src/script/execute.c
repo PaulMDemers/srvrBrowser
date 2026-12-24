@@ -94,7 +94,7 @@ static bool invoke(program *p, const instruction *code) {
             result = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
         } else if ((callee.method >= JS_INTRINSIC_STRING_AT && callee.method <= JS_INTRINSIC_STRING_CONCAT) ||
                    callee.method == JS_INTRINSIC_STRING_REPEAT || callee.method == JS_INTRINSIC_STRING_IS_WELL_FORMED ||
-                   callee.method == JS_INTRINSIC_STRING_TO_WELL_FORMED) {
+                   callee.method == JS_INTRINSIC_STRING_TO_WELL_FORMED || callee.method == JS_INTRINSIC_STRING_SUBSTR) {
             if (!js_string_method(p, callee, caller->stack + base + 1, code->argc, code->offset, &result)) return false;
         } else if (callee.method == JS_INTRINSIC_ARRAY_PUSH || callee.method == JS_INTRINSIC_ARRAY_POP ||
                    callee.method == JS_INTRINSIC_ARRAY_INCLUDES || callee.method == JS_INTRINSIC_ARRAY_INDEX_OF ||

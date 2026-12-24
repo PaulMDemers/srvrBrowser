@@ -120,7 +120,8 @@ static bool string_extract(program *p, js_value callee, const js_value *args, si
                            size_t offset, js_value *out) {
     const js_string *text = callee.string;
     bool slice = callee.method == JS_INTRINSIC_STRING_SLICE;
-    bool range = slice || callee.method == JS_INTRINSIC_STRING_SUBSTRING;
+    bool substr = callee.method == JS_INTRINSIC_STRING_SUBSTR;
+    bool range = slice || substr || callee.method == JS_INTRINSIC_STRING_SUBSTRING;
     double first = 0, last = (double)text->length;
     if (argc && !string_extract_index(p, args[0], offset, &first)) return false;
     if (range && argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED &&
@@ -138,13 +139,18 @@ static bool string_extract(program *p, js_value callee, const js_value *args, si
         *out = (js_value){.kind = SB_SCRIPT_STRING, .string = result};
         return true;
     }
-    if (slice && first < 0) first += (double)text->length;
+    if ((slice || substr) && first < 0) first += (double)text->length;
     if (slice && last < 0) last += (double)text->length;
     if (first < 0) first = 0;
     else if (first > (double)text->length) first = (double)text->length;
+    if (substr) {
+        if (last < 0) last = 0;
+        if (last > (double)text->length - first) last = (double)text->length - first;
+        last += first;
+    }
     if (last < 0) last = 0;
     else if (last > (double)text->length) last = (double)text->length;
-    if (!slice && first > last) { double temp = first; first = last; last = temp; }
+    if (!slice && !substr && first > last) { double temp = first; first = last; last = temp; }
     size_t start = (size_t)first, end = (size_t)last;
     size_t length = end > start ? end - start : 0;
     js_string *result = js_create_string(p, length, offset);
@@ -562,7 +568,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         return string_trim(p, callee, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_SPLIT)
         return string_split(p, callee, args, argc, offset, out);
-    if (callee.method >= JS_INTRINSIC_STRING_SLICE && callee.method <= JS_INTRINSIC_STRING_CHAR_CODE_AT)
+    if ((callee.method >= JS_INTRINSIC_STRING_SLICE && callee.method <= JS_INTRINSIC_STRING_CHAR_CODE_AT) ||
+        callee.method == JS_INTRINSIC_STRING_SUBSTR)
         return string_extract(p, callee, args, argc, offset, out);
     double index = 0;
     if (argc) {

@@ -72,6 +72,12 @@ int main(void) {
     check("let s='abc';s.slice(-Infinity,Infinity)==='abc' && s.slice(Infinity)==='' && "
           "s.substring(Infinity,-Infinity)==='abc' && s.substring(NaN,undefined)==='abc';");
     check("let s='abc';s.slice('1',null)==='' && s.substring(true,'2')==='b' && s.slice(3/2,5/2)==='b';");
+    check("let s='abcde';s.substr(-3,2)==='cd' && s.substr(-Infinity,2)==='ab' && "
+          "s.substr(Infinity)==='' && s.substr(1,Infinity)==='bcde' && s.substr(1,-1)==='';");
+    check("let s='abcde';s['substr'](true,'2.9')==='bc' && s.substr(NaN,undefined)==='abcde' && "
+          "s.substr(3/2,5/2)==='bc' && s.substr(1,null)==='';");
+    check("let s='🌙x';s.substr(0,1)==='\\ud83c' && s.substr(1,1)==='\\udf19' && s.substr(-1)==='x';");
+    check("let f='abc'.substr;try{f(0);}catch(e){e.name==='TypeError';}");
     check("let s='🌙x';s.length===3 && s.slice(0,1)==='\\ud83c' && s.substring(1,2)==='\\udf19' && "
           "s.charAt(1)==='\\udf19' && s.charCodeAt(0)===55356 && s.charCodeAt(1)===57113;");
     check("let s='abc';s.charAt() === 'a' && s.charAt(-1)==='' && s.charAt(Infinity)==='' && "
@@ -93,6 +99,7 @@ int main(void) {
     sb_script_result_dispose(&result);
     budget("slice");
     budget("substring");
+    budget("substr");
     puts("string extraction passed");
     return 0;
 }

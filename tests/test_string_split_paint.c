@@ -240,6 +240,10 @@ int main(void) {
                       "saved[0].className=n;saved[1].className=n;",
         "let a=['item','initial'];a.sort();let n=a.join(' ');"
         "saved[0].className=n;saved[1].className=n;");
+    run("string substr", "let n='xxitem wideyy'.substr(2,9);"
+                         "saved[0].className=n;saved[1].className=n;",
+        "let n='xxitem initialyy'.substr(2,12);"
+        "saved[0].className=n;saved[1].className=n;");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"
