@@ -542,7 +542,7 @@ static bool calc_sum(calc_parser *p, int depth, calc_value *out) {
     }
 }
 
-static int calc_size(const char *s, bool vertical, int *out) {
+static int calc_size(const char *s, bool vertical, bool inset, int *out) {
     if (!css_word(&s, "calc") || *s != '(') return 0;
     calc_parser parser = {.s = s + 1};
     calc_value result;
@@ -553,13 +553,15 @@ static int calc_size(const char *s, bool vertical, int *out) {
     int pixels = (int)(result.pixels + (result.pixels < 0 ? -0.5 : 0.5));
     /* A zero percentage is still indefinite in an auto-height parent,
      * even if it cancels out or is added to an absolute length. */
-    if (!result.has_percent) *out = pixels > 0 ? pixels : INT_MIN;
+    if (!result.has_percent) *out = inset || pixels > 0 ? pixels : INT_MIN;
+    else if (inset && !pixels) *out = INSET_PERCENT_TAG + INSET_PERCENT_OFFSET + percent;
     else if (!pixels) {
         if (percent < 0) percent = 0;
         *out = vertical ? -(percent + 1) : width_percent_encoding(percent, INT_MIN);
     } else {
-        if (pixels < -SB_CALC_PX || pixels >= SB_CALC_PX) return 0;
-        *out = -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * SB_CALC_PX) + pixels + SB_CALC_PX);
+        int limit = inset ? SB_INSET_CALC_PX : SB_CALC_PX;
+        if (pixels < -limit || pixels >= limit) return 0;
+        *out = -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * limit) + pixels + limit);
     }
     return 1;
 }
@@ -1191,6 +1193,7 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop >= INSET_TOP && prop <= INSET_LEFT) {
+        if ((*s == 'c' || *s == 'C') && calc_size(s, false, true, out)) return 1;
         if (eq_ascii(s, "auto") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
             *out = INT_MIN; return 1;
         }
@@ -1222,7 +1225,7 @@ static int value(int prop, const char *s, int *out) {
     if (prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
         prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT) {
         bool vertical = prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT;
-        if ((*s == 'c' || *s == 'C') && calc_size(s, vertical, out)) return 1;
+        if ((*s == 'c' || *s == 'C') && calc_size(s, vertical, false, out)) return 1;
         int hundredths;
         if (nonnegative_percentage(s, &hundredths)) {
             if (vertical) *out = -(hundredths + 1);
@@ -3999,7 +4002,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 s->inset[side] = 0;
             } else {
                 s->inset_mask |= bit;
-                if (inset_percent_tagged(resolved_value)) {
+                /* Keep mixed offsets distinct from signed em/rem lengths. */
+                _Static_assert(SB_CALC_BASE + (2 * SB_CALC_PERCENT + 1) * (2 * SB_INSET_CALC_PX) < FONT_EM,
+                               "mixed inset overlaps font-relative lengths");
+                if (resolved_value <= -SB_CALC_BASE && resolved_value > -FONT_EM) {
+                    s->inset_percent |= bit;
+                    s->inset[side] = resolved_value;
+                } else if (inset_percent_tagged(resolved_value)) {
                     s->inset_percent |= bit;
                     s->inset[side] = resolved_value - INSET_PERCENT_TAG - INSET_PERCENT_OFFSET;
                 } else s->inset[side] = resolved_value;

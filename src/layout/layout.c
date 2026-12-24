@@ -197,13 +197,22 @@ static int constrained(int value, bounds limits) {
     if (value > limits.max) value = limits.max;
     return value < limits.min ? limits.min : value;
 }
+/* Resolve percentage-bearing offsets in 1/10000px. Only the absolute
+ * component needs zoom. Preserve both terms until final edge snapping. */
+static int64_t inset_exact(const sb_layout *l, int value, int basis) {
+    if (value > -SB_CALC_BASE) return (int64_t)basis * value;
+    int encoded = -value - SB_CALC_BASE;
+    int percent = encoded / (2 * SB_INSET_CALC_PX) - SB_CALC_PERCENT;
+    int px = encoded % (2 * SB_INSET_CALC_PX) - SB_INSET_CALC_PX;
+    return (int64_t)basis * percent + (int64_t)px * (l->zoom ? l->zoom : 100) * 100;
+}
 /* The percentage basis is already zoomed. Round the physical edge,
  * so a half pixel moves toward the greater coordinate even for right
  * and bottom insets, whose values are subtracted from that coordinate. */
 static int scaled_inset(sb_layout *l, const sb_style *s, unsigned side, int basis, int *result) {
     int value = s->inset[side];
     if (s->inset_percent & (1u << side)) {
-        int64_t n = (int64_t)basis * value;
+        int64_t n = inset_exact(l, value, basis);
         bool far = side == 1 || side == 2;
         int64_t rounded = n >= 0 ? (n + (far ? 4999 : 5000)) / 10000
                                  : (n - (far ? 5000 : 4999)) / 10000;
@@ -241,8 +250,9 @@ static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int64
     for (unsigned side = 0; side < 2; ++side) {
         unsigned i = side ? far : near;
         if (!(mask & (1u << i))) continue;
-        int64_t inset = (int64_t)basis * s->inset[i];
-        if (!(s->inset_percent & (1u << i))) {
+        int64_t inset;
+        if (s->inset_percent & (1u << i)) inset = inset_exact(l, s->inset[i], basis);
+        else {
             int px;
             if (scaled_inset(l, s, i, basis, &px)) return -1;
             inset = (int64_t)px * 10000;
@@ -250,6 +260,7 @@ static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int64
         if (side) end -= inset;
         else start = inset;
     }
+    if (first && last && end < start) end = start;
     bool center = first && last && s->margin[near] == SB_MARGIN_AUTO && s->margin[far] == SB_MARGIN_AUTO;
     bool trailing = last && (!first || s->margin[near] == SB_MARGIN_AUTO);
     if (!vertical && s->position != SB_ABSOLUTE) {
@@ -1685,23 +1696,24 @@ static int64_t centered_offset(int64_t spare) {
 /* Re-solve automatic margins after min/max constraints. A lone auto
  * start margin can absorb a deficit on either axis. With two auto
  * margins, inline overflow in LTR instead goes to the right margin. */
-static int64_t inset_margin(const sb_style *s, bool vertical, int basis,
+static int64_t inset_margin(const sb_layout *l, const sb_style *s, bool vertical, int basis,
                             int near_edge, int far_edge, int64_t spare) {
     unsigned start = vertical ? 0 : 3, end = vertical ? 2 : 1;
     if (s->margin[start] != SB_MARGIN_AUTO) return 0;
+    int64_t a = (s->inset_percent & (1u << start)) ?
+        inset_exact(l, s->inset[start], basis) - (int64_t)near_edge * 10000 : 0;
+    int64_t b = (s->inset_percent & (1u << end)) ?
+        inset_exact(l, s->inset[end], basis) - (int64_t)far_edge * 10000 : 0;
+    /* Keep the start edge when opposing insets cross. The end then
+     * coincides with the start, including its fractional residue. */
+    int64_t gap = (int64_t)basis - near_edge - far_edge;
+    if (gap * 10000 < a + b) {
+        spare -= gap;
+        b = -a;
+    }
     if (s->margin[end] != SB_MARGIN_AUTO) return spare;
     if (!vertical && spare <= 0) return 0;
-    int64_t offset = centered_offset(spare);
-    /* An odd span puts the center on a tie. Restore the fractional
-     * parts of percentage edges before deciding which way to snap. */
-    if (spare % 2 && s->inset_percent) {
-        int64_t a = (s->inset_percent & (1u << start)) ?
-            (int64_t)basis * s->inset[start] - (int64_t)near_edge * 10000 : 0;
-        int64_t b = (s->inset_percent & (1u << end)) ?
-            (int64_t)basis * s->inset[end] - (int64_t)far_edge * 10000 : 0;
-        if (a < b) --offset;
-    }
-    return offset;
+    return snap_edge(spare * 10000 + a - b);
 }
 /* Cumulative offsets distribute rounding error without changing the total. */
 static int justify_offset(sb_justify value, int spare, size_t count, size_t index) {
@@ -4562,14 +4574,14 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
                 dest_x = (int64_t)f.padding_x + left + ml;
                 if (ps->inset_mask & 2u) {
                     int64_t spare = (int64_t)f.padding_width - left - right - p->box.width - ml - mr;
-                    dest_x += inset_margin(ps, false, f.padding_width, left, right, spare);
+                    dest_x += inset_margin(l, ps, false, f.padding_width, left, right, spare);
                 }
             } else if (ps->inset_mask & 2u)
                 dest_x = (int64_t)f.padding_x + f.padding_width - right - mr - p->box.width;
             if (ps->inset_mask & 1u) {
                 dest_y = (int64_t)f.padding_y + top + mt;
                 if (ps->inset_mask & 4u)
-                    dest_y += inset_margin(ps, true, containing_height, top, bottom_offset, available - p->box.height);
+                    dest_y += inset_margin(l, ps, true, containing_height, top, bottom_offset, available - p->box.height);
             } else if (ps->inset_mask & 4u)
                 dest_y = (int64_t)f.padding_y + containing_height - bottom_offset - mb - p->box.height;
             else dest_y += mt;

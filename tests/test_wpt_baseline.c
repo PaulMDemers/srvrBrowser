@@ -1,5 +1,6 @@
 #include <srvr_browser/srvrui.h>
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,7 +102,43 @@ static void calc_height_bars(const pair *p, const uint32_t *ref, int height) {
             assert(ref[y * WIDTH + x] == (y < bottom ? 0x0000ff : 0xffffff));
     }
 }
+/* The horizontal cases share a reference. For an auto-height ancestor
+ * relative percentage offsets disappear, including mixed calculations. */
+static void calc_offsets(const pair *p, const uint32_t *ref, int height) {
+    const int left[] = {150, 50, 175, 55, 140, 70};
+    const int top[] = {50, 50, 75, 45, 40, 30};
+    bool horizontal = strstr(p->reference, "-left-") != NULL;
+    bool relative = strstr(p->reference, "-relative-") != NULL;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < WIDTH; ++x) {
+            bool blue = false;
+            if (horizontal && y < 18)
+                blue = x >= left[y / 3] && x < left[y / 3] + 100;
+            if (!horizontal && x < 36) {
+                int start = relative && x >= 21 ? 0 : top[(x / 3) % 6];
+                blue = y >= start && y < start + 10;
+            }
+            assert(ref[y * WIDTH + x] == (blue ? 0x0000ff : 0xffffff));
+        }
+    }
+}
 static const pair cases[] = {
+    {"css/css-values/calc-offsets-relative-left-1.html", "css/css-values/calc-offsets-relative-left-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
+    {"css/css-values/calc-offsets-relative-right-1.html", "css/css-values/calc-offsets-relative-left-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
+    {"css/css-values/calc-offsets-relative-top-1.html", "css/css-values/calc-offsets-relative-top-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
+    {"css/css-values/calc-offsets-relative-bottom-1.html", "css/css-values/calc-offsets-relative-top-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
+    {"css/css-values/calc-offsets-absolute-left-1.html", "css/css-values/calc-offsets-relative-left-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
+    {"css/css-values/calc-offsets-absolute-right-1.html", "css/css-values/calc-offsets-relative-left-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
+    {"css/css-values/calc-offsets-absolute-top-1.html", "css/css-values/calc-offsets-absolute-top-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
+    {"css/css-values/calc-offsets-absolute-bottom-1.html", "css/css-values/calc-offsets-absolute-top-1-ref.html",
+     PASS, NULL, calc_offsets, 0, 0, 0, 0},
     {"css/css-values/calc-max-height-block-1.html", "css/css-values/calc-max-height-block-1-ref.html",
      PASS, NULL, calc_height_bars, 0, 0, 0, 0},
     {"css/css-values/calc-width-block-1.html", "css/css-values/calc-width-block-1-ref.html",
