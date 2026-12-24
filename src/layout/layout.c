@@ -1303,6 +1303,29 @@ static int aspect_transfer(sb_layout *l, const sb_style *s, bool to_height,
     if (border) *out = content_limit(*out, dest_edges);
     return 0;
 }
+/* Resolve an automatic width before rounding a percentage height. Rounding
+ * the source first turns 50% of 25px at a 2:1 ratio into 26px instead of
+ * 25px. Forced sizes and offset-dependent spans use their actual geometry. */
+static int aspect_width(sb_layout *l, const sb_style *s, int source, int basis,
+                        int vertical, int horizontal, int *out) {
+    if (!percent_height(s->height) || basis < 0 || s->position == SB_ABSOLUTE)
+        return aspect_transfer(l, s, false, source, vertical, horizontal, out);
+    bounds limits;
+    if (height_bounds(l, s, basis, vertical, &limits)) return -1;
+    int64_t exact = size_exact(l, s->height, basis, true);
+    if (s->border_box) exact -= (int64_t)vertical * 10000;
+    if (exact > (int64_t)limits.max * 10000) exact = (int64_t)limits.max * 10000;
+    if (exact < (int64_t)limits.min * 10000) exact = (int64_t)limits.min * 10000;
+    bool border = s->border_box && !s->ratio_auto;
+    if (border) exact += (int64_t)vertical * 10000;
+    /* At most twice INT_MAX times 10,000 and a 16-bit numerator. */
+    int64_t divisor = (int64_t)s->ratio_height * 10000;
+    int64_t width = (exact * s->ratio_width + divisor / 2) / divisor;
+    if (width > INT_MAX) return error(l, "ratio dimensions overflow");
+    *out = border ? content_limit((int)width, horizontal) : (int)width;
+    return 0;
+}
+
 /* An explicit ratio overrides the decoded ratio. With the auto keyword
  * a loaded image retains its natural content-box ratio. */
 static int image_transfer(sb_layout *l, const sb_node *n, bool to_height, int source,
@@ -2177,7 +2200,7 @@ static int flex_ratio_widths(flow *f, const sb_style *s, int horizontal, int ver
         return -1;
     *minimum = constrained(*minimum, (bounds){lo, hi});
     if (size >= 0) {
-        if (aspect_transfer(f->layout, s, false, size, vertical, horizontal, preferred)) return -1;
+        if (aspect_width(f->layout, s, size, f->child_height, vertical, horizontal, preferred)) return -1;
         if (*minimum < *preferred) *minimum = *preferred;
     } else *preferred = constrained(*preferred, (bounds){lo, hi});
     return 0;
@@ -5473,7 +5496,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         if (resolved_width(l, style, style->width, percentage_basis, horizontal, &specified)) return -1;
         inner_width = style->border_box ? (specified > horizontal ? specified - horizontal : 0) : specified;
     } else if (style->ratio_width && f.child_height >= 0) {
-        if (aspect_transfer(l, style, false, f.child_height, vertical, horizontal, &inner_width)) return -1;
+        if (aspect_width(l, style, f.child_height, forced_content_height < 0 ? height_basis : -1,
+                         vertical, horizontal, &inner_width)) return -1;
     } else {
         int64_t remaining = (int64_t)width - ml - mr - (int64_t)horizontal;
         if (nonnegative_size(l, remaining, &inner_width)) return -1;
@@ -5488,7 +5512,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
              * height even when its ordinary content contribution is zero. */
             if (f.child_height >= 0) {
                 if (forced_content_width >= 0 &&
-                    aspect_transfer(l, style, false, f.child_height, vertical, horizontal, &inner_width)) return -1;
+                    aspect_width(l, style, f.child_height, forced_content_height < 0 ? height_basis : -1,
+                                 vertical, horizontal, &inner_width)) return -1;
                 if (!style->min_width && (!style->clip_overflow || style->overflow_clip_only)) {
                     int minimum = -1;
                     if (fit_auto_width(&f, node, 0, percentage_basis, &minimum)) return -1;

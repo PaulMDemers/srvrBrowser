@@ -50,6 +50,23 @@ static void check(sb_view *v, int row, int track, int width, int item, int child
     }
 }
 
+/* Transfer the unrounded percentage into the intrinsic column and painted
+ * width. The 12.5px source still paints as 13px at default zoom. */
+static void fractional(sb_view *v, const char *container, const char *style, int width, int twice_height) {
+    char html[512];
+    int n = snprintf(html, sizeof html, "<!doctype html><style>body{margin:0}</style>"
+        "<div style='height:25px;%s'><div style='height:50%%;aspect-ratio:2;background:red;%s'></div></div>",
+        container, style);
+    assert(n > 0 && (size_t)n < sizeof html);
+    assert(!sb_view_load_html(v, html, (size_t)n));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v, 100 * z) && !sb_view_layout(v, 240 * z));
+        const sb_command *child = fill(v, 0xff0000);
+        assert(child->w == width * z && child->h == (twice_height * z + 1) / 2);
+        if (strstr(container, "grid")) assert(fill(v, 0x008000)->w == width * z);
+    }
+}
+
 int main(void) {
     sb_view *view = sb_srvrui_create(NULL);
     assert(view);
@@ -58,6 +75,13 @@ int main(void) {
             for (int item = 0; item < 7; ++item)
                 for (int child = 0; child < 3; ++child)
                     for (int row = 0; row < 3; ++row) check(view, row, track, width, item, child);
+    fractional(view, "display:inline-grid;grid-template-columns:max-content;grid-template-rows:25px;background:green", "", 25, 25);
+    fractional(view, "display:flex", "", 25, 25);
+    fractional(view, "", "height:calc(50% + 1px)", 27, 27);
+    fractional(view, "", "box-sizing:border-box;padding:1px", 25, 25);
+    fractional(view, "", "box-sizing:border-box;padding:1px;aspect-ratio:auto 2", 23, 25);
+    fractional(view, "", "max-height:10px", 20, 20);
+    fractional(view, "", "max-height:10px;min-height:15px", 30, 30);
     sb_view_destroy(view);
     puts("630 grid ratio geometries matched at both zooms");
     return 0;
