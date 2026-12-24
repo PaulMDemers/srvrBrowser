@@ -3510,35 +3510,19 @@ static int list_kind(unsigned char kind) {
     return kind == TERM_IS || kind == TERM_WHERE || kind == TERM_NOT ||
            kind == TERM_HAS || filtered_kind(kind);
 }
-static bool selector_has_checked(const selector *sel) {
+enum { DEP_CHECKED = 1, DEP_VALIDITY = 2, DEP_PLACEHOLDER = 4 };
+static unsigned selector_dependencies(const selector *sel) {
+    unsigned dependencies = 0;
     for (int i = 0; i < sel->term_count; ++i) {
         const term *t = &sel->terms[i];
-        if (t->kind == TERM_CHECKED) return true;
+        if (t->kind == TERM_CHECKED) dependencies |= DEP_CHECKED;
+        else if (t->kind == TERM_VALID || t->kind == TERM_INVALID) dependencies |= DEP_VALIDITY;
+        else if (t->kind == TERM_PLACEHOLDER) dependencies |= DEP_PLACEHOLDER;
         if (list_kind(t->kind))
             for (const logical_branch *b = t->list->branches; b; b = b->next)
-                if (selector_has_checked(&b->sel)) return true;
+                dependencies |= selector_dependencies(&b->sel);
     }
-    return false;
-}
-static bool selector_has_validity(const selector *sel) {
-    for (int i = 0; i < sel->term_count; ++i) {
-        const term *t = &sel->terms[i];
-        if (t->kind == TERM_VALID || t->kind == TERM_INVALID) return true;
-        if (list_kind(t->kind))
-            for (const logical_branch *b = t->list->branches; b; b = b->next)
-                if (selector_has_validity(&b->sel)) return true;
-    }
-    return false;
-}
-static bool selector_has_placeholder(const selector *sel) {
-    for (int i = 0; i < sel->term_count; ++i) {
-        const term *t = &sel->terms[i];
-        if (t->kind == TERM_PLACEHOLDER) return true;
-        if (list_kind(t->kind))
-            for (const logical_branch *b = t->list->branches; b; b = b->next)
-                if (selector_has_placeholder(&b->sel)) return true;
-    }
-    return false;
+    return dependencies;
 }
 static relation_kind combinator(char c) {
     return c == '>' ? REL_CHILD : c == '+' ? REL_ADJACENT :
@@ -4006,9 +3990,10 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         if (selector_count < 0) return -1;
         if (selector_count) {
             for (int j = 0; j < selector_count; ++j) {
-                if (selector_has_checked(&selectors[j])) doc->has_checked = 1;
-                if (selector_has_validity(&selectors[j])) doc->has_validity = 1;
-                if (selector_has_placeholder(&selectors[j])) doc->has_placeholder = 1;
+                unsigned dependencies = selector_dependencies(&selectors[j]);
+                if (dependencies & DEP_CHECKED) doc->has_checked = 1;
+                if (dependencies & DEP_VALIDITY) doc->has_validity = 1;
+                if (dependencies & DEP_PLACEHOLDER) doc->has_placeholder = 1;
             }
             comments(open + 1);
             decl *ds = declarations(a, open + 1, &failed);

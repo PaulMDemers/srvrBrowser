@@ -234,6 +234,19 @@ static void syntax_and_budget(void) {
     sb_view_destroy(view);
 }
 
+static void nested_dependencies(void) {
+    const char html[] = "<style>@media (min-width:120px){"
+        ".scope:has(> input:is(:checked,:invalid,:placeholder-shown)){background:red}}</style>"
+        "<div class=scope><input placeholder=x><input type=checkbox></div>";
+    sb_view *view = page(html);
+    assert(!view->doc.has_checked && !view->doc.has_validity && !view->doc.has_placeholder);
+    assert(!sb_view_layout(view, 150));
+    assert(view->doc.has_checked && view->doc.has_validity && view->doc.has_placeholder);
+    assert(!sb_view_layout(view, 100));
+    assert(!view->doc.has_checked && !view->doc.has_validity && !view->doc.has_placeholder);
+    sb_view_destroy(view);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     wpt(argv[1]);
@@ -242,5 +255,6 @@ int main(int argc, char **argv) {
     media_changes();
     checkbox_rollback();
     syntax_and_budget();
+    nested_dependencies();
     puts("placeholder selector passed");
 }
