@@ -3272,6 +3272,32 @@ static bool font_metrics_value(char *text, int *size, int *line) {
     return false;
 }
 
+/* Recognize only a complete CSS identifier; decoding is confined to these
+ * two CSS-wide keywords and does not alter arbitrary property tokens. */
+static int rollback_name(const char *name, size_t length) {
+    const char *const words[] = {"revert-layer", "revert"};
+    for (int word = 0; word < 2; ++word) {
+        size_t i = 0, n = strlen(words[word]);
+        if (n != length) continue;
+        while (i < n && tolower((unsigned char)name[i]) == words[word][i]) ++i;
+        if (i == n) return word + 1;
+    }
+    return 0;
+}
+static int rollback_keyword(sb_arena *arena, const char *text) {
+    size_t length = strlen(text), cursor = 0, name_length;
+    if (arena->view->style_budget && memchr(text, '\\', length))
+        for (size_t i = 0; i < length; i += 64)
+            if (style_charge(arena->view, arena->view->style_budget)) return -1;
+    const char *name;
+    selector_trivia(text, length, &cursor, NULL);
+    int parsed = selector_name(arena, text, length, &cursor, &name, &name_length);
+    if (parsed < 0) return -1;
+    if (!parsed) return 0;
+    selector_trivia(text, length, &cursor, NULL);
+    return cursor == length ? rollback_name(name, name_length) : 0;
+}
+
 static decl *declarations(sb_arena *a, char *s, int *failed);
 
 /* Probe the existing pending-shorthand expansion to obtain its actual
@@ -3338,6 +3364,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     p = -2;
                 v = trim(v);
             }
+            int rollback = 0;
+            if (p >= 0 && (*v == '\\' || tolower((unsigned char)*v) == 'r')) {
+                rollback = rollback_keyword(a, v);
+                if (rollback < 0) { *failed = 1; return first; }
+            }
             if (name[0] == '-' && name[1] == '-' && name[2]) {
                 const char *q = name + 2;
                 while (*q && (ident(*q) || (unsigned char)*q >= 0x80)) ++q;
@@ -3370,7 +3401,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
-            } else if (eq_ascii(v, "revert-layer") || eq_ascii(v, "revert")) {
+            } else if (rollback) {
                 if (revert_declaration(a, &first, p, name, v, imp)) *failed = 1;
             } else if (p == ALL_SHORTHAND && (contains_var(v) || eq_ascii(v, "inherit") ||
                                                eq_ascii(v, "initial") || eq_ascii(v, "unset"))) {
@@ -6003,10 +6034,11 @@ static int custom_resolve(custom_context *ctx, custom_value *entry, int depth) {
         char keyword[CUSTOM_TEXT + 1];
         memcpy(keyword, buffer, used);
         keyword[used] = 0;
-        char *word = trim(keyword);
-        if (eq_ascii(word, "revert-layer") || eq_ascii(word, "revert")) {
+        int rollback = rollback_keyword(ctx->arena, keyword);
+        if (rollback < 0) return -1;
+        if (rollback) {
             for (int i = 0; i < ctx->roll_count; ++i) if (ctx->rolls[i].entry == entry && ctx->rolls[i].winner) {
-                if (eq_ascii(word, "revert")) revert_origin(&ctx->rolls[i].cutoff);
+                if (rollback == 2) revert_origin(&ctx->rolls[i].cutoff);
                 else revert_advance(&ctx->rolls[i].cutoff, ctx->rolls[i].selected.layer);
                 ctx->retry = true;
                 return -1;
@@ -6086,10 +6118,14 @@ static int custom_revert_compute(custom_context *ctx) {
             roll->entry->computed = NULL;
             roll->entry->cyclic = false;
             roll->entry->resolving = 0;
-            if (roll->winner && (eq_ascii(roll->entry->raw, "revert-layer") || eq_ascii(roll->entry->raw, "revert"))) {
-                if (eq_ascii(roll->entry->raw, "revert")) revert_origin(&roll->cutoff);
-                else revert_advance(&roll->cutoff, roll->selected.layer);
-                changed = true;
+            if (roll->winner) {
+                int rollback = rollback_keyword(&values, roll->entry->raw);
+                if (rollback < 0) goto done;
+                if (rollback) {
+                    if (rollback == 2) revert_origin(&roll->cutoff);
+                    else revert_advance(&roll->cutoff, roll->selected.layer);
+                    changed = true;
+                }
             }
         }
         if (changed) continue;
@@ -6226,47 +6262,59 @@ static int revert_winners(sb_document *doc, size_t node, rule *rules, decl *inli
             int expanded = custom_expand(custom, d->pending, d->pending + strlen(d->pending), buffer, &used, 0);
             if (expanded < 0) return -1;
             buffer[used] = 0;
-            char *word = trim(buffer);
-            if (expanded && (eq_ascii(word, "revert-layer") || eq_ascii(word, "revert"))) {
-                if (eq_ascii(word, "revert")) revert_origin(&cutoffs[p]);
-                else revert_advance(&cutoffs[p], selected[p].layer);
-                changed = true;
+            if (expanded) {
+                sb_arena probe = {.view = view};
+                int rollback = rollback_keyword(&probe, buffer);
+                sb_release(&probe);
+                if (rollback < 0) return -1;
+                if (rollback) {
+                    if (rollback == 2) revert_origin(&cutoffs[p]);
+                    else revert_advance(&cutoffs[p], selected[p].layer);
+                    changed = true;
+                }
             }
         }
         if (!changed) return 0;
     }
     return sb_fail(view, "CSS revert-layer work limit exceeded");
 }
-static int revert_hint(sb_view *view, sb_style_budget *budget, const char *s) {
-    const char keyword[] = "revert";
-    const char *start = s;
-    size_t next_charge = 0;
+static int revert_hint(sb_view *view, sb_style_budget *budget, const char *text) {
+    size_t length = strlen(text), next_charge = 0;
     char quote = 0;
     bool comment = false;
-    for (; *s; ++s) {
-        size_t scanned = (size_t)(s - start);
-        if (budget && scanned >= next_charge) {
+    for (size_t i = 0; i < length; ++i) {
+        if (budget && i >= next_charge) {
             if (style_charge(view, budget)) return -1;
-            next_charge = scanned + 64;
+            next_charge = i + 64;
         }
         if (comment) {
-            if (*s == '*' && s[1] == '/') { ++s; comment = false; }
+            if (text[i] == '*' && i + 1 < length && text[i + 1] == '/') { ++i; comment = false; }
             continue;
         }
-        if (*s == '\\' && s[1]) { ++s; continue; }
-        if (quote) { if (*s == quote) quote = 0; continue; }
-        if (*s == '\'' || *s == '"') { quote = *s; continue; }
-        if (*s == '/' && s[1] == '*') { ++s; comment = true; continue; }
-        if (s > start && (ident(s[-1]) || (unsigned char)s[-1] >= 0x80)) continue;
-        size_t i = 0;
-        while (keyword[i] && s[i] && ascii_lower((unsigned char)s[i]) == keyword[i]) ++i;
-        if (keyword[i]) continue;
-        const char *end = s + i;
-        if (end[0] == '-' && end[1] && end[2] && end[3] && end[4] && end[5] &&
-            ascii_lower((unsigned char)end[1]) == 'l' && ascii_lower((unsigned char)end[2]) == 'a' &&
-            ascii_lower((unsigned char)end[3]) == 'y' && ascii_lower((unsigned char)end[4]) == 'e' &&
-            ascii_lower((unsigned char)end[5]) == 'r') end += 6;
-        if (!ident(*end) && (unsigned char)*end < 0x80) return 1;
+        if (quote) {
+            if (text[i] == '\\' && i + 1 < length) ++i;
+            else if (text[i] == quote) quote = 0;
+            continue;
+        }
+        if (text[i] == '\'' || text[i] == '"') { quote = text[i]; continue; }
+        if (text[i] == '/' && i + 1 < length && text[i + 1] == '*') { ++i; comment = true; continue; }
+        if (i && (ident(text[i - 1]) || (unsigned char)text[i - 1] >= 0x80)) continue;
+        if (text[i] != '\\' && (unsigned char)text[i] < 0x80 && !ident_start(text + i, length - i)) continue;
+        sb_arena probe = {.view = view};
+        const char *name;
+        size_t cursor = i, name_length = 0;
+        int parsed = selector_name(&probe, text, length, &cursor, &name, &name_length);
+        int found = parsed > 0 ? rollback_name(name, name_length) : 0;
+        if (budget && cursor > i) {
+            while (next_charge < cursor) {
+                if (style_charge(view, budget)) { sb_release(&probe); return -1; }
+                next_charge += 64;
+            }
+        }
+        sb_release(&probe);
+        if (parsed < 0) return -1;
+        if (found) return 1;
+        if (cursor > i) i = cursor - 1;
     }
     return 0;
 }

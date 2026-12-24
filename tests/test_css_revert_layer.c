@@ -22,6 +22,19 @@ static const sample samples[] = {
     {"cycle", "@layer a,b;@layer a{.x{--v:green}}@layer b{.x{--v:var(--z,revert-layer);--z:var(--v)}}.x{color:var(--v,blue)}", "", 0x0000ff},
     {"all", "@layer a,b;@layer a{.x{color:green}}@layer b{.x{color:red;all:revert-layer}}", "", 0x008000},
     {"all-var", "@layer a,b;@layer a{.x{color:green}}@layer b{.x{color:red;all:var(--missing,revert-layer)}}", "", 0x008000},
+    {"escaped-direct", "@layer a,b;@layer a{.x{color:green}}@layer b{.x{color:red;color:\\72 evert-layer}}", "", 0x008000},
+    {"escaped-var", "@layer a,b;@layer a{.x{color:green}}@layer b{.x{color:var(--missing,\\72 evert-layer)}}", "", 0x008000},
+    {"escaped-custom", "@layer a,b;@layer a{.x{--v:green}}@layer b{.x{--v:\\72 evert-layer}}.x{color:var(--v,blue)}", "", 0x008000},
+    {"escaped-custom-var", "@layer a,b;@layer a{.x{--v:green}}@layer b{.x{--v:var(--missing,\\72 evert-layer)}}.x{color:var(--v,blue)}", "", 0x008000},
+    {"escaped-inline-important", "@layer a{.x{color:green!important}}", "color:\\72 evert-layer!important", 0x008000},
+    {"escaped-origin", "@layer a{.x{color:green}} .x{color:\\72 evert}", "", 0},
+    {"escaped-near-miss", ".x{color:green;color:\\72 evert-layerx}", "", 0x008000},
+    {"escaped-middle", "@layer a,b;@layer a{.x{color:green}}@layer b{.x{color:red;color:revert\\2d layer}}", "", 0x008000},
+    {"escaped-comment", "@layer a,b;@layer a{.x{color:green}}@layer b{.x{color:red;color:/**/\\72 evert-layer/**/}}", "", 0x008000},
+    {"escaped-quoted", ".x{--v:'\\72 evert-layer';color:var(--v,green)}", "", 0},
+    {"escaped-inline-var", "@layer a{.x{color:green!important}}", "color:var(--missing,\\72 evert-layer)!important", 0x008000},
+    {"escaped-supports", "@supports (color:\\72 evert-layer){.x{color:green}}", "", 0x008000},
+    {"escaped-shorthand", "@layer a,b;@layer a{.x{color:green}}@layer b{.x{color:red;all:\\72 evert-layer}}", "", 0x008000},
     {"origin-revert", "@layer a{.x{color:green}} .x{color:red;color:revert}", "", 0},
     {"all-var-origin", "@layer a{.x{color:green}} .x{color:red;all:var(--missing,revert)}", "", 0},
     {"custom-origin", "body{--v:blue}@layer a{.x{--v:green}}.x{--v:revert;color:var(--v)}", "", 0x0000ff},
@@ -287,7 +300,7 @@ static void live_and_budget(void) {
     const char html[] = "<style>body{margin:0}@layer a,b;"
         "@layer a{a{display:block;width:20px;height:20px;background:blue}}"
         "@layer b{a{width:40px;background:red} @media(width >= 120px){"
-        "a{width:revert-layer;background:revert-layer}}}</style><a id=box href='#go'>Go</a>";
+        "a{width:\\72 evert-layer;background:\\72 evert-layer}}}</style><a id=box href='#go'>Go</a>";
     sb_view *view = sb_srvrui_create(NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 100));
     size_t box = box_id(view);
