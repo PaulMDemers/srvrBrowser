@@ -13,9 +13,10 @@ static const sb_command *fill(const sb_view *view, uint32_t color) {
     return NULL;
 }
 
-/* A single implicit row stretches to 100px. In automatic columns the
+/* A fixed or stretched row supplies the height. In automatic columns the
  * child's preferred ratio feeds the parent's min-content contribution. */
-static void check(sb_view *v, int track, int width, int item, int child) {
+static void check(sb_view *v, int row, int track, int width, int item, int child) {
+    static const char *const rows[] = {"", "grid-template-rows:80%;", "grid-template-rows:120px;"};
     static const char *const tracks[] = {"", "grid-template-columns:auto;", "grid-template-columns:40px;",
         "grid-template-columns:min-content;", "grid-template-columns:max-content;"};
     static const char *const items[] = {
@@ -28,12 +29,13 @@ static void check(sb_view *v, int track, int width, int item, int child) {
     char html[512];
     int length = snprintf(html, sizeof html,
         "<!doctype html><style>body{margin:0}</style>"
-        "<div style='display:grid;width:%dpx;height:100px;justify-items:center;%s'>"
+        "<div style='display:grid;width:%dpx;height:100px;justify-items:center;%s%s'>"
         "<div style='%s;background:green'> <div style='%s;background:red'></div> </div></div>",
-        width, tracks[track], items[item], children[child]);
+        width, rows[row], tracks[track], items[item], children[child]);
     assert(length > 0 && (size_t)length < sizeof html);
     assert(!sb_view_load_html(v, html, (size_t)length));
-    int height = item == 1 ? 50 : item == 2 ? 80 : 100;
+    int basis = row == 0 ? 100 : row == 1 ? 80 : 120;
+    int height = item == 1 ? basis / 2 : item == 2 ? 80 : basis;
     int edges = item == 5 ? 12 : 0;
     int h = child == 2 ? 40 : (height - edges) / (child + 1);
     int w = (child ? 2 : 1) * h;
@@ -54,8 +56,9 @@ int main(void) {
     for (int track = 0; track < 5; ++track)
         for (int width = 0; width <= 180; width += 180)
             for (int item = 0; item < 7; ++item)
-                for (int child = 0; child < 3; ++child) check(view, track, width, item, child);
+                for (int child = 0; child < 3; ++child)
+                    for (int row = 0; row < 3; ++row) check(view, row, track, width, item, child);
     sb_view_destroy(view);
-    puts("210 grid ratio geometries matched at both zooms");
+    puts("630 grid ratio geometries matched at both zooms");
     return 0;
 }

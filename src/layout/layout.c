@@ -3103,12 +3103,12 @@ static int intrinsic_flex_rows(sb_layout *l, const int32_t *tracks, int count, c
     return 0;
 }
 
-/* Percentages use the inner container size before gaps. Only fr tracks
- * divide what remains after gaps and all fixed and percentage tracks. */
 static bool grid_intrinsic_minimum(int value) {
     return value == SB_GRID_MIN_CONTENT || value == SB_GRID_MAX_CONTENT;
 }
 
+/* Percentages use the inner container size before gaps. Only fr tracks
+ * divide what remains after gaps and all fixed and percentage tracks. */
 static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, const int32_t *minima,
                        int count, int basis, int64_t gap, sb_justify align,
                        const int32_t *pattern, int period, const int *measured) {
@@ -4812,10 +4812,9 @@ typedef struct {
 } grid_plan;
 
 /* Grid track sizing can depend on an item's resolved block size. For
- * one stretched implicit row with one item, a definite grid height is
- * already known. Resolve a direct ratio child's contribution against the
+ * a single definite row we can resolve a direct ratio child against the
  * item's content box, before distributing any spare inline space. */
-static int grid_ratio_content(flow *f, size_t node, grid_plan *plan) {
+static int grid_ratio_content(flow *f, size_t node, int row_height, grid_plan *plan) {
     const sb_node *item = &f->doc->nodes[node];
     const sb_style *s = &item->style;
     if (!item->first || s->width || intrinsic_width(s) || s->fit_content_width ||
@@ -4839,21 +4838,22 @@ static int grid_ratio_content(flow *f, size_t node, grid_plan *plan) {
         child = i;
     }
     if (!child) return 0;
+    flow inner = *f;
+    inner.width = 0;
+    inner.child_height = row_height;
     int padding[4], horizontal, vertical, height, margin[4];
     bounds limits;
     if (box_edges(f->layout, s, 0, padding, &horizontal, &vertical) ||
         box_margins(f->layout, s, 0, margin)) return -1;
-    if (has_height(s->height, f->child_height)) {
-        if (resolved_height(f->layout, s, s->height, f->child_height, vertical, &height) ||
-            height_bounds(f->layout, s, f->child_height, vertical, &limits)) return -1;
+    if (has_height(s->height, row_height)) {
+        if (resolved_height(f->layout, s, s->height, row_height, vertical, &height) ||
+            height_bounds(f->layout, s, row_height, vertical, &limits)) return -1;
         if (s->border_box) height = content_limit(height, vertical);
         height = constrained(height, limits);
     } else {
         if (item_alignment(&f->doc->nodes[f->block].style, s) != SB_ITEM_STRETCH) return 0;
-        if (stretched_cross_size(f, s, &height)) return -1;
+        if (stretched_cross_size(&inner, s, &height)) return -1;
     }
-    flow inner = *f;
-    inner.width = 0;
     inner.child_height = height;
     int extra, base, preferred, content, outer;
     if (flex_item_sizes(&inner, child, &extra, &base, NULL, NULL, &preferred) ||
@@ -4965,10 +4965,20 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
         grid_column_bases(f, container, lines, &plan->x, numbered, cells))
         return -1;
     plan->ratio_content = -1;
-    if (!numbered && !by_column && children_count == 1 && lines == 1 &&
-        !style->grid_row_count && !style->grid_auto_row_count &&
-        style->align_content == SB_JUSTIFY_STRETCH && f->child_height >= 0 &&
-        grid_ratio_content(f, only_item, plan)) return -1;
+    if (!numbered && !by_column && children_count == 1 && lines == 1) {
+        int row_height = f->child_height;
+        if (style->grid_row_count == 1 && !style->grid_row_min[0]) {
+            int track = style->grid_rows[0];
+            if (track != SB_GRID_AUTO && !flexible_track(track) &&
+                (track < SB_GRID_PERCENT || f->child_height >= 0)) {
+                int64_t extent = grid_length(f->layout, track, f->child_height);
+                if (nonnegative_size(f->layout, (extent + GRID_UNITS / 2) / GRID_UNITS,
+                                     &row_height)) return -1;
+            } else row_height = -1;
+        } else if (style->grid_row_count || style->grid_auto_row_count ||
+                   style->align_content != SB_JUSTIFY_STRETCH) row_height = -1;
+        if (row_height >= 0 && grid_ratio_content(f, only_item, row_height, plan)) return -1;
+    }
     plan->lines = lines;
     plan->children_count = children_count;
     plan->leading_rows = numbered ? -placed_rows.first : 0;
