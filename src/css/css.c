@@ -202,7 +202,7 @@ static bool pending_property(int p) {
            grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
 }
 enum { DISPLAY_FLEX = 4, DISPLAY_GRID = 5, DISPLAY_FLOW_ROOT = 6,
-       DISPLAY_INLINE_FLEX = 7, DISPLAY_INLINE_GRID = 8 };
+       DISPLAY_INLINE_FLEX = 7, DISPLAY_INLINE_GRID = 8, DISPLAY_INHERIT = 9 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SIZE_INHERIT = INT_MAX };
@@ -1038,6 +1038,36 @@ static int repeat_style(const char *s, int *out) {
     return 1;
 }
 
+/* CSS Display 3 accepts one outside and one inside keyword, in either
+ * order. Legacy spellings and CSS-wide keywords must stand alone. */
+static int display_value(const char *s, int *out) {
+    if (eq_ascii(s, "none")) *out = SB_NONE;
+    else if (eq_ascii(s, "inline-block")) *out = SB_INLINE_BLOCK;
+    else if (eq_ascii(s, "inline-flex")) *out = DISPLAY_INLINE_FLEX;
+    else if (eq_ascii(s, "inline-grid")) *out = DISPLAY_INLINE_GRID;
+    else if (eq_ascii(s, "inherit")) *out = DISPLAY_INHERIT;
+    else if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) *out = SB_INLINE;
+    else {
+        int outside = -1, inside = -1;
+        do {
+            if (outside < 0 && css_word(&s, "inline")) outside = SB_INLINE;
+            else if (outside < 0 && css_word(&s, "block")) outside = SB_BLOCK;
+            else if (inside < 0 && css_word(&s, "flow")) inside = SB_BLOCK;
+            else if (inside < 0 && css_word(&s, "flow-root")) inside = DISPLAY_FLOW_ROOT;
+            else if (inside < 0 && css_word(&s, "flex")) inside = DISPLAY_FLEX;
+            else if (inside < 0 && css_word(&s, "grid")) inside = DISPLAY_GRID;
+            else return 0;
+            if (*s && !ws(*s)) return 0;
+            while (ws(*s)) ++s;
+        } while (*s);
+        if (outside == SB_INLINE)
+            *out = inside == DISPLAY_FLEX ? DISPLAY_INLINE_FLEX : inside == DISPLAY_GRID ? DISPLAY_INLINE_GRID :
+                   inside == DISPLAY_FLOW_ROOT ? SB_INLINE_BLOCK : SB_INLINE;
+        else *out = inside < 0 ? SB_BLOCK : inside;
+    }
+    return 1;
+}
+
 static int value(int prop, const char *s, int *out) {
     if (prop == FLEX_GROW || prop == FLEX_SHRINK) {
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
@@ -1210,29 +1240,7 @@ static int value(int prop, const char *s, int *out) {
         *out = paint_color_value(n, 255 - alpha);
         return 1;
     }
-    if (prop == DISPLAY) {
-        if (eq_ascii(s, "block"))
-            *out = SB_BLOCK;
-        else if (eq_ascii(s, "inline"))
-            *out = SB_INLINE;
-        else if (eq_ascii(s, "inline-block"))
-            *out = SB_INLINE_BLOCK;
-        else if (eq_ascii(s, "none"))
-            *out = SB_NONE;
-        else if (eq_ascii(s, "flex"))
-            *out = DISPLAY_FLEX;
-        else if (eq_ascii(s, "grid"))
-            *out = DISPLAY_GRID;
-        else if (eq_ascii(s, "inline-flex"))
-            *out = DISPLAY_INLINE_FLEX;
-        else if (eq_ascii(s, "inline-grid"))
-            *out = DISPLAY_INLINE_GRID;
-        else if (eq_ascii(s, "flow-root"))
-            *out = DISPLAY_FLOW_ROOT;
-        else
-            return 0;
-        return 1;
-    }
+    if (prop == DISPLAY) return display_value(s, out);
     if (prop == VISIBILITY) {
         if (eq_ascii(s, "visible") || eq_ascii(s, "initial")) *out = 0;
         else if (eq_ascii(s, "hidden")) *out = 1;
@@ -4842,13 +4850,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             } else if (d->prop == VISIBILITY) {
                 if (!expanded || !value(VISIBILITY, text, &resolved_value)) resolved_value = -1;
             } else if (d->prop == DISPLAY) {
-                if (expanded && eq_ascii(text, "inherit") && parent)
-                    resolved_value = parent->grid ? (parent->display == SB_INLINE_BLOCK ? DISPLAY_INLINE_GRID : DISPLAY_GRID) :
-                                     parent->flex_row ? (parent->display == SB_INLINE_BLOCK ? DISPLAY_INLINE_FLEX : DISPLAY_FLEX) :
-                                     parent->flow_root ? DISPLAY_FLOW_ROOT : parent->display;
-                else if (!expanded || eq_ascii(text, "initial") || eq_ascii(text, "unset") ||
-                         eq_ascii(text, "inherit") || !value(DISPLAY, text, &resolved_value))
-                    resolved_value = SB_INLINE;
+                if (!expanded || !display_value(text, &resolved_value)) resolved_value = SB_INLINE;
             } else if (d->prop == GRID_AUTO_FLOW) {
                 if (!expanded || !grid_flow_value(text, &resolved_value)) resolved_value = 0;
             } else if (grid_line_property(d->prop)) {
@@ -4989,6 +4991,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                                : (sb_background_clip)d->value;
             break;
         case DISPLAY:
+            if (resolved_value == DISPLAY_INHERIT) {
+                if (!parent) resolved_value = SB_INLINE;
+                else if (parent->grid)
+                    resolved_value = parent->display == SB_INLINE_BLOCK ? DISPLAY_INLINE_GRID : DISPLAY_GRID;
+                else if (parent->flex_row)
+                    resolved_value = parent->display == SB_INLINE_BLOCK ? DISPLAY_INLINE_FLEX : DISPLAY_FLEX;
+                else resolved_value = parent->flow_root ? DISPLAY_FLOW_ROOT : parent->display;
+            }
             s->flex_row = resolved_value == DISPLAY_FLEX || resolved_value == DISPLAY_INLINE_FLEX;
             s->grid = resolved_value == DISPLAY_GRID || resolved_value == DISPLAY_INLINE_GRID;
             s->flow_root = resolved_value == DISPLAY_FLOW_ROOT;

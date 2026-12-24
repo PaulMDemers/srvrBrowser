@@ -280,13 +280,15 @@ static void item_boxes(void) {
         "a{display:var(--mode,inline-grid);grid-template-columns:auto auto;"
         "padding:0 6px;gap:4px;height:16px;align-items:center;background:red;"
         "vertical-align:top;flex-direction:row-reverse}.flex{--mode:inline-flex}"
+        ".paired{--mode:flex inline}.pairedgrid{--mode:inline grid}"
         "i,b{width:12px;height:8px;background:blue}b{height:12px;background:lime}</style>"
         "<a id=a href=a class=flex><i></i> <b></b></a><a id=b href=b><i></i><b></b></a>";
     sb_view *v = sb_srvrui_create(NULL);
     assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,80));
     size_t links[] = {find_node(v,"a"),find_node(v,"b")};
-    for (int state = 0; state < 3; ++state) {
-        if (state) assert(!sb_document_update(v,links[0],state == 1 ? "" : "flex",NULL));
+    const char *classes[] = {"flex","","paired","pairedgrid","flex"};
+    for (int state = 0; state < 5; ++state) {
+        if (state) assert(!sb_document_update(v,links[0],classes[state],NULL));
         for (int z = 1; z <= 2; ++z) for (int width = 79; width <= 80; ++width) {
             assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,width*z));
             for (int density = 1; density <= 2; ++density) {
@@ -300,7 +302,7 @@ static void item_boxes(void) {
                     int dx = x/scale%40, dy = y/scale%16;
                     int index = width == 80 ? col : row;
                     bool inside = width == 80 ? !row : !col;
-                    if (!index && state != 1) dx = 39-dx;
+                    if (!index && !(state % 2)) dx = 39-dx;
                     uint32_t expected = !inside ? 0xffff00 :
                         dx >= 6 && dx < 18 && dy >= 4 && dy < 12 ? 0x0000ff :
                         dx >= 22 && dx < 34 && dy >= 2 && dy < 14 ? 0x00ff00 : 0xff0000;

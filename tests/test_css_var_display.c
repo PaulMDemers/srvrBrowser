@@ -53,7 +53,43 @@ static void check_frame(sb_view *view, int mode, int zoom, int density) {
     free(pixels);
 }
 
+static void paired(void) {
+    const char page[] =
+        "<style>body{--outside:InLiNe;--inside:grid}"
+        "#a{display:inline flex}#b{display:grid inline}#c{display:flow-root inline}"
+        "#d{display:block flex}#e{display:GRID/**/block}#f{display:block flow-root}"
+        "#g{display:flow inline}#h{display:flow}#i{display:var(--outside) var(--inside)}"
+        "#j{display:block;display:initial}#k{display:flex;display:unset}"
+        "#l{display:block grid}#m{display:inherit}"
+        "#n{display:flex;display:inline block;display:grid flex;display:inline inline;"
+        "display:inline-block flow;display:block flex grid;display:flex,inline;display:none grid}"
+        "#o{display:grid;display:var(--outside) var(--outside)}"
+        "</style><div id=a></div><div id=b></div><div id=c></div><div id=d></div>"
+        "<div id=e></div><div id=f></div><div id=g></div><span id=h></span>"
+        "<div id=i></div><div id=j></div><div id=k></div><div id=l><div id=m></div></div>"
+        "<div id=n></div><div id=o></div>";
+    sb_view *view = sb_srvrui_create(NULL);
+    assert(view && !sb_view_load_html(view,page,strlen(page)) && !sb_view_layout(view,80));
+    display(view,"a",SB_INLINE_BLOCK,0,1);
+    display(view,"b",SB_INLINE_BLOCK,1,0);
+    display(view,"c",SB_INLINE_BLOCK,0,0);
+    display(view,"d",SB_BLOCK,0,1);
+    display(view,"e",SB_BLOCK,1,0);
+    display(view,"f",SB_BLOCK,0,0);
+    assert(view->doc.nodes[index_of(view,"f")].style.flow_root);
+    display(view,"g",SB_INLINE,0,0);
+    display(view,"h",SB_BLOCK,0,0);
+    display(view,"i",SB_INLINE_BLOCK,1,0);
+    display(view,"j",SB_INLINE,0,0);
+    display(view,"k",SB_INLINE,0,0);
+    display(view,"m",SB_BLOCK,1,0);
+    display(view,"n",SB_BLOCK,0,1);
+    display(view,"o",SB_INLINE,0,0);
+    sb_view_destroy(view);
+}
+
 int main(void) {
+    paired();
     const char html[] =
         "<style>body{--d:grid}#invalid{display:block;display:var(--missing)}"
         "#initial{display:block;display:var(--missing,initial)}"
