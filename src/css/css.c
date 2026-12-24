@@ -2770,7 +2770,10 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
     if (css_word(&p, "minmax") && *p == '(') {
         ++p;
         while (ws(*p)) ++p;
-        if (css_word(&p, "min-content")) *minimum = SB_GRID_MIN_CONTENT;
+        /* An fr track on its own is shorthand for minmax(auto, <flex>).
+         * Use the same zero tag for both spellings, distinct from 0px. */
+        if (css_word(&p, "auto")) *minimum = 0;
+        else if (css_word(&p, "min-content")) *minimum = SB_GRID_MIN_CONTENT;
         else if (css_word(&p, "max-content")) *minimum = SB_GRID_MAX_CONTENT;
         else if (!grid_fixed_track(&p, minimum)) return 0;
         while (ws(*p)) ++p;
@@ -2782,7 +2785,7 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
             p = end;
         } else {
             /* Percentage minima and maxima are not supported with fixed maxima. */
-            if (*minimum >= SB_GRID_PERCENT || !grid_fixed_track(&p, out) ||
+            if (!*minimum || *minimum >= SB_GRID_PERCENT || !grid_fixed_track(&p, out) ||
                 *out >= SB_GRID_PERCENT) return 0;
         }
         while (ws(*p)) ++p;

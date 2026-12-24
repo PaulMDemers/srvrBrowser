@@ -57,6 +57,7 @@ static void definite_tracks(void) {
     tracks("minmax(60px,1fr) minmax(20px,1fr) 1fr",100,4,3,pg,sg);
     const int pr[] = {0,30,60}, sr[] = {30,30,40};
     tracks("repeat(2,minmax(30px,1fr)) 2fr",100,0,3,pr,sr);
+    tracks("repeat(2,minmax(30px,1fr)) minmax(auto,2fr)",100,0,3,pr,sr);
     const int pz[] = {0,30}, sz[] = {30,70};
     tracks("minmax(30px,0fr) minmax(0px,1fr)",100,0,2,pz,sz);
     const int pp[] = {0,40}, sp[] = {40,15};
@@ -158,8 +159,45 @@ static void minimum_above_maximum(void) {
     sb_view_destroy(view);
 }
 
+/* Only 16px would remain after the gap and fixed track. A single
+ * item can raise a bare fr (or minmax(auto,1fr)) above that size. */
+static void automatic_minimum(void) {
+    static const struct { const char *style; int track; } cases[] = {
+        {"", 46}, {"overflow:clip", 46}, {"overflow:hidden", 16}, {"overflow:auto", 16},
+        {"min-width:0;min-height:0", 16}, {"min-width:23px;min-height:23px", 23},
+        {"max-width:25px;max-height:25px", 25}, {"padding:2px;border:1px solid red", 52},
+        {"width:60%;height:60%", 46}
+    };
+    for (int mode = 0; mode < 3; ++mode) {
+        const char *track = mode == 0 ? "1fr" : mode == 1 ? "minmax(auto,1fr)" : "minmax(0px,1fr)";
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+            char html[512];
+            int length = snprintf(html, sizeof html,
+                "<!doctype html><div style='display:grid;width:30px;height:30px;gap:4px;"
+                "grid-template-columns:%s 10px;grid-template-rows:%s 10px'>"
+                "<div id=a style='background:green;%s'><div style='width:46px;height:46px'></div></div>"
+                "<div></div><div></div><div id=b style='background:blue'></div></div>",
+                track, track, cases[i].style);
+            assert(length > 0 && (size_t)length < sizeof html);
+            sb_view *view = page(html);
+            for (int z = 1; z <= 2; ++z) {
+                assert(!sb_view_set_zoom(view, z * 100));
+                const sb_command *b = fill(view, "b");
+                int start = ((mode == 2 ? 16 : cases[i].track) + 4) * z;
+                assert(b->x == start && b->y == start && b->w == 10 * z && b->h == 10 * z);
+                if (strstr(cases[i].style, "60%")) {
+                    const sb_command *a = fill(view, "a");
+                    int expected = ((start - 4 * z) * 6 + 5) / 10;
+                    assert(a->w == expected && a->h == expected);
+                }
+            }
+            sb_view_destroy(view);
+        }
+    }
+}
+
 int main(void) {
     definite_tracks(); nested_and_intrinsic(); fractional_intrinsic_rows(); intrinsic_percentage_minima();
-    minimum_above_maximum();
+    minimum_above_maximum(); automatic_minimum();
     puts("grid minmax geometry passed"); return 0;
 }

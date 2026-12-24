@@ -9,6 +9,7 @@
 static const char html[] = "<style>body{margin:0;background:white}"
     ".grid{display:grid;width:100px;height:100px;grid-template-columns:20px 20% .5fr .5fr;"
     "grid-template-rows:repeat(2,.25fr);gap:4px;align-content:center;overflow:hidden;background:#eeeeee}"
+    ".grid.zero{grid-template-columns:20px 20% .5fr minmax(0px,.5fr)}"
     ".grid.wide{width:104px;height:104px}a{display:block}.last{width:40px}"
     ".a{background:#aa0000}.b{background:#0000aa}.c{background:#008800}.d{background:#aa5500}"
     ".e{background:#660099}.f{background:#007777}.g{background:#777700}.h{background:#555555}"
@@ -18,7 +19,9 @@ static const char html[] = "<style>body{margin:0;background:white}"
 static const char script[] = "function widen(){let n=document.querySelector('#grid');"
     "n.className='grid wide';return n.className==='grid wide';}"
     "function restore(){let n=document.querySelector('#grid');n.className='grid';"
-    "return n.className==='grid';}";
+    "return n.className==='grid';}"
+    "function zero(){document.querySelector('#grid').className='grid zero';return true;}"
+    "function zeroWide(){document.querySelector('#grid').className='grid zero wide';return true;}";
 static void stage(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     assert(sb_script_realm_call(realm, name, strlen(name), &result) == SB_SCRIPT_OK);
@@ -27,8 +30,9 @@ static void stage(sb_script_realm *realm, const char *name) {
 }
 /* Resolve percentage/fixed tracks before fr shares. Each .25fr row uses one
  * quarter of the remaining height; align-content centers the leftover space.
- * Last-column links extend past their tracks and are clipped by the grid. */
-static void check(sb_view *view, int wide, int zoom, int scale) {
+ * The last column freezes at 40px unless given an explicit zero floor.
+ * In the latter case its links overflow and are clipped by the grid. */
+static void check(sb_view *view, int wide, int zero, int zoom, int scale) {
     int width = 120*zoom, height = 120*zoom, w = (wide ? 104 : 100)*zoom;
     int h = w, gap = 4*zoom, fixed = 20*zoom;
     assert(!sb_view_set_zoom(view, zoom*100) && !sb_view_layout(view, width));
@@ -40,9 +44,9 @@ static void check(sb_view *view, int wide, int zoom, int scale) {
     assert(!desk_canvas_init_scaled(&canvas, pixels, width, height, stride, scale));
     assert(!sb_srvrui_paint(view, &canvas, (struct desk_rect){0,0,width,height}, 0));
     int start2_num = 10*(fixed+2*gap) + 2*w;
-    int end2_num = start2_num + 4*w - 5*fixed - 15*gap;
+    int end2_num = start2_num + 4*w - 5*fixed - 15*gap - (zero ? 0 : 200*zoom);
     int x0[] = {0, fixed+gap, (start2_num+5)/10, (end2_num+10*gap+5)/10};
-    int x1[] = {fixed, (5*(fixed+gap)+w+2)/5, (end2_num+5)/10, w};
+    int x1[] = {fixed, (5*(fixed+gap)+w+2)/5, (end2_num+5)/10, zero ? w : x0[3]+40*zoom};
     int y0[] = {(h-gap+2)/4, (h+gap+1)/2};
     int y1[] = {(h-gap+1)/2, (3*h+gap+2)/4};
     const uint32_t colors[] = {0xaa0000,0x0000aa,0x008800,0xaa5500,
@@ -70,9 +74,9 @@ static void check(sb_view *view, int wide, int zoom, int scale) {
     }
     free(pixels);
 }
-static void all_scales(sb_view *view, int wide) {
+static void all_scales(sb_view *view, int wide, int zero) {
     for (int zoom = 1; zoom <= 2; ++zoom)
-        for (int scale = 1; scale <= 2; ++scale) check(view, wide, zoom, scale);
+        for (int scale = 1; scale <= 2; ++scale) check(view, wide, zero, zoom, scale);
 }
 int main(void) {
     sb_view *view = sb_srvrui_create(NULL);
@@ -80,11 +84,17 @@ int main(void) {
     sb_script_realm *realm = NULL; sb_script_result result = {0};
     assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
     sb_script_result_dispose(&result);
-    all_scales(view, 0);
-    stage(realm, "widen"); check(view, 0, 1, 1);
-    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); all_scales(view, 1);
-    stage(realm, "restore"); check(view, 1, 1, 1);
-    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); all_scales(view, 0);
+    all_scales(view, 0, 0);
+    stage(realm, "widen"); check(view, 0, 0, 1, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); all_scales(view, 1, 0);
+    stage(realm, "restore"); check(view, 1, 0, 1, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); all_scales(view, 0, 0);
+    stage(realm, "zero"); check(view, 0, 0, 1, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); all_scales(view, 0, 1);
+    stage(realm, "zeroWide"); check(view, 0, 1, 1, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); all_scales(view, 1, 1);
+    stage(realm, "restore"); check(view, 1, 1, 1, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK); all_scales(view, 0, 0);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK); sb_view_destroy(view);
     puts("fractional grid fr pixels and hits passed"); return 0;
 }
