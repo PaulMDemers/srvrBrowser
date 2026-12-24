@@ -2207,14 +2207,9 @@ static int grid_line_value(char *text, int *out, bool *negative_line, bool wide)
     *out = (span || negative) ? -number : number;
     return 1;
 }
-static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, int imp) {
-    int lines[4] = {0, 0, 0, 0};
-    bool negatives[4] = {false, false, false, false};
-    const int area_props[4] = {GRID_ROW_START, GRID_COLUMN_START, GRID_ROW_END, GRID_COLUMN_END};
-    int axis_props[2] = {prop == GRID_ROW_SHORTHAND ? GRID_ROW_START : GRID_COLUMN_START,
-                         prop == GRID_ROW_SHORTHAND ? GRID_ROW_END : GRID_COLUMN_END};
-    const int *props = prop == GRID_AREA_SHORTHAND ? area_props : axis_props;
-    size_t limit = prop == GRID_AREA_SHORTHAND ? 4 : 2;
+static int grid_line_parts(char *text, size_t limit, int lines[4], bool negatives[4]) {
+    memset(lines, 0, 4 * sizeof *lines);
+    memset(negatives, 0, 4 * sizeof *negatives);
     char *slash = delimiter(text, "/");
     if (!*slash) {
         if (!grid_line_value(trim(text), &lines[0], &negatives[0], true)) return 0;
@@ -2232,6 +2227,16 @@ static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, 
             text = slash + 1;
         }
     }
+    return 1;
+}
+static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, int imp) {
+    int lines[4]; bool negatives[4];
+    const int area_props[4] = {GRID_ROW_START, GRID_COLUMN_START, GRID_ROW_END, GRID_COLUMN_END};
+    int axis_props[2] = {prop == GRID_ROW_SHORTHAND ? GRID_ROW_START : GRID_COLUMN_START,
+                         prop == GRID_ROW_SHORTHAND ? GRID_ROW_END : GRID_COLUMN_END};
+    const int *props = prop == GRID_AREA_SHORTHAND ? area_props : axis_props;
+    size_t limit = prop == GRID_AREA_SHORTHAND ? 4 : 2;
+    if (!grid_line_parts(text, limit, lines, negatives)) return 0;
     for (size_t i = 0; i < limit; ++i)
         if (set_grid_line(a, first, props[i], lines[i], imp, negatives[i])) return -1;
     return 0;
@@ -2300,6 +2305,12 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if ((p == GRID_ROW_SHORTHAND || p == GRID_COLUMN_SHORTHAND) && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                int first_property = p == GRID_ROW_SHORTHAND ? GRID_ROW_START : GRID_COLUMN_START;
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, first_property, imp, v, true) ||
+                                    set_pending(a, &first, first_property + 1, imp, v, true))) *failed = 1;
             } else if (p == GRID_TEMPLATE_SHORTHAND && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -3740,7 +3751,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 s->background_clip = resolved_value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                         : (sb_background_clip)resolved_value;
             } else if (grid_line_property(d->prop)) {
-                if (!expanded || !grid_line_value(text, &resolved_value, &resolved_negative, true)) {
+                int lines[4]; bool negatives[4];
+                if (expanded && d->pending_shorthand && grid_line_parts(text, 2, lines, negatives)) {
+                    int side = d->prop == GRID_ROW_END || d->prop == GRID_COLUMN_END;
+                    resolved_value = lines[side]; resolved_negative = negatives[side];
+                } else if (!expanded || d->pending_shorthand ||
+                           !grid_line_value(text, &resolved_value, &resolved_negative, true)) {
                     resolved_value = 0; resolved_negative = false;
                 }
             } else if (grid_template_property(d->prop) && d->pending_shorthand) {
