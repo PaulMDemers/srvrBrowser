@@ -3290,12 +3290,13 @@ static int selector_name(sb_arena *arena, const char *s, size_t len, size_t *cur
     *cursor = end;
     return 1;
 }
-static int parse_selector(sb_arena *, char *, size_t, selector *, int, int *, bool);
+static int parse_selector(sb_arena *, char *, size_t, selector *, int, int *, bool, bool);
 
 /* Parse each branch independently. Only ordinary syntax failures can be
  * forgiven. Resource limits and cancellation propagate through every list. */
 static int parse_selector_list(sb_arena *arena, char *s, size_t len, size_t *cursor,
-                               term *t, int depth, int *remaining, int *specificity, bool inside_has) {
+                               term *t, int depth, int *remaining, int *specificity, bool inside_has,
+                               bool query_eof) {
     bool relative = t->kind == TERM_HAS;
     if (relative && inside_has) return 0;
     if (depth == LOGICAL_DEPTH) return -1;
@@ -3308,7 +3309,13 @@ static int parse_selector_list(sb_arena *arena, char *s, size_t len, size_t *cur
     for (int count = 0; ; ++count) {
         if (count == SELECTOR_LIST) return -1;
         char *end = delimiter_mode(start, ",)", 1);
-        if (end >= s + len) return 0;
+        bool implicit_close = end >= s + len;
+        if (implicit_close) {
+            /* CSS Syntax closes a function at query EOF; stylesheet preludes
+             * have their own recovery and must not use this shortcut. */
+            if (!query_eof) return 0;
+            end = s + len;
+        }
         relation_kind anchor = REL_DESCENDANT;
         if (relative) {
             while (start < end && ws(*start)) ++start;
@@ -3317,7 +3324,7 @@ static int parse_selector_list(sb_arena *arena, char *s, size_t len, size_t *cur
         }
         selector child;
         int parsed = parse_selector(arena, start, (size_t)(end - start), &child,
-                                    depth + 1, remaining, inside_has || relative);
+                                    depth + 1, remaining, inside_has || relative, query_eof);
         if (parsed < 0 || (!parsed && t->kind != TERM_IS && t->kind != TERM_WHERE))
             return parsed;
         if (parsed) {
@@ -3330,8 +3337,8 @@ static int parse_selector_list(sb_arena *arena, char *s, size_t len, size_t *cur
             tail = &branch->next;
             if (child.specificity > best) best = child.specificity;
         }
-        if (*end == ')') {
-            *cursor = (size_t)(end - s) + 1;
+        if (implicit_close || *end == ')') {
+            *cursor = (size_t)(end - s) + (implicit_close ? 0 : 1);
             if (t->kind != TERM_WHERE) *specificity += best;
             return 1;
         }
@@ -3342,7 +3349,7 @@ static int parse_selector_list(sb_arena *arena, char *s, size_t len, size_t *cur
 /* The term budget spans all branches, keeping each specificity component
  * below the radix even when multiple logical selectors are chained. */
 static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
-                          int depth, int *remaining, bool inside_has) {
+                          int depth, int *remaining, bool inside_has, bool query_eof) {
     size_t i = 0;
     int ids = 0, classes = 0, types = 0, nested = 0;
     relation_kind relation = REL_DESCENDANT;
@@ -3461,7 +3468,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     term *t = &out->terms[out->term_count++];
                     t->kind = kind;
                     int parsed = parse_selector_list(arena, s, len, &i, t, depth, remaining,
-                                                     &nested, inside_has);
+                                                     &nested, inside_has, query_eof);
                     if (parsed <= 0) return parsed;
                     t->list->filter = formula;
                     continue;
@@ -3602,7 +3609,7 @@ static char *prelude_end(char *s) {
     return s;
 }
 /* Ordinary selector lists are unforgiving in both stylesheets and DOM calls. */
-static int parse_group(sb_arena *a, char *prelude, selector selectors[SELECTOR_LIST]) {
+static int parse_group(sb_arena *a, char *prelude, selector selectors[SELECTOR_LIST], bool query_eof) {
     int selector_count = 0, valid = 1;
     char *start = prelude;
     for (;;) {
@@ -3611,7 +3618,7 @@ static int parse_group(sb_arena *a, char *prelude, selector selectors[SELECTOR_L
             return sb_fail(a->view, "CSS selector limit exceeded");
         int remaining = SELECTOR_TERMS;
         int parsed = parse_selector(a, start, (size_t)(end - start), &selectors[selector_count],
-                                    0, &remaining, false);
+                                    0, &remaining, false, query_eof);
         if (parsed == -2) return -1;
         if (parsed < 0)
             return sb_fail(a->view, "CSS selector complexity exceeded");
@@ -3686,7 +3693,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         }
         *close = 0;
         selector selectors[SELECTOR_LIST];
-        int selector_count = parse_group(a, prelude, selectors);
+        int selector_count = parse_group(a, prelude, selectors, false);
         if (selector_count < 0) return -1;
         if (selector_count) {
             decl *ds = declarations(a, open + 1, &failed);
@@ -5270,7 +5277,7 @@ int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
     if (scope >= doc->count || !doc->nodes[scope].tag) return 0;
     comments(text);
     selector selectors[SELECTOR_LIST];
-    int count = parse_group(scratch, text, selectors);
+    int count = parse_group(scratch, text, selectors, true);
     if (count <= 0) return count;
     rule *rules = NULL;
     for (int j = count; j-- > 0;) {
