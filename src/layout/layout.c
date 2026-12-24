@@ -20,6 +20,8 @@ typedef struct {
     int width, height, edge_x, edge_y;
     int box_width, box_height, left, top;
     bool checkbox, field, choice, button;
+    sb_command *commands;
+    size_t count;
 } inline_image;
 struct fragment {
     fragment *next;
@@ -33,6 +35,7 @@ struct fragment {
 typedef struct {
     int x, y, width, height, natural_height, raw_height;
     size_t fill, clip, border_first;
+    int baseline;
 } block_geometry;
 /* A float is placed no higher than any previous float. On each side the
  * newest intersecting margin edge is the most restrictive one. Older
@@ -78,7 +81,8 @@ struct flow {
     int row_gap, column_gap;
     bool first_line;
     size_t block;
-    int strut_ascent, strut_descent;
+    int strut_ascent, strut_descent, last_baseline;
+    bool has_baseline;
     fragment *line, *line_last, *word, *word_last;
     int line_width, word_width, ascent, descent;
     bool pending_space, space_nowrap, space_after_word;
@@ -501,6 +505,7 @@ static int finish_border(sb_layout *l, size_t first, int width, int height, cons
     side[2].y = lower;
     return 0;
 }
+static int translate_commands(sb_layout *, size_t, size_t, int64_t, int64_t);
 static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offset) {
     const sb_node *n = &f->doc->nodes[p->node];
     int x, top, height, edge;
@@ -534,13 +539,22 @@ static int paint_fragment(flow *f, fragment *p, int line_y, int ascent, int offs
             signed_coordinate(f->layout, (int64_t)top + p->image->top, &by) ||
             signed_coordinate(f->layout, (int64_t)bx + p->image->edge_x, &ix) ||
             signed_coordinate(f->layout, (int64_t)by + p->image->edge_y, &iy)) return -1;
-        /* Empty inline blocks have no content command to carry a hit area.
-         * Preserve the full border box even for transparent or clipped paint. */
+        /* Preserve the border box as a hit area even for transparent or clipped paint. */
         if (n->style.display == SB_INLINE_BLOCK &&
             (!sb_paints_background(&n->style) || n->style.background_clip != SB_BACKGROUND_BORDER)) {
             if (emit_rect(f->layout, SB_FILL, bx, by, p->image->box_width, p->image->box_height,
                           0, p->node)) return -1;
             f->layout->commands[f->layout->count - 1].transparency = 255;
+        }
+        if (p->image->commands) {
+            size_t first = f->layout->count;
+            for (size_t j = 0; j < p->image->count; ++j) {
+                const sb_command *source = &p->image->commands[j];
+                sb_command *dest = sb_emit(f->layout, source->op);
+                if (!dest) return -1;
+                *dest = *source;
+            }
+            return translate_commands(f->layout, first, f->layout->count, x, top);
         }
         if (sb_paints_background(&n->style) && f->layout->canvas_source != p->node + 1) {
             size_t fill = f->layout->count;
@@ -630,6 +644,10 @@ static int flush_line(flow *f, bool force, bool last) {
         return -1;
     for (p = f->line; p; p = p->next)
         if (paint_fragment(f, p, f->y, f->ascent, offset)) return -1;
+    if (f->doc->nodes[f->block].style.display == SB_INLINE_BLOCK) {
+        if (signed_coordinate(f->layout, (int64_t)f->y + f->ascent, &f->last_baseline)) return -1;
+        f->has_baseline = true;
+    }
     if (signed_coordinate(f->layout, (int64_t)f->y + height, &f->y)) return -1;
     f->line = f->line_last = NULL;
     f->line_width = 0;
@@ -1486,6 +1504,40 @@ static int ordered_label(sb_layout *layout, const sb_node *item, int64_t *number
     *number += direction;
     return 0;
 }
+/* Lay out a single text child in its own formatting context. Keep the
+ * commands with its fragment until wrapping and baseline alignment determine
+ * the origin. No descendant layers or external command indices are possible. */
+static int inline_text_box(flow *f, size_t node) {
+    sb_layout *l = f->layout;
+    const sb_style *s = &f->doc->nodes[node].style;
+    int margin[4], bottom, width = -1;
+    block_geometry box;
+    if (flush_word(f) || box_margins(l, s, f->width, margin)) return -1;
+    if (!s->width && fit_auto_width(f, node, f->width, f->width, &width)) return -1;
+    size_t first = l->count;
+    if (block(l, f->doc, node, 0, f->width, 0, &bottom, NULL, 0, f->width,
+              f->child_height, width, -1, &box, NULL, f)) return -1;
+    fragment *p = sb_alloc(&l->arena, sizeof *p);
+    inline_image *image = sb_alloc(&l->arena, sizeof *image);
+    if (!p || !image) return -1;
+    image->left = box.x; image->top = box.y;
+    image->box_width = box.width; image->box_height = box.height;
+    image->count = l->count - first;
+    size_t bytes = image->count * sizeof *image->commands;
+    image->commands = sb_alloc(&l->arena, bytes);
+    if (!image->commands) return -1;
+    memcpy(image->commands, l->commands + first, bytes);
+    memset(l->commands + first, 0, bytes);
+    l->count = first;
+    p->image = image; p->node = node;
+    p->metrics.ascent = box.baseline;
+    if (snapshot_inline(f, false, &p->inline_above, &p->inline_below) ||
+        nonnegative_size(l, (int64_t)box.width + margin[3] + margin[1], &p->metrics.width) ||
+        signed_coordinate(l, (int64_t)(bottom > 0 ? bottom : 0) - box.baseline,
+                          &p->metrics.descent)) return -1;
+    f->word = f->word_last = p; f->word_width = p->metrics.width;
+    return flush_word(f);
+}
 static int children(flow *f, size_t node) {
     size_t i;
     const sb_node *parent = &f->doc->nodes[node];
@@ -1588,6 +1640,10 @@ static int children(flow *f, size_t node) {
                 if (flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             }
+        } else if (n->style.display == SB_INLINE_BLOCK && n->first) {
+            reset_break_state(f);
+            if (inline_text_box(f, i)) return -1;
+            reset_break_state(f);
         } else if (n->style.display == SB_INLINE_BLOCK || !strcmp(n->tag, "img")) {
             reset_break_state(f);
             if (n->style.display == SB_BLOCK) {
@@ -2987,7 +3043,8 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
         box_margins(f->layout, s, basis, margins)) return -1;
     int64_t available = s->max_content_width ? INT_MAX : s->min_content_width ? 0 :
                         (int64_t)track - edge - margins[1] - margins[3];
-    if (simple_intrinsic_text(f->doc, item)) {
+    if (simple_intrinsic_text(f->doc, item) ||
+        (s->display == SB_INLINE_BLOCK && !s->pre && !s->pre_line)) {
         int minimum, maximum;
         if (intrinsic_text_widths(f, item, &minimum, &maximum)) return -1;
         if (maximum <= available) *width = maximum;
@@ -2997,7 +3054,7 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
     const sb_node *child = &f->doc->nodes[item->first];
     if ((child->tag || child->next) && !s->flex_row && !s->grid) {
         int largest = 0, preferred = 0;
-        bool floats = false, blocks = false;
+        bool floats = false, blocks = false, atomic = false;
         for (size_t i = item->first; i; i = f->doc->nodes[i].next) {
             const sb_node *n = &f->doc->nodes[i];
             const sb_style *cs = &n->style;
@@ -3006,7 +3063,12 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
                 for (const char *t = n->text; *t; ++t) if (!whitespace((unsigned char)*t)) return 0;
                 continue;
             }
-            if (cs->display != SB_BLOCK || cs->flex ||
+            /* A single fixed inline block contributes its entire outer width.
+             * Sibling runs would require distinct min/max line measurements. */
+            if (atomic) return 0;
+            if (cs->display == SB_INLINE_BLOCK && cs->width && !n->first && !blocks && !floats)
+                atomic = true;
+            if ((!atomic && cs->display != SB_BLOCK) || cs->flex ||
                 cs->padding[1] < 0 || cs->padding[3] < 0 || cs->width < 0 ||
                 cs->max_width < 0 || (!cs->width && (!cs->min_width || !zero_intrinsic_content(f->doc, i))))
                 return 0;
@@ -4668,6 +4730,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     }
     if (add(l, inner_width, horizontal, &outer_width)) return -1;
     if (nonnegative_size(l, (int64_t)width - ml - mr - outer_width, &extra)) return -1;
+    if (style->display == SB_INLINE_BLOCK) extra = 0;
     if (style->margin[3] == SB_MARGIN_AUTO && style->margin[1] == SB_MARGIN_AUTO) ml += (int)centered_offset(extra);
     else if (style->margin[3] == SB_MARGIN_AUTO) ml += extra;
     /* Lay out off-page boxes at a nonnegative origin. Translate their
@@ -4749,7 +4812,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     bool document_box = !node || (!doc->nodes[node].parent && doc->nodes[node].tag &&
                                   !strcmp(doc->nodes[node].tag, "body"));
     l->commands[clip].overflow_visible = !style->clip_overflow &&
-        (document_box || style->visible_overflow || style->flex_row || style->grid);
+        (document_box || style->visible_overflow || style->flex_row || style->grid ||
+         style->display == SB_INLINE_BLOCK);
     l->commands[clip].clip_inset = style->clip_overflow ? border[0] : border[0] + padding[0];
     if (add(l, box_x, border[3], &f.padding_x) || add(l, box_y, border[0], &f.padding_y) ||
         add(l, inner_width, padding_width, &f.padding_width)) return -1;
@@ -4885,6 +4949,13 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         .height = end - box_y, .natural_height = natural_height,
         .raw_height = f.raw_height, .fill = fill, .clip = clip,
         .border_first = border_first};
+    /* CSS 2.2 §10.8.1 uses the last in-flow baseline unless clipped
+     * or empty, in which case the bottom margin edge is the baseline. */
+    if (geometry && style->display == SB_INLINE_BLOCK) {
+        geometry->baseline = *bottom;
+        if (!style->clip_overflow && f.has_baseline &&
+            signed_coordinate(l, (int64_t)f.last_baseline + dy, &geometry->baseline)) return -1;
+    }
     return 0;
 }
 /* Build selectable text from the DOM rather than visual lines. Soft wrapping
@@ -5008,6 +5079,11 @@ static int logical_children(text_builder *b, size_t node) {
         if (atomic || !strcmp(n->tag, "img")) {
             if (atomic || (n->pixels && n->image_width > 0 && n->image_height > 0)) {
                 if (logical_item(b, n->style.invisible)) return -1;
+                if (n->style.display == SB_INLINE_BLOCK && n->first) {
+                    b->inline_item = false;
+                    if (logical_children(b, i)) return -1;
+                    b->space = NO_SPACE; b->inline_item = true;
+                }
             } else if (n->alt && logical_text(b, n->alt, &n->style)) return -1;
         } else if (logical_children(b, i)) return -1;
         if (block) logical_block(b, &n->style);

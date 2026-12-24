@@ -34,6 +34,60 @@ js_string *js_create_string(program *p, size_t length, size_t offset) {
     return s;
 }
 
+/* Search positions and comparisons are in UTF-16 code units. */
+static bool string_search(program *p, js_value callee, const js_value *args, size_t argc,
+                          size_t offset, js_value *out) {
+    const js_string *text = callee.string;
+    js_value needle = {0};
+    js_value value = argc ? args[0] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    if (!js_property_key(p, value, offset, &needle)) return false;
+    double position = callee.method == JS_INTRINSIC_STRING_ENDS_WITH ? (double)text->length : 0;
+    bool ok = true, match = false;
+    if (argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED) {
+        switch (args[1].kind) {
+            case SB_SCRIPT_NUMBER: position = args[1].number; break;
+            case SB_SCRIPT_BOOLEAN: position = args[1].number != 0; break;
+            case SB_SCRIPT_NULL: position = 0; break;
+            case SB_SCRIPT_STRING:
+                ok = js_string_number(p, args[1].string, offset, &position);
+                break;
+            default:
+                ok = js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported position conversion");
+        }
+    }
+    if (!ok) goto done;
+    if (isnan(position) || position < 0) position = 0;
+    else if (position > (double)text->length) position = (double)text->length;
+    else position = trunc(position);
+    size_t at = (size_t)position;
+    size_t n = needle.string->length;
+    size_t last;
+    if (callee.method == JS_INTRINSIC_STRING_ENDS_WITH) {
+        if (n > at) goto done;
+        at -= n;
+        last = at;
+    } else {
+        if (n > text->length - at) goto done;
+        last = callee.method == JS_INTRINSIC_STRING_STARTS_WITH ? at : text->length - n;
+    }
+    for (;;) {
+        if (!js_step(&p->s, offset)) { ok = false; goto done; }
+        size_t i = 0;
+        while (i < n) {
+            if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { ok = false; goto done; }
+            if (text->units[at + i] != needle.string->units[i]) break;
+            ++i;
+        }
+        if (i == n) { match = true; break; }
+        if (at == last) break;
+        ++at;
+    }
+done:
+    js_release(p, needle);
+    if (ok) *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = match};
+    return ok;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -42,6 +96,9 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
     const js_string *text = callee.string;
     if (text->length > UINT64_C(9007199254740991))
         return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+    if (callee.method == JS_INTRINSIC_STRING_STARTS_WITH || callee.method == JS_INTRINSIC_STRING_ENDS_WITH ||
+        callee.method == JS_INTRINSIC_STRING_INCLUDES)
+        return string_search(p, callee, args, argc, offset, out);
     double index = 0;
     if (argc) {
         switch (args[0].kind) {

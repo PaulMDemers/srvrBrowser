@@ -305,7 +305,9 @@ static js_value array_method_value(unsigned method, js_value base, bool bind) {
 
 static unsigned string_method_key(const js_string *key) {
     static const struct { const char *name; unsigned method; } names[] = {
-        {"at", JS_INTRINSIC_STRING_AT}, {"codePointAt", JS_INTRINSIC_STRING_CODE_POINT_AT}
+        {"at", JS_INTRINSIC_STRING_AT}, {"codePointAt", JS_INTRINSIC_STRING_CODE_POINT_AT},
+        {"startsWith", JS_INTRINSIC_STRING_STARTS_WITH}, {"endsWith", JS_INTRINSIC_STRING_ENDS_WITH},
+        {"includes", JS_INTRINSIC_STRING_INCLUDES}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -813,7 +815,10 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
                 return true;
             }
             unsigned method = js_matches(p, at, length, "at") ? JS_INTRINSIC_STRING_AT :
-                              js_matches(p, at, length, "codePointAt") ? JS_INTRINSIC_STRING_CODE_POINT_AT : 0;
+                              js_matches(p, at, length, "codePointAt") ? JS_INTRINSIC_STRING_CODE_POINT_AT :
+                              js_matches(p, at, length, "startsWith") ? JS_INTRINSIC_STRING_STARTS_WITH :
+                              js_matches(p, at, length, "endsWith") ? JS_INTRINSIC_STRING_ENDS_WITH :
+                              js_matches(p, at, length, "includes") ? JS_INTRINSIC_STRING_INCLUDES : 0;
             if (method) {
                 *out = string_method_value(method, base, key->token == JS_LPAREN);
                 return true;

@@ -5545,10 +5545,11 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                                                  : box_relative(raw, s->font_size, box_root, 0);
                 }
             }
-            /* The atomic inline path currently handles empty, explicitly
-             * sized boxes. Preserve the ordinary fallback for other content. */
+            /* Plain text can form an independent line box. Descendant
+             * elements may require positioned layers or nested formatting. */
             if (s->display == SB_INLINE_BLOCK &&
-                (n->first || !s->width || !s->height || s->position != SB_STATIC ||
+                ((n->first && (doc->nodes[n->first].tag || doc->nodes[n->first].next)) ||
+                 s->position != SB_STATIC ||
                  !strcmp(n->tag, "img") || !strcmp(n->tag, "br") || sb_control_node(n)))
                 s->display = default_display;
             if (s->position == SB_ABSOLUTE) s->float_side = SB_FLOAT_NONE;

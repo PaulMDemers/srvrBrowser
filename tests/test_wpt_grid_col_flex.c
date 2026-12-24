@@ -8,7 +8,7 @@
  * 146d8da75992b51c71af28aedcd679e6bb26761c. Original fixture CSS and grid
  * element bytes are retained; grid.css support is narrowed below. Synthetic
  * scalable Ahem-equivalent metrics are used. The original inline-block div
- * uses this engine's fallback block display; this is not a full WPT run. */
+ * supplies a fixed intrinsic contribution. Only child geometry is checked. */
 static sb_metrics measure(void *ctx, int size, const char *text) {
     (void)ctx;
     return (sb_metrics){(int)strlen(text) * size, size, 0};

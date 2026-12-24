@@ -53,7 +53,85 @@ static void geometry(sb_view *v, int hidden, int width, int zoom, int density) {
     }
 }
 
+static sb_metrics measure(void *ctx, int size, const char *s) {
+    (void)ctx;
+    return (sb_metrics){(int)strlen(s) * size / 2, size * 4 / 5, size / 5};
+}
+static const sb_command *word(sb_view *v, const char *s) {
+    for (size_t i = 0; i < v->layout.count; ++i) {
+        const sb_command *c = &v->layout.commands[i];
+        if (c->op == SB_TEXT && !strcmp(c->text,s)) return c;
+    }
+    assert(!"missing word");
+    return NULL;
+}
+
+/* Baseline from the second line, or the bottom margin edge when clipped.
+ * The outer text moves down 5px in the clipped case. */
+static void text_box(void) {
+    const char html[] =
+        "<style>body{margin:0;font-size:10px;line-height:10px}"
+        "a{display:inline-block;padding:2px 3px;margin:1px auto;max-width:14px}"
+        ".clip{overflow:hidden}.wide{max-width:40px}</style>"
+        "X<a href=a id=box>  aa   bb </a>Y";
+    sb_view *v = sb_view_create(measure,NULL,NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,60));
+    size_t box = find_node(v,"box");
+    const char *classes[] = {"","clip","wide",""};
+    for (int i = 0; i < 4; ++i) {
+        if (i) assert(!sb_document_update(v,box,classes[i],NULL));
+        for (int z = 1; z <= 2; ++z) {
+            int right = i == 2 ? 36 : 25;
+            int outer = i == 2 ? 3 : i == 1 ? 18 : 13;
+            assert(!sb_view_set_zoom(v,z*100) && !sb_view_layout(v,z*60));
+            assert(!strcmp(sb_view_text(v),"Xaa bbY"));
+            const sb_command *x = word(v,"X"), *y = word(v,"Y");
+            const sb_command *a = word(v,"aa"), *b = word(v,"bb");
+            assert(x->x == 0 && x->y == outer*z && y->x == right*z && y->y == outer*z);
+            assert(a->x == 8*z && a->y == 3*z && a->text_offset == 1);
+            assert(b->x == (i == 2 ? 23 : 8)*z && b->y == (i == 2 ? 3 : 13)*z);
+            assert(b->text_offset == 4 && y->text_offset == 6);
+            assert(sb_view_link_at(v,5*z,z) == box && sb_view_link_at(v,right*z-1,z) == box);
+            assert(!sb_view_link_at(v,5*z,0) && !sb_view_link_at(v,right*z,z));
+        }
+    }
+    sb_view_destroy(v);
+}
+
+/* Width shrinks to the available space, then stops at the longest word.
+ * The empty box still contributes its padding and minimum width. */
+static void shrink(void) {
+    const char html[] =
+        "<style>body{margin:0;font-size:10px;line-height:10px}"
+        "a,i{display:inline-block;padding:2px;background:blue}i{min-width:6px}</style>"
+        "<a id=label>abc de</a><i id=empty></i>";
+    sb_view *v = sb_view_create(measure,NULL,NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)));
+    for (int w = 10; w <= 60; ++w) {
+        assert(!sb_view_layout(v,w));
+        int expected = w < 19 ? 19 : w > 34 ? 34 : w;
+        size_t label = find_node(v,"label"), empty = find_node(v,"empty");
+        int seen = 0;
+        for (size_t i = 0; i < v->layout.count; ++i) {
+            const sb_command *c = &v->layout.commands[i];
+            if (c->op != SB_FILL) continue;
+            if (c->node == label) {
+                assert(c->x == 0 && c->w == expected && c->h == (w < 34 ? 24 : 14));
+                ++seen;
+            }
+            if (c->node == empty) {
+                assert(c->x == (w < 44 ? 0 : 34) && c->w == 10 && c->h == 4);
+                ++seen;
+            }
+        }
+        assert(seen == 2);
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    text_box();
+    shrink();
     const char html[] =
         "<style>body{margin:0;background:yellow;line-height:0}"
         "#first{display:var(--box,inline-block);background:red;border:1px solid black;"
@@ -72,5 +150,5 @@ int main(void) {
         }
     }
     sb_view_destroy(v);
-    puts("empty inline-block sizing, wrapping and hit geometry passed");
+    puts("inline-block text, sizing, wrapping and hit geometry passed");
 }
