@@ -94,7 +94,8 @@ static bool invoke(program *p, const instruction *code) {
             result = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
         } else if (callee.method == JS_INTRINSIC_STRING_AT || callee.method == JS_INTRINSIC_STRING_CODE_POINT_AT ||
                    callee.method == JS_INTRINSIC_STRING_STARTS_WITH || callee.method == JS_INTRINSIC_STRING_ENDS_WITH ||
-                   callee.method == JS_INTRINSIC_STRING_INCLUDES) {
+                   callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
+                   callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF) {
             if (!js_string_method(p, callee, caller->stack + base + 1, code->argc, code->offset, &result)) return false;
         } else if (callee.method == JS_INTRINSIC_ARRAY_PUSH || callee.method == JS_INTRINSIC_ARRAY_POP ||
                    callee.method == JS_INTRINSIC_ARRAY_INCLUDES || callee.method == JS_INTRINSIC_ARRAY_INDEX_OF ||

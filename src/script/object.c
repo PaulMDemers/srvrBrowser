@@ -307,7 +307,8 @@ static unsigned string_method_key(const js_string *key) {
     static const struct { const char *name; unsigned method; } names[] = {
         {"at", JS_INTRINSIC_STRING_AT}, {"codePointAt", JS_INTRINSIC_STRING_CODE_POINT_AT},
         {"startsWith", JS_INTRINSIC_STRING_STARTS_WITH}, {"endsWith", JS_INTRINSIC_STRING_ENDS_WITH},
-        {"includes", JS_INTRINSIC_STRING_INCLUDES}
+        {"includes", JS_INTRINSIC_STRING_INCLUDES}, {"indexOf", JS_INTRINSIC_STRING_INDEX_OF},
+        {"lastIndexOf", JS_INTRINSIC_STRING_LAST_INDEX_OF}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -818,7 +819,9 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
                               js_matches(p, at, length, "codePointAt") ? JS_INTRINSIC_STRING_CODE_POINT_AT :
                               js_matches(p, at, length, "startsWith") ? JS_INTRINSIC_STRING_STARTS_WITH :
                               js_matches(p, at, length, "endsWith") ? JS_INTRINSIC_STRING_ENDS_WITH :
-                              js_matches(p, at, length, "includes") ? JS_INTRINSIC_STRING_INCLUDES : 0;
+                              js_matches(p, at, length, "includes") ? JS_INTRINSIC_STRING_INCLUDES :
+                              js_matches(p, at, length, "indexOf") ? JS_INTRINSIC_STRING_INDEX_OF :
+                              js_matches(p, at, length, "lastIndexOf") ? JS_INTRINSIC_STRING_LAST_INDEX_OF : 0;
             if (method) {
                 *out = string_method_value(method, base, key->token == JS_LPAREN);
                 return true;

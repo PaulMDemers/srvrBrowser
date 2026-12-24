@@ -41,8 +41,11 @@ static bool string_search(program *p, js_value callee, const js_value *args, siz
     js_value needle = {0};
     js_value value = argc ? args[0] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
     if (!js_property_key(p, value, offset, &needle)) return false;
-    double position = callee.method == JS_INTRINSIC_STRING_ENDS_WITH ? (double)text->length : 0;
+    bool reverse = callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF;
+    bool index_result = reverse || callee.method == JS_INTRINSIC_STRING_INDEX_OF;
+    double position = (callee.method == JS_INTRINSIC_STRING_ENDS_WITH || reverse) ? (double)text->length : 0;
     bool ok = true, match = false;
+    size_t found = 0;
     if (argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED) {
         switch (args[1].kind) {
             case SB_SCRIPT_NUMBER: position = args[1].number; break;
@@ -56,13 +59,18 @@ static bool string_search(program *p, js_value callee, const js_value *args, siz
         }
     }
     if (!ok) goto done;
-    if (isnan(position) || position < 0) position = 0;
+    if (isnan(position)) position = reverse ? (double)text->length : 0;
+    if (position < 0) position = 0;
     else if (position > (double)text->length) position = (double)text->length;
     else position = trunc(position);
     size_t at = (size_t)position;
     size_t n = needle.string->length;
     size_t last;
-    if (callee.method == JS_INTRINSIC_STRING_ENDS_WITH) {
+    if (reverse) {
+        if (n > text->length) goto done;
+        if (at > text->length - n) at = text->length - n;
+        last = 0;
+    } else if (callee.method == JS_INTRINSIC_STRING_ENDS_WITH) {
         if (n > at) goto done;
         at -= n;
         last = at;
@@ -78,13 +86,17 @@ static bool string_search(program *p, js_value callee, const js_value *args, siz
             if (text->units[at + i] != needle.string->units[i]) break;
             ++i;
         }
-        if (i == n) { match = true; break; }
+        if (i == n) { match = true; found = at; break; }
         if (at == last) break;
-        ++at;
+        if (reverse) --at;
+        else ++at;
     }
 done:
     js_release(p, needle);
-    if (ok) *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = match};
+    if (ok) {
+        if (index_result) *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = match ? (double)found : -1};
+        else *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = match};
+    }
     return ok;
 }
 
@@ -97,7 +109,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
     if (text->length > UINT64_C(9007199254740991))
         return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
     if (callee.method == JS_INTRINSIC_STRING_STARTS_WITH || callee.method == JS_INTRINSIC_STRING_ENDS_WITH ||
-        callee.method == JS_INTRINSIC_STRING_INCLUDES)
+        callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
+        callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF)
         return string_search(p, callee, args, argc, offset, out);
     double index = 0;
     if (argc) {
