@@ -3286,7 +3286,7 @@ static int rollback_name(const char *name, size_t length) {
 }
 static int rollback_keyword(sb_arena *arena, const char *text) {
     size_t length = strlen(text), cursor = 0, name_length;
-    if (arena->view->style_budget && memchr(text, '\\', length))
+    if (arena->view && arena->view->style_budget && memchr(text, '\\', length))
         for (size_t i = 0; i < length; i += 64)
             if (style_charge(arena->view, arena->view->style_budget)) return -1;
     const char *name;
