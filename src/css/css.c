@@ -2439,18 +2439,20 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
          * type or universal selector immediately after the vertical bar. */
         if (i + 1 < len && s[i] == '*' && s[i + 1] == '|') {
             i += 2;
-            if (i == len || (s[i] != '*' && !ident_start(s + i, len - i))) return 0;
+            if (i == len || (s[i] != '*' && s[i] != '\\' &&
+                (unsigned char)s[i] < 0x80 && !ident_start(s + i, len - i))) return 0;
         }
         if (s[i] == '*') {
             ++i;
             have_type = 1;
-        } else if (ident_start(s + i, len - i)) {
-            size_t start = i++;
-            while (i < len && ident(s[i]))
-                ++i;
+        } else if (s[i] == '\\' || (unsigned char)s[i] >= 0x80 || ident_start(s + i, len - i)) {
+            const char *name;
+            size_t length;
+            int parsed = selector_name(arena, s, len, &i, &name, &length);
+            if (parsed <= 0) return parsed;
             if (out->term_count == SELECTOR_TERMS)
                 return -1;
-            out->terms[out->term_count++] = (term){.kind = TERM_TYPE, .name = s + start, .length = i - start};
+            out->terms[out->term_count++] = (term){.kind = TERM_TYPE, .name = name, .length = length};
             ++types;
             have_type = 1;
         }
@@ -2986,7 +2988,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         const sb_css_position *position = state->positions ? &state->positions[index] : NULL;
         int matched;
         switch (t->kind) {
-        case TERM_TYPE: matched = term_equal(view, budget, node->tag, t, true); break;
+        case TERM_TYPE: matched = term_equal(view, budget, node->tag, t, !node->xml_attributes); break;
         case TERM_ID: matched = term_equal(view, budget, node->id, t, false); break;
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
