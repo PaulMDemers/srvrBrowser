@@ -313,7 +313,8 @@ static unsigned array_method_key(const js_string *key) {
         {"map", JS_INTRINSIC_ARRAY_MAP}, {"filter", JS_INTRINSIC_ARRAY_FILTER},
         {"some", JS_INTRINSIC_ARRAY_SOME}, {"every", JS_INTRINSIC_ARRAY_EVERY},
         {"find", JS_INTRINSIC_ARRAY_FIND}, {"findIndex", JS_INTRINSIC_ARRAY_FIND_INDEX},
-        {"findLast", JS_INTRINSIC_ARRAY_FIND_LAST}, {"findLastIndex", JS_INTRINSIC_ARRAY_FIND_LAST_INDEX}
+        {"findLast", JS_INTRINSIC_ARRAY_FIND_LAST}, {"findLastIndex", JS_INTRINSIC_ARRAY_FIND_LAST_INDEX},
+        {"reduce", JS_INTRINSIC_ARRAY_REDUCE}, {"reduceRight", JS_INTRINSIC_ARRAY_REDUCE_RIGHT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -1487,6 +1488,8 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "findIndex")) method = JS_INTRINSIC_ARRAY_FIND_INDEX;
         else if (js_matches(p, key->offset, key->name.length, "findLast")) method = JS_INTRINSIC_ARRAY_FIND_LAST;
         else if (js_matches(p, key->offset, key->name.length, "findLastIndex")) method = JS_INTRINSIC_ARRAY_FIND_LAST_INDEX;
+        else if (js_matches(p, key->offset, key->name.length, "reduce")) method = JS_INTRINSIC_ARRAY_REDUCE;
+        else if (js_matches(p, key->offset, key->name.length, "reduceRight")) method = JS_INTRINSIC_ARRAY_REDUCE_RIGHT;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

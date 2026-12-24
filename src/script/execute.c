@@ -10,7 +10,7 @@ typedef struct {
     uint32_t index, length, output_index;
     size_t offset;
     unsigned method;
-    bool waiting_callback;
+    bool waiting_callback, have_accumulator;
 } iteration_frame;
 
 bool js_raise(js_state *s, sb_script_status status, size_t offset, const char *message) {
@@ -80,13 +80,15 @@ static bool invoke(program *p, const instruction *code) {
             callee.method == JS_INTRINSIC_ARRAY_FILTER || callee.method == JS_INTRINSIC_ARRAY_SOME ||
             callee.method == JS_INTRINSIC_ARRAY_EVERY || callee.method == JS_INTRINSIC_ARRAY_FIND ||
             callee.method == JS_INTRINSIC_ARRAY_FIND_INDEX || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST ||
-            callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX) {
+            callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX || callee.method == JS_INTRINSIC_ARRAY_REDUCE ||
+            callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT) {
+            bool reduce = callee.method == JS_INTRINSIC_ARRAY_REDUCE || callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT;
             js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
             if (!callee.object_receiver || !js_is_array(array))
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid array receiver");
             if (!code->argc || caller->stack[base + 1].kind != SB_SCRIPT_FUNCTION)
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "callback is not callable");
-            if (code->argc > 1 && caller->stack[base + 2].kind != SB_SCRIPT_UNDEFINED)
+            if (!reduce && code->argc > 1 && caller->stack[base + 2].kind != SB_SCRIPT_UNDEFINED)
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported callback thisArg");
             /* A tagged frame is both a GC root and a continuation; callbacks
              * run in the main VM loop and unwind through ordinary frames. */
@@ -97,13 +99,15 @@ static bool invoke(program *p, const instruction *code) {
                          .frame_bytes = sizeof(*iteration), .pc = SIZE_MAX};
             iteration->method = callee.method;
             iteration->length = js_array_length(array);
-            if (callee.method == JS_INTRINSIC_ARRAY_FIND_LAST || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX)
+            if (callee.method == JS_INTRINSIC_ARRAY_FIND_LAST || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX ||
+                callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT)
                 iteration->index = iteration->length;
             iteration->offset = code->offset;
             p->active = f;
-            f->stack = js_reserve(p, 8, sizeof(*f->stack), code->offset);
+            size_t slots = reduce ? 9 : 8;
+            f->stack = js_reserve(p, slots, sizeof(*f->stack), code->offset);
             if (!f->stack) return false;
-            f->frame_bytes += 8 * sizeof(*f->stack);
+            f->frame_bytes += slots * sizeof(*f->stack);
             f->stack[0] = array;
             f->stack[1] = js_retain(caller->stack[base + 1]);
             f->top = 2;
@@ -113,7 +117,10 @@ static bool invoke(program *p, const instruction *code) {
                 if (iteration->method == JS_INTRINSIC_ARRAY_MAP &&
                     !js_array_literal_length(p, f->stack[2], iteration->length, code->offset)) return false;
             } else {
-                if (iteration->method == JS_INTRINSIC_ARRAY_SOME || iteration->method == JS_INTRINSIC_ARRAY_EVERY)
+                if (reduce && code->argc > 1) {
+                    f->stack[2] = js_retain(caller->stack[base + 2]);
+                    iteration->have_accumulator = true;
+                } else if (iteration->method == JS_INTRINSIC_ARRAY_SOME || iteration->method == JS_INTRINSIC_ARRAY_EVERY)
                     f->stack[2] = (js_value){.kind = SB_SCRIPT_BOOLEAN,
                                              .number = iteration->method == JS_INTRINSIC_ARRAY_EVERY};
                 else if (iteration->method == JS_INTRINSIC_ARRAY_FIND_INDEX ||
@@ -301,9 +308,19 @@ static bool execute(program *p) {
             iteration_frame *iteration = (iteration_frame *)f;
             size_t offset = iteration->offset;
             bool reverse = iteration->method == JS_INTRINSIC_ARRAY_FIND_LAST ||
-                           iteration->method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX;
+                           iteration->method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX ||
+                           iteration->method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT;
+            bool reduce = iteration->method == JS_INTRINSIC_ARRAY_REDUCE ||
+                          iteration->method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT;
             if (!js_step(&p->s, offset)) return false;
             if (iteration->waiting_callback) {
+                if (reduce) {
+                    js_release(p, f->stack[2]);
+                    f->stack[2] = f->stack[--f->top];
+                    f->stack[f->top] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+                    iteration->waiting_callback = false;
+                    continue;
+                }
                 bool truth = js_truthy(f->stack[f->top - 1]);
                 if (truth && (iteration->method == JS_INTRINSIC_ARRAY_FIND ||
                               iteration->method == JS_INTRINSIC_ARRAY_FIND_INDEX ||
@@ -339,6 +356,8 @@ static bool execute(program *p) {
                 iteration->waiting_callback = false;
             }
             if (reverse ? iteration->index == 0 : iteration->index == iteration->length) {
+                if (reduce && !iteration->have_accumulator)
+                    return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "reduce of empty array with no initial value");
                 js_value result = js_retain(f->stack[2]);
                 pop_frame(p);
                 p->active->stack[p->active->top++] = result;
@@ -349,19 +368,34 @@ static bool execute(program *p) {
             js_value value = {0};
             if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
             if (!present && iteration->method != JS_INTRINSIC_ARRAY_FIND &&
-                iteration->method != JS_INTRINSIC_ARRAY_FIND_INDEX && !reverse) continue;
+                iteration->method != JS_INTRINSIC_ARRAY_FIND_INDEX &&
+                iteration->method != JS_INTRINSIC_ARRAY_FIND_LAST &&
+                iteration->method != JS_INTRINSIC_ARRAY_FIND_LAST_INDEX) continue;
+            if (reduce && !iteration->have_accumulator) {
+                f->stack[2] = value;
+                iteration->have_accumulator = true;
+                continue;
+            }
             /* Slot 3 holds filter/find's original value across the callback;
              * slots 4-7 form the ordinary callback call and its arguments. */
             if (iteration->method == JS_INTRINSIC_ARRAY_FILTER || iteration->method == JS_INTRINSIC_ARRAY_FIND ||
                 iteration->method == JS_INTRINSIC_ARRAY_FIND_LAST)
                 f->stack[3] = js_retain(value);
             f->stack[4] = js_retain(f->stack[1]);
-            f->stack[5] = value;
-            f->stack[6] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
-            f->stack[7] = js_retain(f->stack[0]);
-            f->top = 8;
+            if (reduce) {
+                f->stack[5] = js_retain(f->stack[2]);
+                f->stack[6] = value;
+                f->stack[7] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
+                f->stack[8] = js_retain(f->stack[0]);
+                f->top = 9;
+            } else {
+                f->stack[5] = value;
+                f->stack[6] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
+                f->stack[7] = js_retain(f->stack[0]);
+                f->top = 8;
+            }
             iteration->waiting_callback = true;
-            instruction call = {.op = CALL, .offset = offset, .argc = 3};
+            instruction call = {.op = CALL, .offset = offset, .argc = reduce ? 4 : 3};
             if (!invoke(p, &call)) return false;
             continue;
         }
