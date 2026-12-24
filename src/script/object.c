@@ -284,7 +284,8 @@ static unsigned array_method_key(const js_string *key) {
     static const struct { const char *name; unsigned method; } names[] = {
         {"push", JS_INTRINSIC_ARRAY_PUSH}, {"pop", JS_INTRINSIC_ARRAY_POP},
         {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF},
-        {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN}
+        {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN},
+        {"at", JS_INTRINSIC_ARRAY_AT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -580,12 +581,45 @@ static bool array_join(program *p, const js_object *object, const js_value *args
     return true;
 }
 
+static bool array_at(program *p, const js_object *object, const js_value *args, size_t argc,
+                     size_t offset, js_value *out) {
+    double index = 0;
+    if (argc) {
+        switch (args[0].kind) {
+            case SB_SCRIPT_NUMBER: index = args[0].number; break;
+            case SB_SCRIPT_BOOLEAN: index = args[0].number != 0; break;
+            case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: break;
+            case SB_SCRIPT_STRING:
+                if (!js_string_number(p, args[0].string, offset, &index)) return false;
+                break;
+            default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+        }
+    }
+    *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    if (isnan(index)) index = 0;
+    else if (isinf(index)) return true;
+    else index = trunc(index);
+    if (index < 0) index += object->array_length;
+    if (index < 0 || index >= object->array_length) return true;
+    uint32_t wanted = (uint32_t)index;
+    for (const property *field = object->fields; field; field = field->next) {
+        if (!js_step(&p->s, offset)) return false;
+        uint32_t found;
+        if (stored_array_index(p, field, &found) && found == wanted) {
+            *out = js_retain(field->value); return true;
+        }
+    }
+    return true;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_AT)
+        return array_at(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_JOIN)
         return array_join(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_SLICE)
@@ -676,6 +710,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "indexOf")) method = JS_INTRINSIC_ARRAY_INDEX_OF;
         else if (js_matches(p, key->offset, key->name.length, "slice")) method = JS_INTRINSIC_ARRAY_SLICE;
         else if (js_matches(p, key->offset, key->name.length, "join")) method = JS_INTRINSIC_ARRAY_JOIN;
+        else if (js_matches(p, key->offset, key->name.length, "at")) method = JS_INTRINSIC_ARRAY_AT;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
