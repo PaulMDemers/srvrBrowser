@@ -3778,9 +3778,9 @@ static int measure_column_item(flow *f, const sb_node *container, size_t node,
  * independent formatting contexts. Those need a separate lifecycle. */
 static bool column_ratio_relayout_eligible(const flow *f, const sb_node *container) {
     const sb_style *style = &container->style;
-    if (!style->flex_wrap || style->flex_reverse || style->wrap_reverse || f->child_height < 0)
+    if (style->flex_reverse || style->wrap_reverse || f->child_height < 0)
         return false;
-    size_t root = (size_t)(container - f->doc->nodes), nodes = 0, items = 0;
+    size_t root = (size_t)(container - f->doc->nodes), nodes = 0, items = 0, ratios = 0;
     for (size_t i = container->first; i; i = sb_next_node(f->doc, root, i)) {
         const sb_node *n = &f->doc->nodes[i];
         const sb_style *s = &n->style;
@@ -3796,15 +3796,19 @@ static bool column_ratio_relayout_eligible(const flow *f, const sb_node *contain
             s->grid || s->flex_row || s->display == SB_INLINE_BLOCK || sb_control_node(n) ||
             !strcmp(n->tag, "img")) return false;
         if (n->parent != root) continue;
-        if (++items > 256 || s->display != SB_BLOCK || !s->ratio_width || s->width ||
+        if (++items > 256 || s->display != SB_BLOCK || s->width ||
             s->fit_content_width || intrinsic_width(s) || s->margin_percent ||
             s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
             s->margin[2] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
             (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
             (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH)
             return false;
+        if (!style->flex_wrap && item_alignment(style, s) == SB_ITEM_STRETCH) return false;
+        if (s->ratio_width) ++ratios;
+        else if (style->flex_wrap || n->first || s->height || s->flex_basis <= 0 ||
+                 s->flex_basis >= SB_WIDTH_CH) return false;
     }
-    return items != 0;
+    return items != 0 && ratios != 0;
 }
 
 /* Measure in a private command arena, distribute the main sizes, then
@@ -3831,7 +3835,7 @@ static int flex_columns_relayout(flow *f, const sb_node *container) {
         int fraction, advance, outer;
         if (measure_column_item(&probe, container, i, line, remainder, item,
                                 &fraction, &advance, &outer)) goto fail;
-        if (!line || exceeds_line(line, f->row_gap, advance, height, remainder, fraction)) {
+        if (!line || (style->flex_wrap && exceeds_line(line, f->row_gap, advance, height, remainder, fraction))) {
             remainder = 0;
             flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
             if (!next) goto fail;
@@ -3862,8 +3866,10 @@ static int flex_columns_relayout(flow *f, const sb_node *container) {
             if (add(f->layout, item->base, item->delta, &h) ||
                 box_edges(f->layout, s, f->width, padding, &horizontal, &vertical) ||
                 box_margins(f->layout, s, f->width, margins) ||
-                aspect_transfer(f->layout, s, false, h, vertical, horizontal, &width) ||
                 width_bounds(f->layout, s, f->width, horizontal, &limits)) goto fail;
+            if (s->ratio_width) {
+                if (aspect_transfer(f->layout, s, false, h, vertical, horizontal, &width)) goto fail;
+            } else width = content_limit(item->box.width, horizontal);
             item->relayout_width = constrained(width, limits);
             if (nonnegative_size(f->layout, (int64_t)item->relayout_width + horizontal +
                                  margins[1] + margins[3], &outer)) goto fail;

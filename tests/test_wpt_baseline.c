@@ -345,6 +345,7 @@ static const pair cases[] = {
     RATIO_GREEN("flex", "019"),
     RATIO_GREEN("flex", "021"),
     RATIO_GREEN("flex", "022"),
+    RATIO_GREEN("flex", "038"),
     RATIO_GREEN("flex", "039"),
     RATIO_GREEN("flex", "043"),
     RATIO_GREEN("flex", "044"),

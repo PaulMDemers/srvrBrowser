@@ -235,6 +235,52 @@ static int run_intrinsic_columns(int mode, int zoom, int density) {
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
+/* Flexbox's content-basis calculation ignores the item's main-axis
+ * minimum. The final flexed height is then transferred to its auto width. */
+static int run_content_basis_ratio(int mode, int zoom, int density) {
+    const char *align[] = {"flex-start", "center", "flex-end"};
+    const char *item[] = {
+        "aspect-ratio:1;min-height:100px;flex:1 0 auto",
+        "aspect-ratio:2;max-width:80px;flex:1 0 40px",
+        "aspect-ratio:1/2;flex:1 0 40px"
+    };
+    const int left[] = {0, 60, 150};
+    const int item_width[] = {100, 80, 50};
+    char html[1024];
+    snprintf(html, sizeof html, "<style>body{margin:0;background:white}#g{display:flex;"
+        "flex-direction:column;align-items:%s;width:200px;height:200px}"
+        "#a{display:block;%s;background:green}"
+        "#a div{width:1px}#b{flex:1 0 %s}</style><div id=g>"
+        "<a id=a href=target><div></div></a><div id=b></div></div>",
+        align[mode], item[mode], mode ? "40px" : "1px");
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,strlen(html)) ||
+       sb_view_set_zoom(view,zoom*100) || sb_view_layout(view,220*zoom)){
+        if(view)sb_view_destroy(view);return 1;
+    }
+    int width=220*zoom,height=210*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;
+        int linked=dx>=left[mode] && dx<left[mode]+item_width[mode] && dy<100;
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : linked ? 0x008000 : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width){size_t hit=sb_view_link_at(view,x,y);
+            if(linked ? (!hit || strcmp(sb_view_link_href(view,hit),"target")) : hit!=0)errors++;
+        }
+    }
+    printf("content-basis-ratio mode=%d zoom=%d density=%d %s errors=%zu\n",mode,zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
 static sb_metrics fixed_measure(void *context, int size, const char *text) {
     (void)context;
     return (sb_metrics){(int)strlen(text)*size,size,0};
@@ -378,6 +424,7 @@ int main(void) {
     failures+=run_item_bound(257);
     for (int z=1; z<=2; ++z) failures+=run_text_case(z);
     for (int zoom=1; zoom<=2; ++zoom) for (int density=1; density<=2; ++density) {
+        for(int mode=0;mode<3;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
         for(int mode=0;mode<10;mode++)failures+=run_intrinsic_columns(mode,zoom,density);
         failures+=run_overlap_case(zoom,density);
         failures+=run_order_case(zoom,density);
