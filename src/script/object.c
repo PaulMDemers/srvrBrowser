@@ -290,7 +290,8 @@ static unsigned array_method_key(const js_string *key) {
         {"lastIndexOf", JS_INTRINSIC_ARRAY_LAST_INDEX_OF}, {"toReversed", JS_INTRINSIC_ARRAY_TO_REVERSED},
         {"with", JS_INTRINSIC_ARRAY_WITH}, {"copyWithin", JS_INTRINSIC_ARRAY_COPY_WITHIN},
         {"shift", JS_INTRINSIC_ARRAY_SHIFT}, {"unshift", JS_INTRINSIC_ARRAY_UNSHIFT},
-        {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}, {"splice", JS_INTRINSIC_ARRAY_SPLICE}
+        {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}, {"splice", JS_INTRINSIC_ARRAY_SPLICE},
+        {"flat", JS_INTRINSIC_ARRAY_FLAT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -1124,12 +1125,100 @@ static bool array_unshift(program *p, js_value array, const js_value *args, size
     return true;
 }
 
+typedef struct { js_object *array; uint32_t index, length; double depth; } flat_walk;
+
+/* No accessors or callbacks can mutate these actual arrays during traversal,
+ * so every stacked array remains reachable from the rooted original. */
+static bool array_flat(program *p, js_value array, const js_value *args, size_t argc,
+                       size_t offset, js_value *out) {
+    double depth = 1;
+    if (argc && args[0].kind != SB_SCRIPT_UNDEFINED) {
+        switch (args[0].kind) {
+            case SB_SCRIPT_NUMBER: depth = args[0].number; break;
+            case SB_SCRIPT_BOOLEAN: depth = args[0].number != 0; break;
+            case SB_SCRIPT_NULL: depth = 0; break;
+            case SB_SCRIPT_STRING:
+                if (!js_string_number(p, args[0].string, offset, &depth)) return false;
+                break;
+            default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported depth conversion");
+        }
+        if (isnan(depth) || depth < 0) depth = 0;
+        else if (isfinite(depth)) depth = trunc(depth);
+    }
+    js_value roots[2] = {{0}, {0}};
+    if (!js_new_array(p, offset, &roots[0])) return false;
+    frame root = {.caller = p->active, .stack = roots, .top = 2};
+    p->active = &root;
+    flat_walk *stack = NULL;
+    size_t capacity = 0, top = 0;
+    uint32_t written = 0;
+    bool ok = true;
+    for (;;) {
+        /* A NULL stack represents the first pending frame. Grow before use;
+         * allocations may collect, with the original and result still rooted. */
+        if (!capacity) {
+            capacity = 8;
+            stack = js_reserve(p, capacity, sizeof(*stack), offset);
+            if (!stack) { capacity = 0; ok = false; break; }
+            stack[top++] = (flat_walk){array.object, 0, array.object->array_length, depth};
+        }
+        if (!top) break;
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        flat_walk *current = &stack[top-1];
+        if (current->index >= current->length) { --top; continue; }
+        uint32_t wanted = current->index++;
+        property *found = NULL;
+        for (property *field = current->array->fields; field; field = field->next) {
+            uint32_t index;
+            if (!js_step(&p->s, offset)) { ok = false; break; }
+            if (stored_array_index(p, field, &index) && index == wanted) { found = field; break; }
+        }
+        if (!ok) break;
+        if (!found) continue;
+        roots[1] = js_retain(found->value);
+        if (current->depth > 0 && js_is_array(roots[1])) {
+            js_object *child = roots[1].object;
+            double child_depth = isinf(current->depth) ? current->depth : current->depth - 1;
+            if (top == capacity) {
+                if (capacity > SIZE_MAX / 2 || capacity * 2 > SIZE_MAX / sizeof(*stack)) {
+                    ok = js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "flatten stack too large");
+                } else {
+                    size_t next = capacity * 2;
+                    flat_walk *grown = js_reserve(p, next, sizeof(*grown), offset);
+                    if (!grown) ok = false;
+                    else {
+                        memcpy(grown, stack, capacity * sizeof(*stack));
+                        p->live_bytes -= capacity * sizeof(*stack);
+                        free(stack); stack = grown; capacity = next;
+                    }
+                }
+            }
+            if (ok) stack[top++] = (flat_walk){child, 0, child->array_length, child_depth};
+        } else if (written == UINT32_MAX) {
+            ok = js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "flattened array too large");
+        } else {
+            js_value key = {.kind = SB_SCRIPT_NUMBER, .number = written++};
+            ok = js_write_computed(p, offset, roots[0], key, roots[1]);
+        }
+        js_release(p, roots[1]);
+        roots[1] = (js_value){0};
+        if (!ok) break;
+    }
+    p->live_bytes -= capacity * sizeof(*stack);
+    free(stack);
+    p->active = root.caller;
+    if (ok) *out = roots[0];
+    return ok;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_FLAT)
+        return array_flat(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_SPLICE)
         return array_splice(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_TO_SPLICED)
@@ -1261,6 +1350,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "unshift")) method = JS_INTRINSIC_ARRAY_UNSHIFT;
         else if (js_matches(p, key->offset, key->name.length, "toSpliced")) method = JS_INTRINSIC_ARRAY_TO_SPLICED;
         else if (js_matches(p, key->offset, key->name.length, "splice")) method = JS_INTRINSIC_ARRAY_SPLICE;
+        else if (js_matches(p, key->offset, key->name.length, "flat")) method = JS_INTRINSIC_ARRAY_FLAT;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

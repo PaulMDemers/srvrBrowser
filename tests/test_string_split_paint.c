@@ -29,7 +29,8 @@ static const char script_template[] =
     "function restore(){%s label.textContent=null;if(label.textContent!=='')return false;label.textContent='old';"
     "return saved.length===2 && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}"
     "function failedCopy(){saved[0].className='item wide';return Array(4294967295).toSpliced();}"
-    "function failedSplice(){saved[0].className='item wide';return Array(4294967294).splice(0,0,'x');}";
+    "function failedSplice(){saved[0].className='item wide';return Array(4294967294).splice(0,0,'x');}"
+    "function failedFlat(){saved[0].className='item wide';let a=[];a[0]=a;return a.flat(Infinity);}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -98,7 +99,7 @@ static void all(sb_view *view, sb_view *reference, int wide) {
             compare(view, reference, wide, zoom, density);
 }
 static void run(const char *label, const char *widen, const char *restore) {
-    char script[2048];
+    char script[4096];
     int length = snprintf(script, sizeof script, script_template, widen, restore);
     assert(length > 0 && (size_t)length < sizeof script);
     sb_view *view = page(initial), *before = page(initial), *after = page(updated);
@@ -108,8 +109,10 @@ static void run(const char *label, const char *widen, const char *restore) {
     sb_script_result_dispose(&result);
     call(realm, "initial");
     all(view, before, 0);
-    if (!strcmp(label, "array toSpliced") || !strcmp(label, "array splice")) {
-        const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" : "failedSplice";
+    if (!strcmp(label, "array toSpliced") || !strcmp(label, "array splice") ||
+        !strcmp(label, "array flat")) {
+        const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
+                           !strcmp(label, "array splice") ? "failedSplice" : "failedFlat";
         sb_script_result failure = {0};
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == SB_SCRIPT_LIMIT);
         sb_script_result_dispose(&failure);
@@ -219,6 +222,10 @@ int main(void) {
     run("array splice", "let a=['item','old'];let r=a.splice(1,1,'wide');if(r[0]!=='old')return false;"
                         "let n=a.join(' ');saved[0].className=n;saved[1].className=n;",
         "let a=['item','old'];a.splice(1,1,'initial');let n=a.join(' ');"
+        "saved[0].className=n;saved[1].className=n;");
+    run("array flat", "let n=[['item'],['wide']].flat().join(' ');"
+                      "saved[0].className=n;saved[1].className=n;",
+        "let n=[['item'],['initial']].flat().join(' ');"
         "saved[0].className=n;saved[1].className=n;");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
