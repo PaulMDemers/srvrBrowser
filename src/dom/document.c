@@ -360,12 +360,31 @@ static bool dataset_read(program *p, size_t index, const instruction *key,
     return true;
 }
 
+static bool key_is(const js_string *key, const char *ascii) {
+    size_t length = strlen(ascii);
+    if (key->length != length) return false;
+    for (size_t i = 0; i < length; ++i)
+        if (key->units[i] != (unsigned char)ascii[i]) return false;
+    return true;
+}
 static bool read_key(program *p, size_t offset, size_t id, const js_string *key,
                      js_value *out, bool *handled) {
     *handled = id >= DATASET_BASE && id != SIZE_MAX;
-    if (!*handled) return true;
-    const instruction property = {.offset = offset};
-    return dataset_read(p, id - DATASET_BASE, &property, key, out);
+    if (*handled) {
+        const instruction property = {.offset = offset};
+        return dataset_read(p, id - DATASET_BASE, &property, key, out);
+    }
+    if (id >= CLASSLIST_BASE && id < DATASET_BASE) {
+        if (key_is(key, "value")) {
+            *handled = true;
+            return class_value(p, id - CLASSLIST_BASE, offset, out);
+        }
+        if (key_is(key, "length")) {
+            *handled = true;
+            return class_length(p, id - CLASSLIST_BASE, offset, out);
+        }
+    }
+    return true;
 }
 
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
@@ -655,6 +674,24 @@ static bool class_set_order(program *p, size_t index, size_t offset, bool *appen
     return true;
 }
 
+static bool update_element_value(program *p, size_t index, size_t offset, js_value value, bool classes) {
+    if (classes ? !sb_class_update_target(document(p), index) :
+                  !sb_text_update_target(document(p), index))
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
+    js_value converted;
+    if (!classes && (value.kind == SB_SCRIPT_NULL || value.kind == SB_SCRIPT_UNDEFINED)) {
+        if (!js_ascii_string(p, "", offset, &converted)) return false;
+    } else if (!js_property_key(p, value, offset, &converted)) return false;
+    bool appended = false;
+    bool ok = !classes || class_set_order(p, index, offset, &appended);
+    dom_change *change = ok ? change_for(p, index, offset) : NULL;
+    ok = change && copy_string(p, classes ? &change->classes : &change->text, converted.string, offset);
+    js_release(p, converted);
+    if (!ok) return false;
+    if (classes) { change->classes_removed = false; change->classes_appended = appended; }
+    return true;
+}
+
 static bool write_property(program *p, const instruction *key, size_t id, js_value value) {
     size_t offset = key->offset, length = key->name.length;
     if (id == SIZE_MAX) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "read-only event");
@@ -673,21 +710,17 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     bool text = !list && js_matches(p, offset, length, "textContent");
     if (!classes && !text)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element write");
-    if (classes ? !sb_class_update_target(document(p), index) :
-                  !sb_text_update_target(document(p), index))
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
-    js_value converted;
-    if (text && (value.kind == SB_SCRIPT_NULL || value.kind == SB_SCRIPT_UNDEFINED)) {
-        if (!js_ascii_string(p, "", offset, &converted)) return false;
-    } else if (!js_property_key(p, value, offset, &converted)) return false;
-    bool appended = false;
-    bool ok = !classes || class_set_order(p, index, offset, &appended);
-    dom_change *change = ok ? change_for(p, index, offset) : NULL;
-    ok = change && copy_string(p, classes ? &change->classes : &change->text, converted.string, offset);
-    js_release(p, converted);
-    if (!ok) return false;
-    if (classes) { change->classes_removed = false; change->classes_appended = appended; }
-    return true;
+    return update_element_value(p, index, offset, value, classes);
+}
+
+static bool write_key(program *p, size_t offset, size_t id, const js_string *key,
+                      js_value value, bool *handled) {
+    *handled = id >= CLASSLIST_BASE && id < DATASET_BASE && key_is(key, "value");
+    if (!*handled) return true;
+    size_t index = id - CLASSLIST_BASE;
+    if (index >= document(p)->count || !document(p)->nodes[index].tag)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "invalid element update");
+    return update_element_value(p, index, offset, value, true);
 }
 
 static bool global(program *p, const instruction *key, bool write, js_value *value, bool *found) {
@@ -1826,7 +1859,7 @@ sb_script_status sb_script_dom_create(sb_view *view, const char *source, size_t 
         .valid = valid, .can_eval = can_eval, .running = running, .flush = flush,
         .read = read_property, .read_key = read_key, .read_index = read_index, .indexed_length = indexed_length,
         .iterable_length = indexed_length,
-        .write = write_property, .call = call_method
+        .write = write_property, .write_key = write_key, .call = call_method
     };
     return js_realm_create(source, length, options, &host, view, out, result);
 }

@@ -94,6 +94,8 @@ typedef struct js_host {
     bool (*indexed_length)(program *p, js_value base, size_t offset, uint32_t *out);
     bool (*iterable_length)(program *p, js_value base, size_t offset, uint32_t *out);
     bool (*write)(program *p, const instruction *key, size_t id, js_value value);
+    bool (*write_key)(program *p, size_t offset, size_t id, const js_string *key,
+                      js_value value, bool *handled);
     bool (*call)(program *p, js_value callee, const js_value *args, size_t argc,
                  size_t offset, js_value *out);
 } js_host;

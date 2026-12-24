@@ -475,6 +475,14 @@ bool js_iteration_next(program *p, js_value source, uint32_t *index,
 
 bool js_write_computed(program *p, size_t offset, js_value base, js_value key, js_value value) {
     js_value converted;
+    if (base.kind == SB_SCRIPT_OBJECT && base.object && base.object->host_id && p->host.write_key) {
+        if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
+        bool handled = false;
+        bool ok = p->host.write_key(p, offset, base.object->host_id, converted.string, value, &handled);
+        js_release(p, converted);
+        if (!ok || handled) return ok;
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+    }
     if (!computed_key(p, offset, base, key, &converted)) return false;
     if (base.object->array && array_length_key(converted.string)) {
         js_release(p, converted);
