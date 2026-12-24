@@ -10,7 +10,7 @@ typedef struct {
     uint32_t index, length, output_index;
     size_t offset;
     unsigned method;
-    bool waiting_callback, have_accumulator, from_indexed, from_plain;
+    bool waiting_callback, have_accumulator, from_indexed, from_array_like;
 } iteration_frame;
 
 bool js_raise(js_state *s, sb_script_status status, size_t offset, const char *message) {
@@ -99,13 +99,16 @@ static bool invoke(program *p, const instruction *code) {
             size_t this_argument = from_map ? 3 : 2;
             if (!reduce && code->argc >= this_argument && caller->stack[base + this_argument].kind != SB_SCRIPT_UNDEFINED)
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported callback thisArg");
-            bool from_indexed = false, from_plain = false;
+            bool from_indexed = false, from_array_like = false;
             uint32_t source_length = 0;
             if (node_list && !p->host.indexed_length(p, array, code->offset, &source_length)) return false;
             if (from_map && !js_is_array(array) && array.kind != SB_SCRIPT_STRING) {
                 if (js_is_plain_object(array)) {
-                    from_plain = true;
+                    from_array_like = true;
                     if (!js_array_like_length(p, array, code->offset, &source_length)) return false;
+                } else if (array.kind == SB_SCRIPT_NUMBER || array.kind == SB_SCRIPT_BOOLEAN) {
+                    /* Boxed numbers and booleans have no length or indexed properties. */
+                    from_array_like = true;
                 } else {
                     size_t id = js_host_id(array);
                     if (!id || !p->host.indexed_length || !p->host.read_index)
@@ -125,7 +128,7 @@ static bool invoke(program *p, const instruction *code) {
                          .frame_bytes = sizeof(*iteration), .pc = SIZE_MAX};
             iteration->method = callee.method;
             iteration->from_indexed = from_indexed;
-            iteration->from_plain = from_plain;
+            iteration->from_array_like = from_array_like;
             iteration->length = (from_map || node_list) ? source_length : js_array_length(array);
             if (callee.method == JS_INTRINSIC_ARRAY_FIND_LAST || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX ||
                 callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT)
@@ -427,7 +430,7 @@ static bool execute(program *p) {
             if (from_map) {
                 /* The source cursor counts UTF-16 units for strings; the
                  * separately maintained callback index counts code points. */
-                if (iteration->from_plain) {
+                if (iteration->from_array_like) {
                     present = iteration->output_index < iteration->length;
                     js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->output_index};
                     if (present && !js_read_computed(p, offset, f->stack[0], key, false, &value)) return false;

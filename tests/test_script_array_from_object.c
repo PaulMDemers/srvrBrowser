@@ -84,11 +84,25 @@ static void memory_cleanup(void) {
 }
 
 int main(void) {
+    check("Array.from(0).length===0 && Array.from(42).length===0 && "
+          "Array.from(true).length===0 && Array.from(false).length===0;");
+    check("let n=0;function f(v,i){n++;return v;}"
+          "Array.from(5,f).length===0 && Array.from(true,f).length===0 && n===0;");
+    check("let n=0;function f(v){n++;return v;}"
+          "try{Array.from(null,f);}catch(e){n=n+1;}"
+          "try{Array.from(undefined,f);}catch(e){n=n+1;}n===2;");
+    check("let n=0;try{Array.from(null);}catch(e){if(e.name==='TypeError')n++;}"
+          "try{Array.from(undefined);}catch(e){if(e.name==='TypeError')n++;}n===2;");
+    check("try{Array.from(5,null);}catch(e){e.name==='TypeError';}");
     check("Array.from({}).length===0;");
     check("let a=Array.from({length:3,'0':'a','2':'c'});"
           "a.length===3 && a[0]==='a' && a[1]===undefined && a[2]==='c' && a.indexOf(undefined)===1;");
     check("Array.from({length:'2.9','0':4,'1':5,'2':6}).join(',')==='4,5';");
     check("Array.from({length:'0x2','0':'a','1':'b'}).join('')==='ab';");
+    check("Array.from({length:'  2.9  ','0':'a','1':'b'}).join('')==='ab' && "
+          "Array.from({length:'   '}).length===0 && Array.from({length:'-Infinity'}).length===0 && "
+          "Array.from({length:'NaN'}).length===0;");
+    check("try{Array.from({length:'Infinity'});}catch(e){e.name==='RangeError';}");
     check("Array.from({length:true,'0':'x'}).join('')==='x' && "
           "Array.from({length:null}).length===0 && Array.from({length:-3}).length===0 && "
           "Array.from({length:'abc'}).length===0;");
@@ -114,6 +128,10 @@ int main(void) {
     sb_script_result_dispose(&result);
     const char unsupported[] = "Array.from({length:{}});";
     assert(sb_script_run(unsupported, strlen(unsupported), NULL, &result) == SB_SCRIPT_TYPE);
+    sb_script_result_dispose(&result);
+    const char invalid_mapper[] = "Array.from(null,null);";
+    assert(sb_script_run(invalid_mapper, strlen(invalid_mapper), NULL, &result) == SB_SCRIPT_TYPE);
+    assert(strstr(result.message, "callback is not callable"));
     sb_script_result_dispose(&result);
     limits();
     memory_cleanup();

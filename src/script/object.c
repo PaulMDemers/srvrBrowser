@@ -297,12 +297,13 @@ bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset,
     js_value source = args[0];
     bool array = js_is_array(source), string = source.kind == SB_SCRIPT_STRING;
     bool plain = js_is_plain_object(source);
-    size_t id = array || string || plain ? 0 : js_host_id(source);
+    bool primitive = source.kind == SB_SCRIPT_NUMBER || source.kind == SB_SCRIPT_BOOLEAN;
+    size_t id = array || string || plain || primitive ? 0 : js_host_id(source);
     uint32_t length = 0;
     if (array) length = source.object->array_length;
     else if (plain) {
         if (!js_array_like_length(p, source, offset, &length)) return false;
-    } else if (!string) {
+    } else if (!string && !primitive) {
         if (!id || !p->host.indexed_length || !p->host.read_index)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
         if (!p->host.indexed_length(p, source, offset, &length)) return false;
