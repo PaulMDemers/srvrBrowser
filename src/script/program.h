@@ -9,7 +9,7 @@ typedef enum {
     PUSH, READ_NAME, STORE_NAME, INITIALIZE, UNARY, BINARY, COMPLETE, DISCARD, VALUE_ONLY,
     ENTER_BLOCK, LEAVE_SCOPES, CLEAR_VALUE, JUMP, JUMP_FALSE, SHORT_CIRCUIT, SHORT_PROPERTY_ASSIGN, SHORT_COMPUTED_ASSIGN,
     CALL, RETURN_VALUE, RETURN_VOID, THROW_VALUE,
-    NEW_OBJECT, DEFINE_PROPERTY, READ_PROPERTY, READ_PROPERTY_KEEP, STORE_PROPERTY, READ_COMPUTED, READ_COMPUTED_KEEP, STORE_COMPUTED, NORMALIZE_COMPUTED_KEY, DEFINE_COMPUTED, NEW_FUNCTION, UPDATE_NAME, UPDATE_PROPERTY, UPDATE_COMPUTED
+    NEW_OBJECT, NEW_ARRAY, ARRAY_LITERAL_LENGTH, DEFINE_PROPERTY, READ_PROPERTY, READ_PROPERTY_KEEP, STORE_PROPERTY, READ_COMPUTED, READ_COMPUTED_KEEP, STORE_COMPUTED, NORMALIZE_COMPUTED_KEY, DEFINE_COMPUTED, NEW_FUNCTION, UPDATE_NAME, UPDATE_PROPERTY, UPDATE_COMPUTED
 } operation;
 
 /* Scope zero is the script. Each block is identified by the one-based
@@ -130,6 +130,8 @@ bool js_lookup(program *p, size_t offset, size_t length, size_t scope,
 bool js_collect(program *p, size_t offset);
 void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
+bool js_new_array(program *p, size_t offset, js_value *out);
+bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset);
 bool js_error_object(program *p, sb_script_status status, const char *message,
                      size_t offset, js_value *out);
 bool js_unary(program *p, const instruction *code, js_value operand, js_value *out);

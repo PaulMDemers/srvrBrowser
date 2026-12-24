@@ -250,6 +250,13 @@ static bool execute(program *p) {
                 if (!js_new_object(p, code->offset, &stack[f->top])) return false;
                 ++f->top;
                 break;
+            case NEW_ARRAY:
+                if (!js_new_array(p, code->offset, &stack[f->top])) return false;
+                ++f->top;
+                break;
+            case ARRAY_LITERAL_LENGTH:
+                if (!js_array_literal_length(p, stack[f->top - 1], code->slot, code->offset)) return false;
+                break;
             case NORMALIZE_COMPUTED_KEY: {
                 js_value key;
                 if (!js_normalize_computed_key(p, code->offset, stack[f->top - 1], &key)) return false;

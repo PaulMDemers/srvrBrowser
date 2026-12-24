@@ -13,10 +13,10 @@ static bool emit(program *p, instruction code) {
         return js_fail(&p->s, SB_SCRIPT_LIMIT, code.offset, "instruction limit exceeded");
     size_t inputs = 0, outputs = 0;
     switch (code.op) {
-        case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_FUNCTION: outputs = 1; break;
+        case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_ARRAY: case NEW_FUNCTION: outputs = 1; break;
         case BINARY: case DEFINE_PROPERTY: case STORE_PROPERTY: case READ_COMPUTED: case UPDATE_COMPUTED: inputs = 2; outputs = 1; break;
         case STORE_COMPUTED: case DEFINE_COMPUTED: inputs = 3; outputs = 1; break;
-        case UNARY: case VALUE_ONLY: case NORMALIZE_COMPUTED_KEY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
+        case ARRAY_LITERAL_LENGTH: case UNARY: case VALUE_ONLY: case NORMALIZE_COMPUTED_KEY: case READ_PROPERTY: case STORE_NAME: case UPDATE_NAME: case UPDATE_PROPERTY: inputs = outputs = 1; break;
         case READ_PROPERTY_KEEP: inputs = 1; outputs = 2; break;
         case READ_COMPUTED_KEEP: inputs = 2; outputs = 3; break;
         case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: case SHORT_COMPUTED_ASSIGN: inputs = 1; break;
@@ -117,6 +117,29 @@ static bool object_literal(program *p, size_t depth) {
         if (!next(p)) return false;
     }
     if (p->current.kind != JS_RBRACE) return syntax(p, "expected closing brace");
+    return next(p);
+}
+
+/* Elisions advance the final length without creating properties. */
+static bool array_literal(program *p, size_t depth) {
+    size_t offset = p->current.offset, index = 0;
+    if (!emit(p, (instruction){.op = NEW_ARRAY, .offset = offset}) || !next(p)) return false;
+    while (p->current.kind != JS_RBRACKET) {
+        if (index >= UINT32_MAX) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "array literal too long");
+        if (p->current.kind == JS_COMMA) {
+            ++index;
+            if (!next(p)) return false;
+            continue;
+        }
+        js_value number = {.kind = SB_SCRIPT_NUMBER, .number = (double)index++};
+        if (!emit(p, (instruction){.op = PUSH, .offset = offset, .literal = number}) ||
+            !expression(p, PREC_ASSIGN, depth + 1) ||
+            !emit(p, (instruction){.op = DEFINE_COMPUTED, .offset = offset})) return false;
+        if (p->current.kind != JS_COMMA) break;
+        if (!next(p)) return false;
+    }
+    if (p->current.kind != JS_RBRACKET) return syntax(p, "expected closing bracket");
+    if (!emit(p, (instruction){.op = ARRAY_LITERAL_LENGTH, .offset = offset, .slot = index})) return false;
     return next(p);
 }
 
@@ -230,6 +253,9 @@ static bool expression(program *p, int minimum, size_t depth) {
         case JS_LBRACE:
             if (!object_literal(p, depth)) return false;
             break;
+        case JS_LBRACKET:
+            if (!array_literal(p, depth)) return false;
+            break;
         case JS_INCREMENT: case JS_DECREMENT: {
             size_t start = p->count;
             if (!next(p) || !expression(p, PREC_POWER + 1, depth + 1) ||
@@ -249,10 +275,10 @@ static bool expression(program *p, int minimum, size_t depth) {
         }
         default: return js_fail(&p->s, SB_SCRIPT_SYNTAX, t.offset, "expected expression");
     }
-    if (code.op == PUSH && t.kind != JS_LPAREN && t.kind != JS_LBRACE &&
+    if (code.op == PUSH && t.kind != JS_LPAREN && t.kind != JS_LBRACE && t.kind != JS_LBRACKET &&
         t.kind != JS_INCREMENT && t.kind != JS_DECREMENT && !next(p)) return false;
     if (t.kind == JS_STRING && !js_string_literal(p, t, &code.literal)) return false;
-    if (t.kind != JS_LPAREN && t.kind != JS_LBRACE &&
+    if (t.kind != JS_LPAREN && t.kind != JS_LBRACE && t.kind != JS_LBRACKET &&
         t.kind != JS_INCREMENT && t.kind != JS_DECREMENT && !emit(p, code)) {
         if (t.kind == JS_STRING) js_release(p, code.literal);
         return false;

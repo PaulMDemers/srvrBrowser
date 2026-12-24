@@ -1,5 +1,6 @@
 #include "program.h"
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 /* Source keys use offsets because a realm can relocate its source. Error
@@ -16,7 +17,8 @@ typedef struct js_object {
     struct js_object *next, *pending;
     property *fields;
     size_t host_id;
-    bool marked;
+    uint32_t array_length;
+    bool marked, array;
 } js_object;
 
 /* Payload objects alone pay for the size field and alignment padding. */
@@ -32,6 +34,18 @@ bool js_new_object(program *p, size_t offset, js_value *out) {
     obj->next = p->objects;
     p->objects = obj;
     *out = (js_value){.kind = SB_SCRIPT_OBJECT, .object = obj};
+    return true;
+}
+
+bool js_new_array(program *p, size_t offset, js_value *out) {
+    if (!js_new_object(p, offset, out)) return false;
+    out->object->array = true;
+    return true;
+}
+bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset) {
+    if (value.kind != SB_SCRIPT_OBJECT || !value.object || !value.object->array || length > UINT32_MAX)
+        return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid array literal");
+    value.object->array_length = (uint32_t)length;
     return true;
 }
 
@@ -130,6 +144,70 @@ static bool lookup_computed(program *p, js_string *key, size_t offset, js_value 
     return true;
 }
 
+/* Canonical array indices exclude leading zeros and 2^32-1. */
+static bool array_index(const uint16_t *units, size_t length, uint32_t *index) {
+    if (!length || (length > 1 && units[0] == '0')) return false;
+    uint32_t value = 0;
+    for (size_t i = 0; i < length; ++i) {
+        uint16_t c = units[i];
+        if (c < '0' || c > '9' || value > (UINT32_MAX - (c - '0')) / 10) return false;
+        value = value * 10 + (c - '0');
+    }
+    if (value == UINT32_MAX) return false;
+    *index = value; return true;
+}
+static bool array_length_key(const js_string *key) {
+    static const char text[] = "length";
+    if (key->length != sizeof(text) - 1) return false;
+    for (size_t i = 0; i < sizeof(text) - 1; ++i)
+        if (key->units[i] != (unsigned char)text[i]) return false;
+    return true;
+}
+static void release_field(program *p, property *field) {
+    if (field->value.kind == SB_SCRIPT_STRING) js_release(p, field->value);
+    if (field->dynamic_key)
+        js_release(p, (js_value){.kind = SB_SCRIPT_STRING, .string = field->dynamic_key});
+    p->live_bytes -= sizeof(*field);
+    free(field);
+}
+static bool stored_array_index(program *p, const property *field, uint32_t *index) {
+    if (field->dynamic_key) return array_index(field->dynamic_key->units, field->length, index);
+    const char *key = field->static_key ? field->static_key : p->s.source + field->offset;
+    if (!field->length || field->length > 10 || (field->length > 1 && key[0] == '0')) return false;
+    uint16_t units[10];
+    for (size_t i = 0; i < field->length; ++i) units[i] = (unsigned char)key[i];
+    return array_index(units, field->length, index);
+}
+static bool set_array_length(program *p, js_object *object, js_value value, size_t offset) {
+    double number;
+    switch (value.kind) {
+        case SB_SCRIPT_NUMBER: number = value.number; break;
+        case SB_SCRIPT_BOOLEAN: number = value.number != 0; break;
+        case SB_SCRIPT_NULL: number = 0; break;
+        case SB_SCRIPT_STRING:
+            if (!js_string_number(p, value.string, offset, &number)) return false;
+            break;
+        default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array length");
+    }
+    if (!isfinite(number) || number < 0 || number > UINT32_MAX || trunc(number) != number)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array length");
+    uint32_t length = (uint32_t)number;
+    if (length < object->array_length) {
+        /* Charge before mutating, so an interrupted scan cannot partially truncate. */
+        for (property *f = object->fields; f; f = f->next)
+            if (!js_step(&p->s, offset)) return false;
+        property **link = &object->fields;
+        while (*link) {
+            property *f = *link; uint32_t index;
+            if (stored_array_index(p, f, &index) && index >= length) {
+                *link = f->next; release_field(p, f);
+            } else link = &f->next;
+        }
+    }
+    object->array_length = length;
+    return true;
+}
+
 bool js_is_prototype_key(const js_string *key) {
     static const char proto[] = "__proto__";
     if (key->length != sizeof proto - 1) return false;
@@ -174,6 +252,11 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
     }
     if (!computed_key(p, offset, base, key, &converted)) return false;
+    if (base.object->array && array_length_key(converted.string)) {
+        js_release(p, converted);
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = base.object->array_length};
+        return true;
+    }
     property *field;
     bool ok = lookup_computed(p, converted.string, offset, base, &field);
     if (ok) *out = field ? js_retain(field->value) : (js_value){.kind = SB_SCRIPT_UNDEFINED};
@@ -184,6 +267,12 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js
 bool js_write_computed(program *p, size_t offset, js_value base, js_value key, js_value value) {
     js_value converted;
     if (!computed_key(p, offset, base, key, &converted)) return false;
+    if (base.object->array && array_length_key(converted.string)) {
+        js_release(p, converted);
+        return set_array_length(p, base.object, value, offset);
+    }
+    uint32_t index = 0;
+    bool indexed = base.object->array && array_index(converted.string->units, converted.string->length, &index);
     property *field;
     if (!lookup_computed(p, converted.string, offset, base, &field)) {
         js_release(p, converted);
@@ -202,6 +291,7 @@ bool js_write_computed(program *p, size_t offset, js_value base, js_value key, j
         js_release(p, field->value);
     }
     field->value = js_retain(value);
+    if (indexed && index >= base.object->array_length) base.object->array_length = index + 1;
     return true;
 }
 
@@ -235,6 +325,10 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
             return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "unsupported host property");
         return p->host.read(p, key, base.object->host_id, base,
                             js_host_payload(base), out);
+    }
+    if (base.object->array && js_matches(p, key->offset, key->name.length, "length")) {
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = base.object->array_length};
+        return true;
     }
     property *field;
     if (!lookup(p, p->s.source + key->offset, key->name.length, key->offset, base, &field)) return false;
@@ -271,6 +365,8 @@ bool js_write_property(program *p, const instruction *key, js_value base, js_val
             return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "read-only host property");
         return p->host.write(p, key, base.object->host_id, value);
     }
+    if (base.object->array && js_matches(p, key->offset, key->name.length, "length"))
+        return set_array_length(p, base.object, value, key->offset);
     return write_property(p, NULL, key->name.length, key->offset, base, value);
 }
 
@@ -304,11 +400,7 @@ static void mark(js_object **pending, js_value value) {
 static void drop_field(program *p, js_object *obj) {
     property *field = obj->fields;
     obj->fields = field->next;
-    if (field->value.kind == SB_SCRIPT_STRING) js_release(p, field->value);
-    if (field->dynamic_key)
-        js_release(p, (js_value){.kind = SB_SCRIPT_STRING, .string = field->dynamic_key});
-    p->live_bytes -= sizeof(*field);
-    free(field);
+    release_field(p, field);
 }
 
 static void unlink_object(program *p, js_object **link) {
