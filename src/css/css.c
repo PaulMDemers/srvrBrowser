@@ -171,7 +171,8 @@ static bool spacing_property(int p) {
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
 static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT; }
 static bool pending_property(int p) {
-    return p == COLOR || p == BACKGROUND || p == ROW_GAP || p == COLUMN_GAP ||
+    return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP ||
+           p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
@@ -1543,21 +1544,29 @@ static int image_declaration(sb_arena *a, decl **first, const char *v, int imp) 
     if (!gradient_value(v, &gradient)) return 0;
     return set_image_declaration(a, first, 0, imp, &gradient);
 }
+typedef struct {
+    int color, clip;
+    color_kind kind;
+    bool inherit_image, has_image;
+    sb_gradient gradient;
+} background_value;
 /* The supported background shorthand is one color, one gradient, or inherit. */
+static int parse_background_value(const char *v, background_value *out) {
+    *out = (background_value){.color = paint_color_value(0, 255), .clip = SB_BACKGROUND_BORDER};
+    if (eq_ascii(v, "currentcolor")) out->kind = COLOR_CURRENT;
+    else if (eq_ascii(v, "inherit")) {
+        out->kind = COLOR_INHERIT; out->clip = -1; out->inherit_image = true;
+    } else if (eq_ascii(v, "none") || eq_ascii(v, "initial") || eq_ascii(v, "unset")) { }
+    else if (gradient_value(v, &out->gradient)) out->has_image = true;
+    else if (!value(BACKGROUND, v, &out->color)) return 0;
+    return 1;
+}
 static int background_shorthand(sb_arena *a, decl **first, const char *v, int imp) {
-    int color = 0, clip = SB_BACKGROUND_BORDER;
-    color_kind kind = COLOR_EXPLICIT;
-    int inherit = 0;
-    sb_gradient gradient, *image = NULL;
-    if (eq_ascii(v, "currentcolor")) kind = COLOR_CURRENT;
-    else if (eq_ascii(v, "inherit")) { kind = COLOR_INHERIT; clip = -1; inherit = 1; }
-    else if (eq_ascii(v, "none") || eq_ascii(v, "initial") || eq_ascii(v, "unset"))
-        color = paint_color_value(0, 255);
-    else if (gradient_value(v, &gradient)) { color = paint_color_value(0, 255); image = &gradient; }
-    else if (!value(BACKGROUND, v, &color)) return 0;
-    if (set_color_declaration(a, first, BACKGROUND, color, imp, kind) ||
-        set_image_declaration(a, first, inherit, imp, image) ||
-        set_declaration(a, first, BACKGROUND_CLIP, clip, imp, NULL))
+    background_value parsed;
+    if (!parse_background_value(v, &parsed)) return 0;
+    if (set_color_declaration(a, first, BACKGROUND, parsed.color, imp, parsed.kind) ||
+        set_image_declaration(a, first, parsed.inherit_image, imp, parsed.has_image ? &parsed.gradient : NULL) ||
+        set_declaration(a, first, BACKGROUND_CLIP, parsed.clip, imp, NULL))
         return -1;
     return 0;
 }
@@ -2187,6 +2196,14 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if (p == BACKGROUND_SHORTHAND && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax) {
+                    static const int properties[] = {BACKGROUND, BACKGROUND_IMAGE, BACKGROUND_CLIP};
+                    for (size_t i = 0; i < sizeof properties / sizeof properties[0]; ++i)
+                        if (set_pending(a, &first, properties[i], imp, v, true)) { *failed = 1; break; }
+                }
             } else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND ||
                         p == INSET_SHORTHAND || p == GAP_SHORTHAND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
@@ -2199,7 +2216,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     for (int i = 0; i < components; ++i)
                         if (set_pending(a, &first, first_property + i, imp, v, true)) { *failed = 1; break; }
                 }
-            } else if (pending_property(p) && contains_var(v)) {
+            } else if (pending_property(p) && p != BACKGROUND_IMAGE && p != BACKGROUND_CLIP && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
@@ -3326,7 +3343,8 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 }
 
 /* Custom properties are computed per element and live only in this restyle's
- * scratch arena. Color, size, spacing, gap, inset and font longhands support substitution. */
+ * scratch arena. The supported color, background, size, spacing, gap, inset
+ * and font declarations use this bounded substitution path. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity, resolving;
@@ -3563,6 +3581,25 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             buffer[used] = 0;
             char *text = trim(buffer);
             int color;
+            if (d->pending_shorthand && (d->prop == BACKGROUND || d->prop == BACKGROUND_IMAGE ||
+                                         d->prop == BACKGROUND_CLIP)) {
+                background_value parsed;
+                if (!expanded || !parse_background_value(text, &parsed))
+                    (void)parse_background_value("initial", &parsed);
+                if (d->prop == BACKGROUND) {
+                    r->color_kind = parsed.kind;
+                    s->background = (uint32_t)parsed.color & UINT32_C(0xffffff);
+                    s->background_transparency = (uint8_t)((uint32_t)parsed.color >> 24);
+                    s->has_background = s->background_transparency != 255;
+                } else if (d->prop == BACKGROUND_IMAGE) {
+                    if (parsed.inherit_image && parent) s->gradient = parent->gradient;
+                    else if (parsed.has_image) s->gradient = parsed.gradient;
+                    else memset(&s->gradient, 0, sizeof s->gradient);
+                } else
+                    s->background_clip = parsed.clip < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
+                                                         : (sb_background_clip)parsed.clip;
+                continue;
+            }
             if (d->prop == COLOR) {
                 if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset") || eq_ascii(text, "currentcolor"))
                     s->color = parent_color;
