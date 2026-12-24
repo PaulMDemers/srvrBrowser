@@ -28,7 +28,7 @@ enum {
     TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
-    TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
+    TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
 };
 typedef enum { ATTR_PRESENT, ATTR_EQUAL, ATTR_WORD, ATTR_DASH, ATTR_PREFIX, ATTR_SUFFIX, ATTR_SUBSTRING } attr_op;
@@ -3190,6 +3190,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
             if (prefix == ':') {
                 static const struct { const char *name; unsigned char kind; } pseudos[] = {
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED}, {"lang", TERM_LANG},
+                    {"enabled", TERM_ENABLED}, {"disabled", TERM_DISABLED},
                     {"is", TERM_IS}, {"where", TERM_WHERE}, {"not", TERM_NOT},
                     {"has", TERM_HAS},
                     {"root", TERM_ROOT}, {"scope", TERM_SCOPE},
@@ -3706,6 +3707,54 @@ static int language_matches(sb_view *view, sb_style_budget *budget, const select
     }
 }
 
+static int disabled_attribute(sb_view *view, sb_style_budget *budget, const sb_node *node) {
+    if (node->disabled) return 1;
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (budget && style_charge(view, budget)) return -1;
+        if (!strcmp(a->name, "disabled")) return 1;
+    }
+    return 0;
+}
+/* Fieldsets disable descendants except those in their first legend. Options
+ * and optgroups also follow disabled select/optgroup ancestors. The scans
+ * are charged, including searches for a fieldset's first legend. */
+static int disabled_state(sb_view *view, sb_style_budget *budget, const selector_state *state,
+                          size_t index) {
+    const sb_node *node = &state->doc->nodes[index];
+    const char *tag = node->tag;
+    bool option = !strcmp(tag, "option") || !strcmp(tag, "optgroup");
+    if (!option && strcmp(tag, "input") && strcmp(tag, "select") && strcmp(tag, "textarea") &&
+        strcmp(tag, "button") && strcmp(tag, "fieldset")) return 2; /* Neither state applies. */
+    int own = disabled_attribute(view, budget, node);
+    if (own) return own;
+    size_t branch = index;
+    while (branch) {
+        if (budget && style_charge(view, budget)) return -1;
+        size_t parent = state->doc->nodes[branch].parent;
+        const sb_node *ancestor = &state->doc->nodes[parent];
+        const char *ancestor_tag = ancestor->tag;
+        if (ancestor_tag && option && (!strcmp(ancestor_tag, "select") || !strcmp(ancestor_tag, "optgroup"))) {
+            int disabled = disabled_attribute(view, budget, ancestor);
+            if (disabled) return disabled;
+        }
+        if (ancestor_tag && !strcmp(ancestor_tag, "fieldset")) {
+            int disabled = disabled_attribute(view, budget, ancestor);
+            if (disabled < 0) return -1;
+            if (disabled) {
+                size_t first_legend = 0;
+                for (size_t child = ancestor->first; child; child = state->doc->nodes[child].next) {
+                    if (budget && style_charge(view, budget)) return -1;
+                    const char *child_tag = state->doc->nodes[child].tag;
+                    if (child_tag && !strcmp(child_tag, "legend")) { first_legend = child; break; }
+                }
+                if (branch != first_legend) return 1;
+            }
+        }
+        branch = parent;
+    }
+    return 0;
+}
+
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
                             size_t index, const selector_state *state, const selector *sel, int part) {
     sb_node staged;
@@ -3738,6 +3787,12 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
         case TERM_LANG: matched = language_matches(view, budget, state, index, t); break;
+        case TERM_ENABLED: case TERM_DISABLED: {
+            int disabled = disabled_state(view, budget, state, index);
+            if (disabled < 0) return -1;
+            matched = disabled != 2 && (t->kind == TERM_DISABLED ? disabled : !disabled);
+            break;
+        }
         /* Treat all hyperlinks as unvisited, independent of host history. */
         case TERM_VISITED: matched = 0; break;
         case TERM_LINK: {
