@@ -165,7 +165,12 @@ enum {
     GRID_ROW_SHORTHAND, GRID_COLUMN_SHORTHAND, GRID_AREA_SHORTHAND
 };
 static bool sizing_property(int p) { return p >= WIDTH && p <= MAX_HEIGHT; }
-static bool pending_property(int p) { return p == COLOR || p == BACKGROUND || sizing_property(p); }
+static bool spacing_property(int p) {
+    return (p >= MARGIN_TOP && p <= MARGIN_LEFT) || (p >= PADDING_TOP && p <= PADDING_LEFT);
+}
+static bool pending_property(int p) {
+    return p == COLOR || p == BACKGROUND || sizing_property(p) || spacing_property(p);
+}
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
@@ -1166,6 +1171,10 @@ static int value(int prop, const char *s, int *out) {
         *out = sign * n;
         return 1;
     }
+    if (prop >= PADDING_TOP && prop <= PADDING_LEFT) {
+        if (eq_ascii(s, "inherit")) { *out = SIZE_INHERIT; return 1; }
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) { *out = 0; return 1; }
+    }
     if ((prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
          prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT ||
          (prop >= PADDING_TOP && prop <= PADDING_LEFT))) {
@@ -1661,7 +1670,7 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
                              p == PADDING_SHORTHAND ? PADDING_TOP : INSET_TOP;
         if (!count || count > 4)
             return 0;
-        if ((p == MARGIN_SHORTHAND || p == INSET_SHORTHAND) && count > 1)
+        if (count > 1)
             for (int i = 0; i < count; ++i)
                 if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
                     eq_ascii(tokens[i], "unset")) return 0;
@@ -3250,7 +3259,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 }
 
 /* Custom properties are computed per element and live only in this restyle's
- * scratch arena. Color, background-color and sizing longhands support substitution. */
+ * scratch arena. Color, background-color, size and spacing longhands support substitution. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity;
@@ -3500,7 +3509,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 }
             } else if (!expanded || !value(d->prop, text, &resolved_value))
                 resolved_value = 0; /* Invalid at computed-value time uses the initial size. */
-            if (!sizing_property(d->prop)) continue;
+            if (!sizing_property(d->prop) && !spacing_property(d->prop)) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
@@ -3632,7 +3641,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case PADDING_RIGHT:
         case PADDING_BOTTOM:
         case PADDING_LEFT:
-            s->padding[d->prop - PADDING_TOP] = d->value;
+            s->padding[d->prop - PADDING_TOP] = resolved_value == SIZE_INHERIT
+                ? (parent ? parent->padding[d->prop - PADDING_TOP] : 0) : resolved_value;
             break;
         case FONT_SIZE:
             s->font_size = computed_font(d->value, parent_font, root_font);
@@ -3750,12 +3760,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case MARGIN_LEFT: {
             int side = d->prop - MARGIN_TOP;
             unsigned bit = 1u << side;
-            if (box_percent(d->value)) {
+            if (box_percent(resolved_value)) {
                 s->margin_percent |= bit;
-                s->margin[side] = d->value - BOX_PERCENT - BOX_PERCENT_OFFSET;
+                s->margin[side] = resolved_value - BOX_PERCENT - BOX_PERCENT_OFFSET;
             } else {
                 s->margin_percent &= ~bit;
-                s->margin[side] = d->value;
+                s->margin[side] = resolved_value;
             }
             break;
         }
