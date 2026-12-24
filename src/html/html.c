@@ -306,6 +306,19 @@ static void close_item(sb_document *doc, const size_t *stack, size_t *depth, int
             return;
     }
 }
+/* A button start closes an open button only within ordinary HTML scope.
+ * Foreign namespaces and active formatting reconstruction are not modeled. */
+static void close_button(sb_document *doc, const size_t *stack, size_t *depth) {
+    static const char *const boundary[] = {
+        "applet", "caption", "table", "td", "th", "marquee", "object", "select", "template"
+    };
+    for (size_t j = *depth; j > 1; --j) {
+        const char *tag = doc->nodes[stack[j]].tag;
+        if (!strcmp(tag, "button")) { *depth = j - 1; return; }
+        for (size_t i = 0; i < sizeof boundary / sizeof boundary[0]; ++i)
+            if (!strcmp(tag, boundary[i])) return;
+    }
+}
 static int void_tag(const char *s, size_t n) {
     static const char *const tags[] = {"area",  "base", "br",   "col",   "embed",  "hr",    "img",
                                        "input", "link", "meta", "param", "source", "track", "wbr"};
@@ -646,6 +659,8 @@ static int parse_document(sb_document *doc, const unsigned char *bytes, size_t l
                         break;
                 }
             }
+            if (same(input + start, end - start, "button"))
+                close_button(doc, stack, &depth);
             if (same(input + start, end - start, "a")) {
                 for (j = depth; j > 1; j--) {
                     if (doc->nodes[stack[j]].tag && !strcmp(doc->nodes[stack[j]].tag, "a")) {
