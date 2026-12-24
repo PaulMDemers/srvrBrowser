@@ -45,6 +45,40 @@ bool js_new_array(program *p, size_t offset, js_value *out) {
 bool js_is_array(js_value value) {
     return value.kind == SB_SCRIPT_OBJECT && value.object && !value.object->host_id && value.object->array;
 }
+bool js_is_plain_object(js_value value) {
+    return value.kind == SB_SCRIPT_OBJECT && value.object && !value.object->host_id && !value.object->array;
+}
+
+/* LengthOfArrayLike for plain objects and the primitive length values this
+ * interpreter can convert without invoking user code. */
+bool js_array_like_length(program *p, js_value object, size_t offset, uint32_t *out) {
+    js_value key, value;
+    if (!js_ascii_string(p, "length", offset, &key)) return false;
+    bool ok = js_read_computed(p, offset, object, key, false, &value);
+    js_release(p, key);
+    if (!ok) return false;
+    double number;
+    switch (value.kind) {
+    case SB_SCRIPT_UNDEFINED: number = NAN; break;
+    case SB_SCRIPT_NULL: number = 0; break;
+    case SB_SCRIPT_BOOLEAN: number = value.number != 0; break;
+    case SB_SCRIPT_NUMBER: number = value.number; break;
+    case SB_SCRIPT_STRING:
+        ok = js_string_number(p, value.string, offset, &number);
+        break;
+    default:
+        ok = js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported array-like length coercion");
+        break;
+    }
+    js_release(p, value);
+    if (!ok) return false;
+    if (isnan(number) || number <= 0) { *out = 0; return true; }
+    number = trunc(number);
+    if (number > UINT32_MAX)
+        return js_raise(&p->s, SB_SCRIPT_RANGE, offset, "array length exceeded");
+    *out = (uint32_t)number;
+    return true;
+}
 uint32_t js_array_length(js_value value) { return value.object->array_length; }
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset) {
     if (value.kind != SB_SCRIPT_OBJECT || !value.object || !value.object->array || length > UINT32_MAX)
@@ -262,10 +296,13 @@ bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset,
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from mapping");
     js_value source = args[0];
     bool array = js_is_array(source), string = source.kind == SB_SCRIPT_STRING;
-    size_t id = array || string ? 0 : js_host_id(source);
+    bool plain = js_is_plain_object(source);
+    size_t id = array || string || plain ? 0 : js_host_id(source);
     uint32_t length = 0;
     if (array) length = source.object->array_length;
-    else if (!string) {
+    else if (plain) {
+        if (!js_array_like_length(p, source, offset, &length)) return false;
+    } else if (!string) {
         if (!id || !p->host.indexed_length || !p->host.read_index)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
         if (!p->host.indexed_length(p, source, offset, &length)) return false;
@@ -284,7 +321,7 @@ bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset,
             bool has;
             ok = js_iteration_next(p, source, &cursor, offset, &has, &roots[1]);
             if (!ok || !has) break;
-        } else if (array) ok = js_read_computed(p, offset, source, key, false, &roots[1]);
+        } else if (array || plain) ok = js_read_computed(p, offset, source, key, false, &roots[1]);
         else ok = p->host.read_index(p, offset, id, source, i, &roots[1]);
         if (!ok) break;
         ok = js_write_computed(p, offset, roots[0], key, roots[1]);

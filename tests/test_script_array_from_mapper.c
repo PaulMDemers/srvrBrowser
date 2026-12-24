@@ -94,7 +94,7 @@ int main(void) {
     check("let a=Array.from([[1],2],Array.isArray);a[0]===true && a[1]===false;");
     check("try{Array.from([1],null);}catch(e){e.name==='TypeError';}");
     check("function f(v){return v;}try{Array.from([1],f,{});}catch(e){e.name==='TypeError';}");
-    check("function f(v){return v;}try{Array.from({},f);}catch(e){e.name==='TypeError';}");
+    check("function f(v){return v;}Array.from({},f).length===0;");
     const char gc[] = "function f(v,i){let j=0;while(j<200){let x=[j,{v:j}];j++;}return {v:v};}"
                       "let b=Array.from([1,2,3,4],f);b[0].v===1 && b[3].v===4;";
     sb_script_options options = sb_script_defaults(); options.memory_bytes = 16384; options.steps = 1000000;

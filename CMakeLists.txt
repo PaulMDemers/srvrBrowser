@@ -44,7 +44,7 @@ if(SB_SCRIPT_ONLY OR BUILD_TESTING)
         target_link_libraries(test_script PRIVATE srvr_browser_script)
         set(standalone_tests script_identifier_name script_range script_array script_array_methods script_array_search
             script_array_constructor script_array_slice script_array_join
-            script_array_from_string script_array_at script_array_reverse script_array_to_reversed script_array_with script_array_copy_within script_array_shift script_array_unshift script_array_to_spliced script_array_splice script_array_flat script_array_to_sorted script_array_sort script_array_foreach script_array_map script_array_filter script_array_predicates script_array_find script_array_find_last script_array_literal_capacity script_array_reduce script_array_flatmap script_array_from_mapper
+            script_array_from_string script_array_at script_array_reverse script_array_to_reversed script_array_with script_array_copy_within script_array_shift script_array_unshift script_array_to_spliced script_array_splice script_array_flat script_array_to_sorted script_array_sort script_array_foreach script_array_map script_array_filter script_array_predicates script_array_find script_array_find_last script_array_literal_capacity script_array_reduce script_array_flatmap script_array_from_mapper script_array_from_object
             script_array_concat script_array_fill script_array_last_index
             script_for_of script_for_of_string
             script_string_at script_string_search script_string_index

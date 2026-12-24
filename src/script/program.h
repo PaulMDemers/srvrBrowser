@@ -154,6 +154,8 @@ void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
 bool js_new_array(program *p, size_t offset, js_value *out);
 bool js_is_array(js_value value);
+bool js_is_plain_object(js_value value);
+bool js_array_like_length(program *p, js_value object, size_t offset, uint32_t *out);
 uint32_t js_array_length(js_value value);
 bool js_array_own_index(program *p, js_value array, uint32_t index, size_t offset,
                         bool *present, js_value *out);

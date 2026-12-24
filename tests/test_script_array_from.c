@@ -47,7 +47,7 @@ int main(void){
         "function map(x){return x;}function invalid(){try{Array.from();}catch(e){if(e.name!=='TypeError')return false;}"
         "try{Array.from(a.dataset);}catch(e){if(e.name!=='TypeError')return false;}"
         "try{Array.from(a);}catch(e){if(e.name!=='TypeError')return false;}"
-        "if(Array.from(live,map)[1]!==b)return false;try{Array.from({},map);}catch(e){return e.name==='TypeError';}return false;}"
+        "if(Array.from(live,map)[1]!==b)return false;return Array.from({},map).length===0;}"
         "function removeFirst(v,i){if(i===0)v.className='one';return v;}"
         "function liveMap(){let x=Array.from(live,removeFirst);let ok=x.length===1 && x[0]===a && live.length===1 && live[0]===b;"
         "a.className='hit one';return ok && live.length===2;}"

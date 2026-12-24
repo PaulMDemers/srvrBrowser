@@ -10,7 +10,7 @@ typedef struct {
     uint32_t index, length, output_index;
     size_t offset;
     unsigned method;
-    bool waiting_callback, have_accumulator, from_indexed;
+    bool waiting_callback, have_accumulator, from_indexed, from_plain;
 } iteration_frame;
 
 bool js_raise(js_state *s, sb_script_status status, size_t offset, const char *message) {
@@ -99,16 +99,21 @@ static bool invoke(program *p, const instruction *code) {
             size_t this_argument = from_map ? 3 : 2;
             if (!reduce && code->argc >= this_argument && caller->stack[base + this_argument].kind != SB_SCRIPT_UNDEFINED)
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported callback thisArg");
-            bool from_indexed = false;
+            bool from_indexed = false, from_plain = false;
             uint32_t source_length = 0;
             if (node_list && !p->host.indexed_length(p, array, code->offset, &source_length)) return false;
             if (from_map && !js_is_array(array) && array.kind != SB_SCRIPT_STRING) {
-                size_t id = js_host_id(array);
-                if (!id || !p->host.indexed_length || !p->host.read_index)
-                    return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported Array.from source");
-                if (!p->host.iterable_length) {
-                    from_indexed = true;
-                    if (!p->host.indexed_length(p, array, code->offset, &source_length)) return false;
+                if (js_is_plain_object(array)) {
+                    from_plain = true;
+                    if (!js_array_like_length(p, array, code->offset, &source_length)) return false;
+                } else {
+                    size_t id = js_host_id(array);
+                    if (!id || !p->host.indexed_length || !p->host.read_index)
+                        return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported Array.from source");
+                    if (!p->host.iterable_length) {
+                        from_indexed = true;
+                        if (!p->host.indexed_length(p, array, code->offset, &source_length)) return false;
+                    }
                 }
             }
             /* A tagged frame is both a GC root and a continuation; callbacks
@@ -120,6 +125,7 @@ static bool invoke(program *p, const instruction *code) {
                          .frame_bytes = sizeof(*iteration), .pc = SIZE_MAX};
             iteration->method = callee.method;
             iteration->from_indexed = from_indexed;
+            iteration->from_plain = from_plain;
             iteration->length = (from_map || node_list) ? source_length : js_array_length(array);
             if (callee.method == JS_INTRINSIC_ARRAY_FIND_LAST || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX ||
                 callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT)
@@ -421,7 +427,12 @@ static bool execute(program *p) {
             if (from_map) {
                 /* The source cursor counts UTF-16 units for strings; the
                  * separately maintained callback index counts code points. */
-                if (iteration->from_indexed) {
+                if (iteration->from_plain) {
+                    present = iteration->output_index < iteration->length;
+                    js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->output_index};
+                    if (present && !js_read_computed(p, offset, f->stack[0], key, false, &value)) return false;
+                    if (present) ++iteration->output_index;
+                } else if (iteration->from_indexed) {
                     present = iteration->output_index < iteration->length;
                     if (present && !p->host.read_index(p, offset, js_host_id(f->stack[0]), f->stack[0],
                                                        iteration->output_index++, &value)) return false;
