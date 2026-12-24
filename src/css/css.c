@@ -5985,10 +5985,39 @@ static sb_display default_box_display(const char *tag) {
         "h4",     "h5",   "h6",    "pre",        "ul",      "ol",         "li",
         "dl",     "dt",   "dd",    "main",       "article", "section",    "header",
         "footer", "nav",  "aside", "blockquote", "figure",  "figcaption", "form",
-        "plaintext", "center"};
+        "plaintext", "center", "address", "search", "legend", "hgroup",
+        "dialog", "details", "summary"};
     for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); ++b)
         if (!strcmp(tag, blocks[b])) return SB_BLOCK;
     return SB_INLINE;
+}
+
+static int open_attribute(sb_view *view, sb_style_budget *budget, const sb_node *n) {
+    for (const sb_attr *a = n->attributes; a; a = a->next) {
+        if (budget && style_charge(view, budget)) return -1;
+        if (!strcmp(a->name, "open")) return 1;
+    }
+    return 0;
+}
+
+/* Approximate the closed details content slot until layout supports
+ * content-visibility. Keep the source tree intact for selector queries. */
+static int closed_details(sb_document *doc, const sb_node *n, sb_arena *scratch,
+                          sb_style_budget *budget, unsigned char **skipped) {
+    if (!n->first) return 0;
+    if (!*skipped) {
+        *skipped = sb_alloc(scratch, doc->count);
+        if (!*skipped) return -1;
+        memset(*skipped, 0, doc->count);
+    }
+    bool found = false;
+    for (size_t i = n->first; i; i = doc->nodes[i].next) {
+        if (budget && style_charge(doc->arena.view, budget)) return -1;
+        const char *tag = doc->nodes[i].tag;
+        if (!found && tag && !strcmp(tag, "summary")) found = true;
+        else (*skipped)[i] = 1;
+    }
+    return 0;
 }
 
 /* An atomic fragment owns its command range until the outer line is
@@ -6052,6 +6081,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
     }
     if (prepare_selectors(doc, rules, &scratch, &state)) goto done;
+    unsigned char *skipped = NULL;
     bool uses_custom = false, check_inline = false;
     for (r = rules; r && !uses_custom; r = r->next)
         for (decl *d = r->decls; d; d = d->next)
@@ -6146,8 +6176,15 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             else if (!strcmp(n->tag, "s") || !strcmp(n->tag, "strike") || !strcmp(n->tag, "del"))
                 s->decoration_line = SB_LINE_THROUGH;
             /* The HTML hidden state supplies a default that author display can override. */
-            if (n->hidden)
-                s->display = SB_NONE;
+            if (n->hidden || !strcmp(n->tag, "datalist")) s->display = SB_NONE;
+            if (!strcmp(n->tag, "dialog") || !strcmp(n->tag, "details")) {
+                int open = open_attribute(view, budget, n);
+                if (open < 0) goto done;
+                if (!open) {
+                    if (!strcmp(n->tag, "dialog")) s->display = SB_NONE;
+                    else if (closed_details(doc, n, &scratch, budget, &skipped)) goto done;
+                }
+            }
             decl *inline_decls = NULL;
             if (*n->inline_css) {
                 char *copy = sb_copy(&scratch, n->inline_css, strlen(n->inline_css));
@@ -6298,6 +6335,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 s->decoration_colors[line] = s->decoration_color;
             }
         }
+        if (skipped && skipped[i]) s->display = SB_NONE;
         if (environments) environments[i] = custom.head;
     }
     /* Check parents before children once display and position have been
