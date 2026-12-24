@@ -1687,6 +1687,73 @@ static void subunit_column_span(void) {
     sb_view_destroy(view);
 }
 
+static void fractional_flex_minimum(int dense, int percent, int subunit) {
+    char html[1300];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;"
+        "grid-template-columns:minmax(%s,%s) %s %s;column-gap:2px;row-gap:4px;"
+        "font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px'>WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW</div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", percent ? "40%" : "80.5px",
+        subunit ? ".25fr" : "1fr", subunit ? ".25fr" : "1fr", subunit ? ".25fr" : "1fr");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int widths[] = {214,304};
+    const int left[2][2][2][3] = {{{{0,83,149},{0,165,299}}, {{0,102,204},{0,204,408}}},
+                                  {{{0,88,152},{0,175,304}}, {{0,124,215},{0,247,430}}}};
+    const int right[2][2][2][3] = {{{{81,147,214},{161,295,428}}, {{100,202,304},{200,404,608}}},
+                                   {{{86,150,214},{171,300,428}}, {{122,213,304},{243,426,608}}}};
+    const int sub_left[2][2][2][3] = {{{{0,83,117},{0,165,234}}, {{0,83,139},{0,165,279}}},
+                                      {{{0,88,121},{0,175,241}}, {{0,124,170},{0,247,340}}}};
+    const int sub_right[2][2][2][3] = {{{{81,115,149},{161,230,299}}, {{81,137,194},{161,275,389}}},
+                                       {{{86,119,152},{171,237,304}}, {{122,168,215},{243,336,430}}}};
+    const int cols[2][5] = {{2,0,1,1,0},{2,0,1,0,1}};
+    const int ys[2][5] = {{0,47,0,47,84},{0,0,0,52,52}}, heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int v = 0; v < 2; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100) && !sb_view_layout(view,widths[v]*z));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int col = cols[dense][j];
+            int l = subunit ? sub_left[percent][v][z-1][col] : left[percent][v][z-1][col];
+            int r = subunit ? sub_right[percent][v][z-1][col] : right[percent][v][z-1][col];
+            if (box->x != l || box->w != r-l)
+                fprintf(stderr,"min percent%d dense%d v%d z%d %s x%d w%d expected x%d w%d\n",
+                        percent,dense,v,z,ids[j],box->x,box->w,l,r-l);
+            assert(box->x == l && box->w == r-l && box->y == ys[dense][j]*z && box->h == heights[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void percent_flex_minimum_gap(void) {
+    const char html[] = "<style>body{margin:0}#g{display:grid;grid-template-columns:minmax(40%,1fr) 1fr 1fr;"
+        "column-gap:5%;row-gap:4px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px'></div><div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, sizeof html - 1));
+    const int left[2][3] = {{0,96,160},{0,193,321}}, right[2][3] = {{86,150,214},{171,300,428}};
+    const int cols[] = {2,0,1,1,0}, ys[] = {0,47,0,47,84}, heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100) && !sb_view_layout(view,214*z));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int col = cols[j], l = left[z-1][col], r = right[z-1][col];
+            if (box->x != l || box->w != r-l)
+                fprintf(stderr,"percent gap z%d %s x%d w%d expected x%d w%d\n",z,ids[j],box->x,box->w,l,r-l);
+            assert(box->x == l && box->w == r-l && box->y == ys[j]*z && box->h == heights[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
@@ -1705,6 +1772,10 @@ int main(void) {
             for (int alignment = 0; alignment < (released ? 2 : 3); ++alignment)
                 for (int full = 0; full < 2; ++full)
                     automatic_content_subunit(dense, released, alignment, full);
+    percent_flex_minimum_gap();
+    for (int dense = 0; dense < 2; ++dense)
+        for (int percent = 0; percent < 2; ++percent)
+            for (int subunit = 0; subunit < 2; ++subunit) fractional_flex_minimum(dense, percent, subunit);
     subunit_column_span();
     automatic_content_subunit_rounding();
     automatic_content_flex_floor_leading();

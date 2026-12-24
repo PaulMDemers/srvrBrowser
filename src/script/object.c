@@ -240,7 +240,7 @@ static unsigned array_method_key(const js_string *key) {
     static const struct { const char *name; unsigned method; } names[] = {
         {"push", JS_INTRINSIC_ARRAY_PUSH}, {"pop", JS_INTRINSIC_ARRAY_POP},
         {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF},
-        {"slice", JS_INTRINSIC_ARRAY_SLICE}
+        {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -432,12 +432,77 @@ static bool array_slice(program *p, js_object *source, const js_value *args, siz
     return ok;
 }
 
+static bool join_append(program *p, const js_string *source, js_string *target,
+                        size_t *used, size_t offset) {
+    if (source->length > SIZE_MAX - *used ||
+        (target && (*used > target->length || source->length > target->length - *used)))
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "joined string too long");
+    for (size_t i = 0; i < source->length;) {
+        if (!js_step(&p->s, offset)) return false;
+        size_t count = source->length - i;
+        if (count > 64) count = 64;
+        if (target) memcpy(target->units + *used + i, source->units + i, count * sizeof(uint16_t));
+        i += count;
+    }
+    *used += source->length;
+    return true;
+}
+
+/* Null, undefined, and holes produce empty fields. Only the runtime's
+ * existing primitive string conversions are supported. */
+static bool join_pass(program *p, const js_object *object, const js_string *separator,
+                      js_string *target, size_t offset, size_t *used) {
+    *used = 0;
+    for (uint32_t i = 0; i < object->array_length; ++i) {
+        if (!js_step(&p->s, offset)) return false;
+        if (i && !join_append(p, separator, target, used, offset)) return false;
+        const property *found = NULL;
+        for (const property *field = object->fields; field; field = field->next) {
+            if (!js_step(&p->s, offset)) return false;
+            uint32_t index;
+            if (stored_array_index(p, field, &index) && index == i) { found = field; break; }
+        }
+        if (!found || found->value.kind == SB_SCRIPT_NULL || found->value.kind == SB_SCRIPT_UNDEFINED) continue;
+        js_value text;
+        if (!js_property_key(p, found->value, offset, &text)) return false;
+        bool ok = join_append(p, text.string, target, used, offset);
+        js_release(p, text);
+        if (!ok) return false;
+    }
+    return true;
+}
+static bool array_join(program *p, const js_object *object, const js_value *args, size_t argc,
+                       size_t offset, js_value *out) {
+    js_value separator;
+    if (!argc || args[0].kind == SB_SCRIPT_UNDEFINED) {
+        if (!js_ascii_string(p, ",", offset, &separator)) return false;
+    } else if (!js_property_key(p, args[0], offset, &separator)) return false;
+    size_t length;
+    bool ok = join_pass(p, object, separator.string, NULL, offset, &length);
+    if (!ok) { js_release(p, separator); return false; }
+    js_string *string = js_create_string(p, length, offset);
+    if (!string) { js_release(p, separator); return false; }
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = string};
+    size_t copied;
+    ok = join_pass(p, object, separator.string, string, offset, &copied);
+    js_release(p, separator);
+    if (!ok) { js_release(p, value); return false; }
+    if (copied != length) {
+        js_release(p, value);
+        return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "joined string changed during copy");
+    }
+    *out = value;
+    return true;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_JOIN)
+        return array_join(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_SLICE)
         return array_slice(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_INCLUDES || callee.method == JS_INTRINSIC_ARRAY_INDEX_OF)
@@ -524,6 +589,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "includes")) method = JS_INTRINSIC_ARRAY_INCLUDES;
         else if (js_matches(p, key->offset, key->name.length, "indexOf")) method = JS_INTRINSIC_ARRAY_INDEX_OF;
         else if (js_matches(p, key->offset, key->name.length, "slice")) method = JS_INTRINSIC_ARRAY_SLICE;
+        else if (js_matches(p, key->offset, key->name.length, "join")) method = JS_INTRINSIC_ARRAY_JOIN;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

@@ -3315,9 +3315,10 @@ static bool grid_mixed_flex_track(int value) {
     return flexible_track(value);
 }
 
-/* Fixed integer minima are already handled by the flex track allocator. */
+/* Fixed and percentage minima are already handled by the flex allocator. */
 static bool grid_mixed_flex_minimum(int value) {
-    return !value || value == SB_GRID_ZERO || (value < 0 && value > SB_GRID_FRACTION);
+    return !value || value == SB_GRID_ZERO ||
+           (value < 0 && value > SB_GRID_MIN_CONTENT) || value >= SB_GRID_PERCENT;
 }
 
 /* Mixed flex placement measures empty or simple text items. Other

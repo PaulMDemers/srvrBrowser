@@ -92,7 +92,7 @@ static bool invoke(program *p, const instruction *code) {
             result = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
         } else if (callee.method == JS_INTRINSIC_ARRAY_PUSH || callee.method == JS_INTRINSIC_ARRAY_POP ||
                    callee.method == JS_INTRINSIC_ARRAY_INCLUDES || callee.method == JS_INTRINSIC_ARRAY_INDEX_OF ||
-                   callee.method == JS_INTRINSIC_ARRAY_SLICE) {
+                   callee.method == JS_INTRINSIC_ARRAY_SLICE || callee.method == JS_INTRINSIC_ARRAY_JOIN) {
             if (!js_array_method(p, callee, caller->stack + base + 1, code->argc, code->offset, &result)) return false;
         } else return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported intrinsic call");
         while (caller->top > base) js_release(p, caller->stack[--caller->top]);

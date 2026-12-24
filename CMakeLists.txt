@@ -43,7 +43,7 @@ if(SB_SCRIPT_ONLY OR BUILD_TESTING)
         add_executable(test_script tests/test_script.c)
         target_link_libraries(test_script PRIVATE srvr_browser_script)
         set(array_tests script_array script_array_methods script_array_search
-            script_array_constructor script_array_slice)
+            script_array_constructor script_array_slice script_array_join)
         set(array_targets)
         foreach(name IN LISTS array_tests)
             add_executable(test_${name} tests/test_${name}.c)
