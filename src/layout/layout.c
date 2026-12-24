@@ -2122,17 +2122,44 @@ static bool simple_block_children(const sb_document *doc, const sb_node *item) {
     return found;
 }
 
-/* The bounded column intrinsic path only needs fixed, empty block children.
- * Cyclic percentages and text use the existing fallback. */
-static bool fixed_empty_block_children(const sb_document *doc, const sb_node *item) {
-    if (!simple_block_children(doc, item)) return false;
-    for (size_t i = item->first; i; i = doc->nodes[i].next) {
-        const sb_node *n = &doc->nodes[i];
-        if (!n->tag || n->style.display == SB_NONE) continue;
-        if (n->first || n->style.width <= 0 || n->style.width >= SB_WIDTH_CH ||
-            !strcmp(n->tag, "img")) return false;
+/* A fixed-width block contributes its own width even when static block
+ * descendants overflow it. Keep this traversal bounded and text-free. */
+static bool fixed_block_children(const sb_document *doc, const sb_node *item) {
+    if (simple_block_children(doc, item)) {
+        bool empty = true;
+        for (size_t i = item->first; i; i = doc->nodes[i].next) {
+            const sb_node *n = &doc->nodes[i];
+            if (!n->tag || n->style.display == SB_NONE) continue;
+            if (n->first || n->style.width <= 0 || n->style.width >= SB_WIDTH_CH ||
+                !strcmp(n->tag, "img")) { empty = false; break; }
+        }
+        if (empty) return true;
     }
-    return true;
+    size_t root = (size_t)(item - doc->nodes), count = 0;
+    bool found = false;
+    for (size_t i = item->first; i; i = sb_next_node(doc, root, i)) {
+        const sb_node *n = &doc->nodes[i];
+        const sb_style *s = &n->style;
+        if (++count > 256) return false;
+        if (!n->tag) {
+            for (const char *p = n->text; *p; ++p) if (!whitespace((unsigned char)*p)) return false;
+            continue;
+        }
+        if (s->display == SB_NONE) continue;
+        if (s->display != SB_BLOCK || s->position != SB_STATIC || s->z_index_set ||
+            s->float_side || s->clear_side || s->grid || s->flex_row || s->flex_column ||
+            s->ratio_width || sb_control_node(n) || !strcmp(n->tag, "img") ||
+            (s->height < 0 && s->height != INT_MIN)) return false;
+        if (n->parent != root) continue;
+        if (s->width <= 0 || s->width >= SB_WIDTH_CH || s->flex ||
+            (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
+            (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
+            s->fit_content_width || s->min_content_width || s->max_content_width ||
+            s->padding[1] < 0 || s->padding[3] < 0 || (s->margin_percent & 10u) ||
+            s->margin[1] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO) return false;
+        found = true;
+    }
+    return found;
 }
 
 static int flex_item_sizes(flow *, size_t, int *, int *, flex_item *, int *, int *);
@@ -3655,7 +3682,7 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
             if (s->flex_column && s->flex_wrap && !s->height && !s->min_height && !s->max_height &&
                 n->style.ratio_width && !n->style.width && !n->style.min_width &&
                 (!n->style.clip_overflow || n->style.overflow_clip_only) &&
-                fixed_empty_block_children(f->doc, n)) {
+                fixed_block_children(f->doc, n)) {
                 int content_minimum, content_maximum, padding[4], horizontal, vertical;
                 bounds limits;
                 if (block_children_widths(&intrinsic, n, &content_minimum, &content_maximum) ||

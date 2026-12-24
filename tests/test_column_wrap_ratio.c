@@ -729,13 +729,14 @@ static int run_nested_intrinsic_width(int mode, int zoom, int density) {
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
-static int run_collapsed_nested_width(int zoom, int density) {
-    const char *html="<!doctype html><style>body{margin:0;background:white}"
+static int run_collapsed_nested_width(int nested, int zoom, int density) {
+    char html[768];
+    snprintf(html,sizeof html,"<!doctype html><style>body{margin:0;background:white}"
         "#g{display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
         "align-items:flex-start;padding-bottom:10px;background:red}#item{aspect-ratio:1;"
         "height:50px;min-height:0;max-height:0;flex:0 1 auto;background:green}"
-        "a{display:block;width:20px;height:5px;visibility:hidden}</style>"
-        "<div id=g><div id=item><a href=target></a></div></div>";
+        "a{display:block;width:20px;height:5px;visibility:hidden}span{display:block;width:40px;height:1px}</style>"
+        "<div id=g><div id=item><a href=target>%s</a></div></div>",nested ? "<span></span>" : "");
     sb_view *view=sb_srvrui_create(NULL);
     if(!view || sb_view_load_html(view,html,strlen(html)) || sb_view_set_zoom(view,zoom*100) ||
        sb_view_layout(view,40*zoom)){if(view)sb_view_destroy(view);return 1;}
@@ -755,7 +756,7 @@ static int run_collapsed_nested_width(int zoom, int density) {
         if(pixels[(size_t)y*stride+x]!=expected)errors++;
         if(density==1 && x<width && sb_view_link_at(view,x,y))errors++;
     }
-    printf("collapsed-nested-width zoom=%d density=%d %s errors=%zu\n",zoom,density,errors ? "FAIL" : "PASS",errors);
+    printf("collapsed-nested-width nested=%d zoom=%d density=%d %s errors=%zu\n",nested,zoom,density,errors ? "FAIL" : "PASS",errors);
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
@@ -1038,7 +1039,7 @@ int main(void) {
         for(int mode=0;mode<4;mode++)failures+=run_auto_min_edges(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_indefinite_nested(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_nested_intrinsic_width(mode,zoom,density);
-        failures+=run_collapsed_nested_width(zoom,density);
+        for(int mode=0;mode<2;mode++)failures+=run_collapsed_nested_width(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_cyclic_percent_child(mode,zoom,density);
         for(int mode=0;mode<2;mode++)failures+=run_nested_auto_edges(mode,zoom,density);
         for(int mode=0;mode<6;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
