@@ -57,13 +57,21 @@ static int sample_axis(sample_map map, int offset) {
 }
 
 static void draw_image(struct desk_canvas *canvas, const sb_node *node, struct desk_rect box,
-                       struct desk_rect visible, bool focused) {
+                       struct desk_rect visible, bool focused, int zoom) {
     int w = node->image_width, h = node->image_height;
     if (!node->pixels || w <= 0 || h <= 0 || !visible.w || !visible.h) return;
     int nx = box.w, dx = w, ny = box.h, dy = h;
-    if (node->style.object_fit != SB_FIT_FILL) {
+    sb_fit fit = node->style.object_fit;
+    if (!zoom) zoom = 100;
+    if (fit == SB_FIT_SCALE_DOWN)
+        fit = (int64_t)w * zoom > (int64_t)box.w * 100 || (int64_t)h * zoom > (int64_t)box.h * 100
+            ? SB_FIT_CONTAIN : SB_FIT_NONE;
+    if (fit == SB_FIT_NONE) {
+        nx = ny = zoom;
+        dx = dy = 100;
+    } else if (fit != SB_FIT_FILL) {
         bool width_smaller = (int64_t)box.w * h < (int64_t)box.h * w;
-        if (width_smaller == (node->style.object_fit == SB_FIT_CONTAIN)) {
+        if (width_smaller == (fit == SB_FIT_CONTAIN)) {
             ny = nx;
             dy = dx;
         } else {
@@ -615,7 +623,7 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
         } else if (cmd->op == SB_IMAGE && visible.w > 0 && visible.h > 0 &&
                    cmd->node < v->doc.count) {
             draw_image(canvas, &v->doc.nodes[cmd->node], r, visible,
-                       cmd->link && cmd->link == v->focused);
+                       cmd->link && cmd->link == v->focused, v->layout.zoom);
         } else if (cmd->op == SB_CHECKBOX && visible.w > 0 && visible.h > 0 &&
                    cmd->node < v->doc.count) {
             draw_checkbox(canvas, &v->doc.nodes[cmd->node], r, v->focused == cmd->node);

@@ -13,7 +13,7 @@ typedef struct { sb_view *view; sb_chunk *chunks; } sb_arena;
 typedef enum { SB_FLOAT_NONE, SB_FLOAT_LEFT, SB_FLOAT_RIGHT, SB_FLOAT_BOTH } sb_float;
 typedef enum { SB_INLINE, SB_BLOCK, SB_NONE } sb_display;
 typedef enum { SB_BACKGROUND_BORDER, SB_BACKGROUND_PADDING, SB_BACKGROUND_CONTENT } sb_background_clip;
-typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER } sb_fit;
+typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER, SB_FIT_NONE, SB_FIT_SCALE_DOWN } sb_fit;
 typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
 typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT, SB_ALIGN_AUTO } sb_text_align;

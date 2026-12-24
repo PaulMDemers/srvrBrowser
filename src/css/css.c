@@ -1207,6 +1207,10 @@ static int value(int prop, const char *s, int *out) {
             *out = SB_FIT_CONTAIN;
         else if (eq_ascii(s, "cover"))
             *out = SB_FIT_COVER;
+        else if (eq_ascii(s, "none"))
+            *out = SB_FIT_NONE;
+        else if (eq_ascii(s, "scale-down"))
+            *out = SB_FIT_SCALE_DOWN;
         else
             return 0;
         return 1;

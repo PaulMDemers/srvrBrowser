@@ -1621,7 +1621,7 @@ int main(void) {
                         ".card {height:20px !important; object-fit:cover}"
                         "img {height:25px; max-height:10%; overflow:visible; object-fit:scale-down}"
                         "img {height:-1px; max-height:32768px; height:1..5px; height:100%;"
-                        "max-height:auto; overflow:scroll; object-fit:none}";
+                        "max-height:auto; overflow:scroll; object-fit:bogus}";
         nodes[2].inline_css = "width:auto; height:auto; max-height:0; overflow:hidden";
         nodes[3].inline_css = "height:0px; max-height:none; object-fit:fill";
         assert(sb_style_document(&images) == 0);
@@ -1632,7 +1632,7 @@ int main(void) {
                nodes[3].style.max_height == 0 && !nodes[3].style.clip_overflow &&
                nodes[3].style.object_fit == SB_FIT_FILL);
         assert(nodes[7].style.height == -10001 && nodes[7].style.max_height == -1001 &&
-               nodes[7].style.object_fit == SB_FIT_CONTAIN);
+               nodes[7].style.object_fit == SB_FIT_SCALE_DOWN);
         assert(nodes[4].style.height == 0 && nodes[4].style.max_height == 0 &&
                !nodes[4].style.clip_overflow && nodes[4].style.object_fit == SB_FIT_FILL);
         nodes[7].inline_css = "height:1.5px; height:1..5px";
