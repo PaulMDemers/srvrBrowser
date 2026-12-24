@@ -3766,6 +3766,14 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
     int zoom = l->zoom ? l->zoom : 100;
     int64_t gap = s->row_gap_percent ? 0 : (int64_t)s->row_gap * zoom * 100;
     int measured[SB_GRID_COLUMNS] = {0};
+    bounds spans[SB_GRID_COLUMNS][SB_GRID_COLUMNS] = {0};
+    bool occupied[SB_GRID_COLUMNS] = {false}, automatic[SB_GRID_COLUMNS] = {false};
+    int fixed[SB_GRID_COLUMNS] = {0};
+    bool allow_spans = plan->numbered && !plan->cells && rows->count <= SB_GRID_COLUMNS && !s->row_gap_percent;
+    bool has_spans = false;
+    if (allow_spans) for (int i = 0; i < rows->count; ++i)
+        automatic[i] = grid_track_value(i - rows->leading, s->grid_rows, s->grid_row_count,
+                                         s->grid_auto_rows, s->grid_auto_row_count) == SB_GRID_AUTO;
     if (plan->children_count > SIZE_MAX / sizeof(grid_pending_item))
         return error(l, "too many grid items");
     grid_pending_item *pending = plan->children_count ?
@@ -3793,18 +3801,31 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
         p->row = y;
         grid_span column = grid_area_span(&plan->x, x);
         if (absolute_before(f, i) || layout_grid_item(f, s, i, column, f->y, -1, &p->item)) return -1;
-        if (y.limit != y.first + 1) continue;
         int size;
         if (nonnegative_size(l, (int64_t)p->item.bottom - f->y, &size)) return -1;
+        int start = rows->leading + y.first, span = y.limit - y.first;
+        if (span > 1) {
+            if (!allow_spans || start < 0 || start >= rows->count || span > rows->count - start) continue;
+            bool all_auto = true;
+            for (int j = start; j < start + span; ++j) if (!automatic[j]) all_auto = false;
+            if (!all_auto) continue;
+            bounds *group = &spans[start][span - 1];
+            if (size > group->min) group->min = group->max = size;
+            has_spans = true;
+            continue;
+        }
         int value = grid_track_value(y.first, s->grid_rows, s->grid_row_count,
                                      s->grid_auto_rows, s->grid_auto_row_count);
         if (value == SB_GRID_AUTO) {
             bounds *b = &rows->contributions[rows->leading + y.first];
+            if (start >= 0 && start < SB_GRID_COLUMNS) occupied[start] = true;
             if (size > b->max) b->min = b->max = size;
         } else if (y.first >= 0 && y.first < s->grid_row_count &&
                    (flexible_track(value) || s->grid_row_min[y.first] == SB_GRID_MIN_CONTENT) &&
                    size > measured[y.first]) measured[y.first] = size;
     }
+    if (has_spans && grid_auto_spans(l, rows, occupied, automatic, fixed,
+                                     sb_scaled(l, s->row_gap), spans)) return -1;
     int height = f->child_height;
     if (height < 0) {
         if (grid_tracks(l, rows, s->grid_rows, s->grid_row_min, s->grid_row_count, -1, gap,
