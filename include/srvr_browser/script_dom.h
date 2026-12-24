@@ -59,14 +59,15 @@ sb_script_status sb_script_dom_pump(sb_script_realm *realm, uint64_t now_ms,
  * rejected without changing the clock or consuming pending work. */
 sb_script_status sb_script_dom_clock(sb_script_realm *realm, uint64_t now_ms, int *wait_ms);
 
-/* Stage className or classList.add/remove on one p, div or span, including
- * containers and empty elements. The live classList accepts string tokens
- * and also supports contains. Empty tokens in add/remove raise SyntaxError.
+/* Stage class and text changes on up to 32 distinct p, div or span elements.
+ * Class changes work on containers and empty elements. A 33rd target
+ * returns SB_SCRIPT_LIMIT and drops all staged changes. The live classList
+ * accepts string tokens. Empty tokens in add/remove raise SyntaxError.
  * ASCII whitespace in those tokens raises InvalidCharacterError.
  * textContent writes require an original sole text child. It can
  * be refilled after an empty replacement. Both exclude button and select/option
- * subtrees. Reads in the writing
- * realm see the staged values. A failed named call or interrupted delivery
+ * subtrees. Reads in the writing realm see all staged values. Other realms
+ * see committed values. A failed named call or interrupted delivery
  * discards the entire pending batch.
  * JS bindings keep their values.
  * Call after event dispatch to publish the batch and refresh the layout.

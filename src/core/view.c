@@ -302,19 +302,25 @@ static bool same_class(const sb_node *target, const char *classes) {
 /* Replace an eligible element's class or its original sole text child. Stage
  * every owned replacement in a fresh arena so old and candidate layouts can
  * coexist until style, layout and interaction preparation have succeeded. */
-int sb_document_update(sb_view *v, size_t element, const char *classes, const char *text) {
+int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_t count) {
     if (!v || v->dispatching) return -1;
     v->error = NULL;
     for (sb_document_ref *ref = v->references; ref; ref = ref->next)
         if (ref->busy) return sb_fail(v, "document is busy");
-    if (text ? !sb_text_update_target(&v->doc, element) :
-               !sb_class_update_target(&v->doc, element))
-        return sb_fail(v, "unsupported document update");
-    if (!classes && !text) return 0;
-    const sb_node *target = &v->doc.nodes[element];
-    size_t child = target->mutation_text_node ? target->mutation_text_node : target->first;
-    if (same_class(target, classes) &&
-        (!text || !strcmp(text, v->doc.nodes[child].text))) return 0;
+    bool changed = false;
+    for (size_t i = 0; i < count; ++i) {
+        size_t element = changes[i].element;
+        const char *classes = changes[i].classes, *text = changes[i].text;
+        if (text ? !sb_text_update_target(&v->doc, element) :
+                   !sb_class_update_target(&v->doc, element))
+            return sb_fail(v, "unsupported document update");
+        for (size_t j = 0; j < i; ++j)
+            if (changes[j].element == element) return sb_fail(v, "duplicate document update");
+        const sb_node *target = &v->doc.nodes[element];
+        size_t child = target->mutation_text_node ? target->mutation_text_node : target->first;
+        if (!same_class(target, classes) || (text && strcmp(text, v->doc.nodes[child].text))) changed = true;
+    }
+    if (!changed) return 0;
     if (v->doc.count > SIZE_MAX / sizeof(*v->doc.nodes))
         return sb_fail(v, "document node array too large");
 
@@ -325,15 +331,21 @@ int sb_document_update(sb_view *v, size_t element, const char *classes, const ch
     shadow.nodes = sb_alloc(&scratch, v->doc.count * sizeof(*shadow.nodes));
     if (!shadow.nodes) goto fail;
     memcpy(shadow.nodes, v->doc.nodes, v->doc.count * sizeof(*shadow.nodes));
-    if (classes) {
-        shadow.nodes[element].classes = classes;
-        shadow.nodes[element].mutation_classes = true;
-    }
-    if (text) {
-        shadow.nodes[element].mutation_text_node = child;
-        shadow.nodes[child].text = text;
-        shadow.nodes[child].mutation_text = true;
-        shadow.nodes[element].first = shadow.nodes[element].last = *text ? child : 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t element = changes[i].element;
+        const char *classes = changes[i].classes, *text = changes[i].text;
+        if (classes) {
+            shadow.nodes[element].classes = classes;
+            shadow.nodes[element].mutation_classes = true;
+        }
+        if (text) {
+            size_t child = shadow.nodes[element].mutation_text_node ?
+                           shadow.nodes[element].mutation_text_node : shadow.nodes[element].first;
+            shadow.nodes[element].mutation_text_node = child;
+            shadow.nodes[child].text = text;
+            shadow.nodes[child].mutation_text = true;
+            shadow.nodes[element].first = shadow.nodes[element].last = *text ? child : 0;
+        }
     }
     for (size_t i = 0; i < shadow.count; ++i) {
         sb_node *node = &shadow.nodes[i];
@@ -364,6 +376,11 @@ fail:
     sb_release(&scratch);
     v->dispatching = false;
     return sb_fail(v, "document update failed");
+}
+
+int sb_document_update(sb_view *v, size_t element, const char *classes, const char *text) {
+    sb_document_change change = {element, classes, text};
+    return sb_document_update_many(v, &change, 1);
 }
 
 static int reflow(sb_view *v, int width, int zoom) {

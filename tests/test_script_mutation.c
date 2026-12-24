@@ -74,7 +74,7 @@ static void text_elements(void) {
         "function nested(){n.textContent='bad';}"
         "function badButton(){bt.textContent='bad';}"
         "function badOption(){ot.textContent='bad';}"
-        "function twoTargets(){d.textContent='bad'; s.textContent='bad';}";
+        "function twoTargets(){d.textContent='bad'; s.textContent='bad'; missing;}";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
     sb_script_realm *realm = NULL;
@@ -118,7 +118,7 @@ static void text_elements(void) {
     call(realm, "nested", SB_SCRIPT_TYPE);
     call(realm, "badButton", SB_SCRIPT_TYPE);
     call(realm, "badOption", SB_SCRIPT_TYPE);
-    call(realm, "twoTargets", SB_SCRIPT_TYPE);
+    call(realm, "twoTargets", SB_SCRIPT_REFERENCE);
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     assert(strstr(sb_view_text(view), "Refilled block") && strstr(sb_view_text(view), "Refilled inline"));
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
@@ -146,7 +146,7 @@ static void class_containers(void) {
         "function changed(){return box.className==='changed';}"
         "function bad(){box.className='hide'; missing;}"
         "function illegalText(){box.className='hide'; box.textContent='bad';}"
-        "function two(){box.className='hide'; empty.className='bad';}"
+        "function two(){box.className='hide'; empty.className='bad'; missing;}"
         "function hide(){box.className='hide';}"
         "function fail(){box.className='changed';}"
         "function emptyClass(){empty.className='new';}"
@@ -180,7 +180,7 @@ static void class_containers(void) {
     assert(sb_view_selection(view, &selected) && selected == 5);
     call(writer, "bad", SB_SCRIPT_REFERENCE); truth(reader, "changed");
     call(writer, "illegalText", SB_SCRIPT_TYPE); truth(writer, "changed");
-    call(writer, "two", SB_SCRIPT_TYPE); truth(writer, "changed");
+    call(writer, "two", SB_SCRIPT_REFERENCE); truth(writer, "changed");
     assert(sb_script_dom_flush(writer) == SB_SCRIPT_OK);
     assert(!strcmp(view->doc.nodes[box].classes, "changed"));
     call(writer, "hide", SB_SCRIPT_OK);
@@ -258,7 +258,7 @@ int main(void) {
         "function initial(){return a.className==='old' && a.textContent==='Alpha';}"
         "function changed(){return a.className==='new' && a.textContent==='東京';}"
         "function rollback(){a.className='bad'; a.textContent='discard'; missing;}"
-        "function two(){a.textContent='bad'; b.textContent='bad';}"
+        "function two(){a.textContent='bad'; b.textContent='bad'; missing;}"
         "function second(){b.textContent='Next';}"
         "function secondOk(){return b.textContent==='Next';}"
         "function clear(){a.textContent='';}"
@@ -314,7 +314,7 @@ int main(void) {
     truth(writer, "changed");
     call(writer, "rollback", SB_SCRIPT_REFERENCE);
     truth(writer, "changed");
-    call(writer, "two", SB_SCRIPT_TYPE);
+    call(writer, "two", SB_SCRIPT_REFERENCE);
     truth(writer, "changed");
     call(writer, "writeNested", SB_SCRIPT_TYPE);
     call(writer, "badNumber", SB_SCRIPT_TYPE);

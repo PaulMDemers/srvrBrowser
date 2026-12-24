@@ -53,8 +53,8 @@ static void toggle_cases(void) {
         "function undefinedForce(){return !list.toggle('a',undefined) && a.className==='b';}"
         "function forceFalse(){return !list.toggle('b',0) && a.className==='';}"
         "function pendingNoop(){list.add('pending');return !b.classList.toggle('x',false) && !b.hasAttribute('class');}"
-        "function pendingMutation(){try{b.classList.toggle('x');}catch(e){return e.name==='TypeError' && list.contains('pending');}return false;}"
-        "function persisted(){return a.className==='pending' && !b.hasAttribute('class');}";
+        "function pendingMutation(){return b.classList.toggle('x') && list.contains('pending');}"
+        "function persisted(){return a.className==='pending' && b.classList.contains('x');}";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
     sb_script_realm *realm = NULL;
@@ -87,9 +87,8 @@ static void replace_cases(void) {
         "function pending(){list.add('pending');try{list.replace('a','bad token');}catch(e){"
         "return e.name==='InvalidCharacterError' && list.contains('pending') && "
         "!b.classList.replace('missing','y') && b.className==='x';}return false;}"
-        "function blocked(){try{b.classList.replace('x','y');}catch(e){"
-        "return e.name==='TypeError' && list.contains('pending') && b.className==='x';}return false;}"
-        "function persisted(){return a.className==='a b pending' && b.className==='x';}";
+        "function blocked(){return b.classList.replace('x','y') && list.contains('pending') && b.className==='y';}"
+        "function persisted(){return a.className==='a b pending' && b.className==='y';}";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
     sb_script_realm *realm = NULL;
@@ -208,7 +207,7 @@ static void value_cases(void) {
         "function name(){a.className=' x x y ';return list.value===' x x y ' && list.length===2;}"
         "function invalid(){list.value='temporary';list.value='bad\\0token';}"
         "function pending(){list.value='different';return list.value==='different';}"
-        "function other(){b.classList.value='other';}"
+        "function other(){b.classList.value='other'; missing;}"
         "function after(){return list.value===' x x y ' && !b.hasAttribute('class');}";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
@@ -221,7 +220,7 @@ static void value_cases(void) {
     call(realm, "name", SB_SCRIPT_OK, 1);
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     call(realm, "invalid", SB_SCRIPT_TYPE, 0); call(realm, "after", SB_SCRIPT_OK, 1);
-    call(realm, "pending", SB_SCRIPT_OK, 1); call(realm, "other", SB_SCRIPT_TYPE, 0);
+    call(realm, "pending", SB_SCRIPT_OK, 1); call(realm, "other", SB_SCRIPT_REFERENCE, 0);
     call(realm, "after", SB_SCRIPT_OK, 1);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK); sb_view_destroy(view);
 }
@@ -238,7 +237,7 @@ static void forwarded_class_cases(void) {
         "function tokens(){list.add('next');return list.toString()==='foo bar next';}"
         "function empty(){a.classList='';return list.toString()==='' && a.hasAttribute('class');}"
         "function pending(){a.classList='pending';return list.toString()==='pending';}"
-        "function bad(){b.classList='other';}"
+        "function bad(){b.classList='other'; missing;}"
         "function rollback(){return list.toString()===' foo foo bar ' && !b.hasAttribute('class');}";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
@@ -249,7 +248,7 @@ static void forwarded_class_cases(void) {
     call(realm, "change", SB_SCRIPT_OK, 1); assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     call(realm, "persisted", SB_SCRIPT_OK, 1); call(realm, "tokens", SB_SCRIPT_OK, 1);
     call(realm, "empty", SB_SCRIPT_OK, 1); call(realm, "pending", SB_SCRIPT_OK, 1);
-    call(realm, "bad", SB_SCRIPT_TYPE, 0); call(realm, "rollback", SB_SCRIPT_OK, 1);
+    call(realm, "bad", SB_SCRIPT_REFERENCE, 0); call(realm, "rollback", SB_SCRIPT_OK, 1);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK); sb_view_destroy(view);
 }
 
@@ -275,10 +274,10 @@ int main(void) {
         "function listAfterName(){return list.contains('fromName') && a.className==='fromName';}"
         "function listWrite(){list.add('fromList');return a.className==='fromName fromList';}"
         "function classAfterList(){return a.className==='fromName fromList' && list.contains('fromList');}"
-        "function twoTargets(){list.add('pending');try{b.classList.add('forbidden');}"
-        "catch(e){return e.name==='TypeError' && list.contains('pending') && !b.hasAttribute('class');}return false;}"
-        "function pendingDone(){return list.contains('pending') && !b.hasAttribute('class');}"
-        "function empty(){b.classList.add('x');b.classList.remove('x');return b.hasAttribute('class') && b.className==='';}"
+        "function twoTargets(){list.add('pending');b.classList.add('second');"
+        "return list.contains('pending') && b.classList.contains('second');}"
+        "function pendingDone(){return list.contains('pending') && b.classList.contains('second');}"
+        "function empty(){b.classList.remove('second');b.classList.add('x');b.classList.remove('x');return b.hasAttribute('class') && b.className==='';}"
         "function emptyDone(){return b.hasAttribute('class') && b.className==='';}"
         "function detached(){let f=list.add;try{f('x');}catch(e){return e.name==='TypeError';}return false;}"
         "function missingArg(){try{list.contains();}catch(e){return e.name==='TypeError';}return false;}";

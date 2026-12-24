@@ -348,9 +348,13 @@ typedef enum {
     SB_QUERY_DOCUMENT, SB_QUERY_DESCENDANTS, SB_QUERY_MATCHES, SB_QUERY_CLOSEST
 } sb_query_mode;
 typedef struct {
-    sb_query_mode mode;
-    size_t scope, target;
+    size_t element;
     const char *classes, *text;
+} sb_document_change;
+typedef struct {
+    sb_query_mode mode;
+    size_t scope, count;
+    const sb_document_change *changes;
 } sb_selector_query;
 /* Use an isolated scratch arena with its own allowance. The selector text
  * is writable. Return 1 on success (SIZE_MAX for no match), 0 for invalid
@@ -376,5 +380,6 @@ void sb_field_input(sb_view *v);
 void sb_change_focus(sb_view *v, size_t target);
 int sb_decode_bmp(sb_document *doc, sb_node *node, const unsigned char *data, size_t length);
 int sb_commit_document(sb_view *view, sb_document *doc, int width);
+int sb_document_update_many(sb_view *view, const sb_document_change *changes, size_t count);
 int sb_document_update(sb_view *view, size_t element, const char *classes, const char *text);
 #endif

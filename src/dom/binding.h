@@ -4,8 +4,7 @@
 #include "core/internal.h"
 #include "script/program.h"
 
-/* Pending values belong to the realm until the host publishes them.
- * A single element keeps both the write set and lookup cost bounded. */
+/* Pending values belong to the realm until the host publishes them. */
 typedef struct {
     char *bytes;
     size_t capacity;
@@ -26,6 +25,12 @@ typedef struct dom_listener dom_listener;
 typedef struct dom_timer dom_timer;
 typedef struct dom_job dom_job;
 
+enum { DOM_UPDATE_LIMIT = 32 };
+typedef struct {
+    size_t target;
+    replacement classes, text;
+} dom_change;
+
 typedef struct {
     sb_document_ref ref;
     dom_listener *first, *last;
@@ -35,8 +40,8 @@ typedef struct {
     uint64_t now;
     int32_t last_timer_id;
     unsigned nesting;
-    size_t target;
-    replacement classes, text;
+    size_t change_count;
+    dom_change changes[DOM_UPDATE_LIMIT];
 } dom_binding;
 
 static inline dom_binding *binding_for(const program *p) { return p->host.context; }

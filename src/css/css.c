@@ -2880,19 +2880,29 @@ static int attribute_matches(sb_view *view, sb_style_budget *budget, const sb_no
     }
     return 0;
 }
-/* Staged class and text writes affect one element. A sole text child's
- * replacement changes :empty but never changes element sibling positions. */
+/* Staged writes do not change element sibling positions. */
 typedef struct {
     const unsigned char *structure;
     const sb_css_position *positions;
-    size_t scope, target;
-    const sb_node *staged;
-    const char *text;
+    size_t scope, count;
+    const sb_document_change *changes;
 } selector_state;
 
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
                             size_t index, const selector_state *state, const selector *sel, int part) {
-    if (state->staged && index == state->target) node = state->staged;
+    sb_node staged;
+    const char *text = NULL;
+    for (size_t i = 0; i < state->count; ++i) if (state->changes[i].element == index) {
+        const sb_document_change *change = &state->changes[i];
+        text = change->text;
+        if (change->classes) {
+            staged = *node;
+            staged.mutation_classes = true;
+            staged.classes = change->classes;
+            node = &staged;
+        }
+        break;
+    }
     if (!node->tag)
         return 0;
     compound c = sel->parts[part];
@@ -2930,7 +2940,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
             matched = (flags & (STRUCT_FIRST | STRUCT_LAST)) == (STRUCT_FIRST | STRUCT_LAST);
             break;
         case TERM_EMPTY:
-            matched = index == state->target && state->text ? !*state->text : !!(flags & STRUCT_EMPTY);
+            matched = text ? !*text : !!(flags & STRUCT_EMPTY);
             break;
         case TERM_FIRST_OF_TYPE: matched = position && position->type_forward == 1; break;
         case TERM_LAST_OF_TYPE: matched = position && position->type_reverse == 1; break;
@@ -3593,15 +3603,9 @@ int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
         entry->next = rules;
         rules = entry;
     }
-    selector_state state = {.scope = scope, .target = query->target, .text = query->text};
-    sb_node staged;
-    if (query->classes) {
-        if (query->target >= doc->count) return 0;
-        staged = doc->nodes[query->target];
-        staged.mutation_classes = true;
-        staged.classes = query->classes;
-        state.staged = &staged;
-    }
+    selector_state state = {.scope = scope, .count = query->count, .changes = query->changes};
+    for (size_t i = 0; i < query->count; ++i)
+        if (query->changes[i].element >= doc->count) return 0;
     if (prepare_selectors(doc, rules, scratch, &state)) return -1;
 
     /* An element query can use ancestors outside its candidate subtree.

@@ -21,8 +21,10 @@ static void detach(void *context) {
     dom_free_listeners(dom);
     dom_free_timers(dom);
     dom_drop_jobs(dom);
-    free(dom->classes.bytes);
-    free(dom->text.bytes);
+    for (size_t i = 0; i < dom->change_count; ++i) {
+        free(dom->changes[i].classes.bytes);
+        free(dom->changes[i].text.bytes);
+    }
     free(dom);
 }
 
@@ -35,13 +37,46 @@ static const sb_document *document(const program *p) {
     return &binding_for(p)->ref.view->doc;
 }
 
+static dom_change *find_change(dom_binding *dom, size_t index) {
+    for (size_t i = 0; i < dom->change_count; ++i)
+        if (dom->changes[i].target == index) return &dom->changes[i];
+    return NULL;
+}
+
+static dom_change *change_for(program *p, size_t index, size_t offset) {
+    dom_binding *dom = binding_for(p);
+    dom_change *change = find_change(dom, index);
+    if (change) return change;
+    if (dom->change_count == DOM_UPDATE_LIMIT) {
+        js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "document update limit exceeded");
+        return NULL;
+    }
+    change = &dom->changes[dom->change_count++];
+    *change = (dom_change){.target = index};
+    return change;
+}
+
+static const char *staged_classes(dom_binding *dom, size_t index, const sb_node *node) {
+    dom_change *change = find_change(dom, index);
+    return change && change->classes.bytes ? change->classes.bytes : node->classes;
+}
+
 static void discard(program *p) {
     dom_binding *dom = binding_for(p);
-    p->live_bytes -= dom->classes.capacity + dom->text.capacity;
-    free(dom->classes.bytes);
-    free(dom->text.bytes);
-    dom->classes = dom->text = (replacement){0};
-    dom->target = 0;
+    for (size_t i = 0; i < dom->change_count; ++i) {
+        dom_change *change = &dom->changes[i];
+        p->live_bytes -= change->classes.capacity + change->text.capacity;
+        free(change->classes.bytes);
+        free(change->text.bytes);
+        *change = (dom_change){0};
+    }
+    dom->change_count = 0;
+}
+
+static void export_changes(const dom_binding *dom, sb_document_change *changes) {
+    for (size_t i = 0; i < dom->change_count; ++i)
+        changes[i] = (sb_document_change){dom->changes[i].target,
+                                        dom->changes[i].classes.bytes, dom->changes[i].text.bytes};
 }
 
 static void running(program *p, bool active) {
@@ -71,8 +106,10 @@ static sb_script_status flush(program *p) {
     dom_binding *dom = binding_for(p);
     if (dom_busy(dom) || dom->jobs) return SB_SCRIPT_INVALID;
     sb_view *view = dom->ref.view;
-    if (!dom->target) return SB_SCRIPT_OK;
-    int failed = sb_document_update(view, dom->target, dom->classes.bytes, dom->text.bytes);
+    if (!dom->change_count) return SB_SCRIPT_OK;
+    sb_document_change changes[DOM_UPDATE_LIMIT];
+    export_changes(dom, changes);
+    int failed = sb_document_update_many(view, changes, dom->change_count);
     discard(p);
     return failed ? SB_SCRIPT_LIMIT : SB_SCRIPT_OK;
 }
@@ -123,17 +160,18 @@ static bool append_text(program *p, text_cursor *c, const char *text, size_t off
 
 static bool text_content(program *p, size_t root, text_cursor *c, size_t offset) {
     const sb_document *doc = document(p);
-    const dom_binding *dom = binding_for(p);
-    if (root == dom->target && dom->text.bytes)
-        return append_text(p, c, dom->text.bytes, offset);
+    dom_binding *dom = binding_for(p);
+    dom_change *root_change = find_change(dom, root);
+    if (root_change && root_change->text.bytes)
+        return append_text(p, c, root_change->text.bytes, offset);
     for (size_t i = doc->nodes[root].first; i; i = sb_next_node(doc, root, i)) {
         if (!js_step(&p->s, offset)) return false;
         const sb_node *node = &doc->nodes[i];
-        /* A previously cleared element has no linked child. Count the
-         * replacement at its parent, skipping any old text at the next step. */
-        if (dom->text.bytes && i == dom->target) {
-            if (!append_text(p, c, dom->text.bytes, offset)) return false;
-        } else if (!node->tag && !(dom->text.bytes && node->parent == dom->target) &&
+        dom_change *change = find_change(dom, i);
+        dom_change *parent = !node->tag ? find_change(dom, node->parent) : NULL;
+        if (change && change->text.bytes) {
+            if (!append_text(p, c, change->text.bytes, offset)) return false;
+        } else if (!node->tag && !(parent && parent->text.bytes) &&
                    !append_text(p, c, node->text, offset)) return false;
     }
     return true;
@@ -165,8 +203,8 @@ static bool class_value(program *p, size_t index, size_t offset, js_value *out) 
     if (index >= document(p)->count || !document(p)->nodes[index].tag)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
     const sb_node *node = &document(p)->nodes[index];
-    const dom_binding *dom = binding_for(p);
-    const char *classes = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    dom_binding *dom = binding_for(p);
+    const char *classes = staged_classes(dom, index, node);
     return string_result(p, classes, index, offset, out);
 }
 
@@ -266,8 +304,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
             attribute = field;
         }
     } else if (js_matches(p, offset, length, "className")) {
-        const dom_binding *dom = binding_for(p);
-        attribute = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+        attribute = staged_classes(binding_for(p), index, node);
     } else if (!js_matches(p, offset, length, "textContent"))
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element property");
 
@@ -319,11 +356,8 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (classes ? !sb_class_update_target(document(p), index) :
                   !sb_text_update_target(document(p), index))
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
-    dom_binding *dom = binding_for(p);
-    if (dom->target && dom->target != index)
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "one element per update");
-    dom->target = index;
-    return copy_string(p, classes ? &dom->classes : &dom->text, value.string, offset);
+    dom_change *change = change_for(p, index, offset);
+    return change && copy_string(p, classes ? &change->classes : &change->text, value.string, offset);
 }
 
 static bool global(program *p, const instruction *key, bool write, js_value *value, bool *found) {
@@ -381,9 +415,9 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
     if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
     bool is_class;
     if (!attribute_name(p, "class", args[0].string, node->xml_attributes, offset, &is_class)) return false;
-    const dom_binding *dom = binding_for(p);
+    dom_change *change = find_change(binding_for(p), index);
     const char *value = NULL;
-    if (is_class && dom->target == index && dom->classes.bytes) value = dom->classes.bytes;
+    if (is_class && change && change->classes.bytes) value = change->classes.bytes;
     else if (is_class && node->mutation_classes) value = node->classes;
     else for (const sb_attr *a = node->attributes; a; a = a->next) {
         bool matches;
@@ -472,8 +506,8 @@ static bool class_read(program *p, size_t index, size_t offset, bool item,
                        uint32_t wanted, js_value *out) {
     const sb_node *node = &document(p)->nodes[index];
     if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
-    const dom_binding *dom = binding_for(p);
-    const char *source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    dom_binding *dom = binding_for(p);
+    const char *source = staged_classes(dom, index, node);
     size_t length, starts;
     if (!class_scan(p, source, offset, &length, &starts)) return false;
     if (starts > SIZE_MAX / sizeof(class_token))
@@ -483,7 +517,7 @@ static bool class_read(program *p, size_t index, size_t offset, bool item,
     /* Allocation may collect script objects; re-read the live document value. */
     node = &document(p)->nodes[index];
     dom = binding_for(p);
-    source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    source = staged_classes(dom, index, node);
     size_t count;
     bool ok = false;
     if (!class_collect(p, source, length, offset, tokens, &count)) goto done;
@@ -499,7 +533,7 @@ static bool class_read(program *p, size_t index, size_t offset, bool item,
         js_value value = {.kind = SB_SCRIPT_STRING, .string = string};
         node = &document(p)->nodes[index];
         dom = binding_for(p);
-        source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+        source = staged_classes(dom, index, node);
         text_cursor copy = {.output = string};
         if (!append_text_n(p, &copy, source + token_offset, token_length, offset)) {
             js_release(p, value);
@@ -559,8 +593,7 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
     if (replace && argc < 2) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing token");
     if ((contains || toggle) && !argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing token");
     size_t arguments = replace ? 2 : (contains || toggle) ? 1 : argc;
-    if (!contains && !toggle && !replace && (!sb_class_update_target(document(p), index) ||
-                      (dom->target && dom->target != index)))
+    if (!contains && !toggle && !replace && !sb_class_update_target(document(p), index))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
     if (arguments > SIZE_MAX / sizeof(replacement))
         return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many tokens");
@@ -601,8 +634,9 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
     }
     /* Polls above can invalidate a document; a successful poll preserves it. */
     node = &document(p)->nodes[index];
-    const char *source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
-    bool present = (dom->target == index && dom->classes.bytes) || node->mutation_classes;
+    const char *source = staged_classes(dom, index, node);
+    dom_change *current = find_change(dom, index);
+    bool present = (current && current->classes.bytes) || node->mutation_classes;
     if (!present) for (const sb_attr *a = node->attributes; a; a = a->next) {
         if (!js_step(&p->s, offset)) goto done;
         if (!strcmp(a->name, "class")) { present = true; break; }
@@ -660,8 +694,7 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
             ok = true;
             goto tokens_done;
         }
-        if (!sb_class_update_target(document(p), index) ||
-            (dom->target && dom->target != index)) {
+        if (!sb_class_update_target(document(p), index)) {
             js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
             goto tokens_done;
         }
@@ -689,8 +722,7 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
                 ok = true;
                 goto tokens_done;
             }
-            if (!sb_class_update_target(document(p), index) ||
-                (dom->target && dom->target != index)) {
+            if (!sb_class_update_target(document(p), index)) {
                 js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
                 goto tokens_done;
             }
@@ -719,9 +751,10 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
             pos += tokens[j].length;
         }
         next.bytes[pos] = 0;
-        free_replacement(p, &dom->classes);
-        dom->classes = next;
-        dom->target = index;
+        dom_change *change = change_for(p, index, offset);
+        if (!change) { free_replacement(p, &next); goto tokens_done; }
+        free_replacement(p, &change->classes);
+        change->classes = next;
     }
     *out = (toggle || replace) ? (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = result}
                                : (js_value){.kind = SB_SCRIPT_UNDEFINED};
@@ -771,8 +804,9 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
         owner.limits.memory_bytes = p->s.limits.memory_bytes - p->live_bytes;
         sb_arena scratch = {.view = &owner};
         const dom_binding *dom = binding_for(p);
-        sb_selector_query query = {.mode = mode, .scope = scope, .target = dom->target,
-                                   .classes = dom->classes.bytes, .text = dom->text.bytes};
+        sb_document_change changes[DOM_UPDATE_LIMIT];
+        export_changes(dom, changes);
+        sb_selector_query query = {.mode = mode, .scope = scope, .count = dom->change_count, .changes = changes};
         sb_document doc = *document(p);
         doc.arena = scratch;
         status = sb_css_query(&doc, &scratch, selector.bytes, &query, &found);
