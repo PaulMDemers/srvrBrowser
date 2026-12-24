@@ -175,6 +175,7 @@ static bool spacing_property(int p) {
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
 static bool text_style_property(int p) { return p == WHITESPACE || p == OVERFLOW_WRAP || p == TEXT_ALIGN || p == TEXT_ALIGN_LAST; }
 static bool box_style_property(int p) { return p == FLOAT || p == CLEAR || p == BOX_SIZING || p == OVERFLOW; }
+static bool object_style_property(int p) { return p == OBJECT_FIT || p == OBJECT_X || p == OBJECT_Y; }
 static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
 static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN; }
 static bool grid_track_property(int p) { return grid_template_property(p) || grid_auto_property(p); }
@@ -187,7 +188,7 @@ static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER ||
            p == ROW_GAP || p == COLUMN_GAP ||
-           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) ||
+           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
            grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
@@ -1819,6 +1820,28 @@ static int border_components(sb_arena *a, decl **first, int p, char **tokens, in
     }
     return 0;
 }
+static int object_position_values(char *tokens[], int count, int values[2]) {
+    if (count == 1 && eq_ascii(tokens[0], "center")) {
+        values[0] = values[1] = 0;
+        return 1;
+    }
+    if (count != 2) return 0;
+    for (int i = 0; i < 2; ++i) {
+        const char *part = tokens[i];
+        if (eq_ascii(part, "center")) { values[i] = 0; continue; }
+        if (!isdigit((unsigned char)*part)) return 0;
+        int n = 0;
+        while (isdigit((unsigned char)*part)) {
+            int digit = *part++ - '0';
+            if (n > (100 - digit) / 10) return 0;
+            n = n * 10 + digit;
+        }
+        if (strcmp(part, "%")) return 0;
+        values[i] = n - 50;
+    }
+    return 1;
+}
+/* Tokenize the supported shorthands before applying any component. */
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     char *tokens[7];
     int count = 0, values[4];
@@ -1903,31 +1926,7 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return 0;
     }
     if (p == OBJECT_POSITION) {
-        if (count == 1 && eq_ascii(tokens[0], "center")) {
-            values[0] = values[1] = 0;
-        } else {
-            if (count != 2)
-                return 0;
-            for (int i = 0; i < 2; ++i) {
-                const char *part = tokens[i];
-                if (eq_ascii(part, "center")) {
-                    values[i] = 0;
-                    continue;
-                }
-                if (!isdigit((unsigned char)*part))
-                    return 0;
-                int n = 0;
-                while (isdigit((unsigned char)*part)) {
-                    int digit = *part++ - '0';
-                    if (n > (100 - digit) / 10)
-                        return 0;
-                    n = n * 10 + digit;
-                }
-                if (strcmp(part, "%"))
-                    return 0;
-                values[i] = n - 50;
-            }
-        }
+        if (!object_position_values(tokens, count, values)) return 0;
         if (set_declaration(a, first, OBJECT_X, values[0], imp, NULL) ||
             set_declaration(a, first, OBJECT_Y, values[1], imp, NULL))
             return -1;
@@ -2422,6 +2421,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if (p == OBJECT_POSITION && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, OBJECT_X, imp, v, true) ||
+                                    set_pending(a, &first, OBJECT_Y, imp, v, true))) *failed = 1;
             } else if (p == FLEX_SHORTHAND && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -3816,6 +3820,10 @@ static int pending_spacing_value(int property, char *text, int *out) {
         if (!gap_values(tokens, count, values)) return 0;
         *out = values[property - ROW_GAP]; return 1;
     }
+    if (property == OBJECT_X || property == OBJECT_Y) {
+        if (!object_position_values(tokens, count, values)) return 0;
+        *out = values[property - OBJECT_X]; return 1;
+    }
     if (flex_flow_property(property)) {
         if (!flex_flow_values(tokens, count, values)) return 0;
         *out = values[property == FLEX_WRAP]; return 1;
@@ -3975,6 +3983,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = d->prop == FONT_SIZE ? 16 : LINE_NORMAL;
                 else if (!value(d->prop, text, &resolved_value))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
+            } else if (object_style_property(d->prop)) {
+                if (expanded && eq_ascii(text, "inherit"))
+                    resolved_value = d->prop == OBJECT_FIT ? (parent ? parent->object_fit : SB_FIT_FILL) :
+                                     d->prop == OBJECT_X ? (parent ? parent->object_x : 0) :
+                                                          (parent ? parent->object_y : 0);
+                else if (!expanded || !(d->prop == OBJECT_FIT ? value(OBJECT_FIT, text, &resolved_value) :
+                                                               pending_spacing_value(d->prop, text, &resolved_value)))
+                    resolved_value = 0;
             } else if (box_style_property(d->prop)) {
                 if (d->prop == BOX_SIZING && expanded && eq_ascii(text, "inherit"))
                     resolved_value = -1;
@@ -4008,7 +4024,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
-                !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !box_style_property(d->prop) && !grid_track_property(d->prop) &&
+                !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !box_style_property(d->prop) && !object_style_property(d->prop) && !grid_track_property(d->prop) &&
                 !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !flex_size_property(d->prop) && !alignment_property(d->prop) &&
                 d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW && d->prop != ORDER &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
@@ -4220,13 +4236,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->visible_overflow = !s->clip_overflow;
             break;
         case OBJECT_FIT:
-            s->object_fit = (sb_fit)d->value;
+            s->object_fit = (sb_fit)resolved_value;
             break;
         case OBJECT_X:
-            s->object_x = d->value;
+            s->object_x = resolved_value;
             break;
         case OBJECT_Y:
-            s->object_y = d->value;
+            s->object_y = resolved_value;
             break;
         case POSITION:
             s->position = (sb_position)resolved_value;
