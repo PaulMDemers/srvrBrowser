@@ -125,13 +125,15 @@ static void signed_zero(void) {
         "#e{gap:5px;gap:-.0000001px}#f{gap:5px;gap:-.001%}"
         "#g{gap:5px;gap:-.0001em}#h{gap:5px;gap:-0.%}"
         "#j{gap:5px;gap:--0px}#k{--zero:-0px;gap:var(--zero)}"
-        "#l{gap:inherit}</style>"
+        "#l{gap:inherit}#m{gap:5px;gap:+0.00%}#n{gap:5px;gap:+0.0px}"
+        "#o{gap:+1.5px}</style>"
         "<div id=a></div><div id=b><div id=l></div></div>"
         "<div id=c></div><div id=d></div><div id=e></div><div id=f></div>"
-        "<div id=g></div><div id=h></div><div id=j></div><div id=k></div>";
+        "<div id=g></div><div id=h></div><div id=j></div><div id=k></div>"
+        "<div id=m></div><div id=n></div><div id=o></div>";
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
-    const char *zeros[] = {"a", "c", "d", "k"};
+    const char *zeros[] = {"a", "c", "d", "k", "n"};
     for (size_t i = 0; i < sizeof zeros / sizeof zeros[0]; ++i) {
         const sb_style *style = &v->doc.nodes[node(v, zeros[i])].style;
         assert(style->gap == 0 && !style->gap_percent && style->row_gap == 0 && !style->row_gap_percent);
@@ -140,6 +142,10 @@ static void signed_zero(void) {
     const sb_style *inherited = &v->doc.nodes[node(v, "l")].style;
     assert(percent->gap == 0 && percent->gap_percent && percent->row_gap_percent);
     assert(inherited->gap == 0 && inherited->gap_percent && inherited->row_gap_percent);
+    const sb_style *positive = &v->doc.nodes[node(v, "m")].style;
+    assert(positive->gap == 0 && positive->gap_percent && positive->row_gap_percent);
+    const sb_style *nonzero = &v->doc.nodes[node(v, "o")].style;
+    assert(nonzero->gap == SB_GAP_FRACTION + 3 * SB_GAP_SCALE / 2);
     const char *invalid[] = {"e", "f", "g", "h", "j"};
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
         const sb_style *style = &v->doc.nodes[node(v, invalid[i])].style;
