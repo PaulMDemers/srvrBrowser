@@ -198,6 +198,12 @@ static bool string_result(program *p, const char *attribute, size_t index,
 
 #define CLASSLIST_BASE (SIZE_MAX / 2)
 
+typedef struct {
+    unsigned kind;
+    size_t count;
+    size_t nodes[];
+} dom_node_list;
+
 static bool class_length(program *p, size_t index, size_t offset, js_value *out);
 static bool class_value(program *p, size_t index, size_t offset, js_value *out) {
     if (index >= document(p)->count || !document(p)->nodes[index].tag)
@@ -210,7 +216,23 @@ static bool class_value(program *p, size_t index, size_t offset, js_value *out) 
 
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
-    if (payload) return dom_read_event(p, key, base, payload, out);
+    if (payload) {
+        unsigned kind = *(const unsigned *)payload;
+        if (kind == DOM_PAYLOAD_EVENT) return dom_read_event(p, key, base, payload, out);
+        if (kind != DOM_PAYLOAD_NODELIST)
+            return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "invalid host payload");
+        const dom_node_list *list = payload;
+        if (js_matches(p, key->offset, key->name.length, "length")) {
+            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)list->count};
+            return true;
+        }
+        if (js_matches(p, key->offset, key->name.length, "item")) {
+            *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = DOM_NODELIST_ITEM};
+            if (key->token == JS_LPAREN) { out->object_receiver = true; out->object = base.object; }
+            return true;
+        }
+        return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "unsupported NodeList property");
+    }
     size_t offset = key->offset, length = key->name.length;
     unsigned method = 0;
     if (id >= CLASSLIST_BASE && id != SIZE_MAX) {
@@ -236,6 +258,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         return js_host_object(p, 2, offset, out);
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
     if (js_matches(p, offset, length, "querySelector")) method = DOM_QUERY_SELECTOR;
+    if (id == 1 && js_matches(p, offset, length, "querySelectorAll")) method = DOM_QUERY_ALL;
     if (id >= 2 && js_matches(p, offset, length, "matches")) method = DOM_MATCHES;
     if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
@@ -551,18 +574,22 @@ done:
 static bool class_length(program *p, size_t index, size_t offset, js_value *out) {
     return class_read(p, index, offset, false, 0, out);
 }
-static bool read_index(program *p, size_t offset, size_t id, uint32_t index, js_value *out) {
+static bool read_index(program *p, size_t offset, size_t id, js_value base, uint32_t index, js_value *out) {
+    if (id == SIZE_MAX) {
+        dom_node_list *list = js_host_payload(base);
+        if (!list || list->kind != DOM_PAYLOAD_NODELIST)
+            return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+        if (index < list->count) return js_host_object(p, list->nodes[index] + 2, offset, out);
+        *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        return true;
+    }
     if (id < CLASSLIST_BASE || id == SIZE_MAX || id - CLASSLIST_BASE >= document(p)->count)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
     if (!class_read(p, id - CLASSLIST_BASE, offset, true, index, out)) return false;
     if (out->kind == SB_SCRIPT_NULL) out->kind = SB_SCRIPT_UNDEFINED;
     return true;
 }
-static bool class_item(program *p, js_value callee, const js_value *args, size_t argc,
-                       size_t offset, js_value *out) {
-    if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
-        callee.receiver - CLASSLIST_BASE >= document(p)->count)
-        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
+static bool item_index(program *p, const js_value *args, size_t argc, size_t offset, uint32_t *out) {
     if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing index");
     double n;
     switch (args[0].kind) {
@@ -575,7 +602,29 @@ static bool class_item(program *p, js_value callee, const js_value *args, size_t
             break;
         default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
     }
-    return class_read(p, callee.receiver - CLASSLIST_BASE, offset, true, js_uint32_number(n), out);
+    *out = js_uint32_number(n);
+    return true;
+}
+static bool class_item(program *p, js_value callee, const js_value *args, size_t argc,
+                       size_t offset, js_value *out) {
+    if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
+        callee.receiver - CLASSLIST_BASE >= document(p)->count)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
+    uint32_t index;
+    if (!item_index(p, args, argc, offset, &index)) return false;
+    return class_read(p, callee.receiver - CLASSLIST_BASE, offset, true, index, out);
+}
+
+static bool node_list_item(program *p, js_value callee, const js_value *args, size_t argc,
+                           size_t offset, js_value *out) {
+    dom_node_list *list = js_host_payload(callee);
+    if (!list || list->kind != DOM_PAYLOAD_NODELIST)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid NodeList receiver");
+    uint32_t index;
+    if (!item_index(p, args, argc, offset, &index)) return false;
+    if (index < list->count) return js_host_object(p, list->nodes[index] + 2, offset, out);
+    *out = (js_value){.kind = SB_SCRIPT_NULL};
+    return true;
 }
 
 static bool class_method(program *p, js_value callee, const js_value *args, size_t argc,
@@ -788,15 +837,25 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected a selector string");
     bool root = callee.receiver == 1;
     size_t scope = root ? 0 : callee.receiver - 2;
-    if (scope >= document(p)->count || (root && callee.method != DOM_QUERY_SELECTOR))
+    if (scope >= document(p)->count || (root && callee.method != DOM_QUERY_SELECTOR &&
+                                      callee.method != DOM_QUERY_ALL))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid selector receiver");
     sb_query_mode mode = callee.method == DOM_CLOSEST ? SB_QUERY_CLOSEST :
                          callee.method == DOM_MATCHES ? SB_QUERY_MATCHES :
                          root ? SB_QUERY_DOCUMENT : SB_QUERY_DESCENDANTS;
     replacement selector = {0};
-    size_t found = SIZE_MAX;
+    size_t found = SIZE_MAX, match_count = 0, capacity = 0;
+    size_t *matches = NULL;
+    bool all = callee.method == DOM_QUERY_ALL;
     int status = -1;
-    if (copy_string(p, &selector, args[0].string, offset)) {
+    bool prepared = copy_string(p, &selector, args[0].string, offset);
+    if (prepared && all) {
+        size_t needed = document(p)->count;
+        matches = js_reserve(p, needed, sizeof(*matches), offset);
+        if (matches) capacity = needed;
+        else prepared = false;
+    }
+    if (prepared) {
         query_work work = {.p = p, .offset = offset};
         work.budget = (sb_style_budget){.remaining = SIZE_MAX, .until_poll = 1,
                                        .cancelled = query_cancelled, .context = &work};
@@ -806,7 +865,9 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
         const dom_binding *dom = binding_for(p);
         sb_document_change changes[DOM_UPDATE_LIMIT];
         export_changes(dom, changes);
-        sb_selector_query query = {.mode = mode, .scope = scope, .count = dom->change_count, .changes = changes};
+        sb_selector_query query = {.mode = mode, .scope = scope, .count = dom->change_count, .changes = changes,
+                                   .matches = matches, .match_capacity = capacity,
+                                   .match_count = all ? &match_count : NULL};
         sb_document doc = *document(p);
         doc.arena = scratch;
         status = sb_css_query(&doc, &scratch, selector.bytes, &query, &found);
@@ -816,9 +877,27 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
     }
     p->live_bytes -= selector.capacity;
     free(selector.bytes);
-    if (p->s.status != SB_SCRIPT_OK) return false;
-    if (status < 0) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "selector resource limit exceeded");
-    if (!status) return js_raise(&p->s, SB_SCRIPT_SYNTAX, offset, "invalid selector");
+    if (p->s.status != SB_SCRIPT_OK || status <= 0) {
+        p->live_bytes -= capacity * sizeof(*matches);
+        free(matches);
+        if (p->s.status != SB_SCRIPT_OK) return false;
+        if (status < 0) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "selector resource limit exceeded");
+        return js_raise(&p->s, SB_SCRIPT_SYNTAX, offset, "invalid selector");
+    }
+    if (all) {
+        if (match_count > (SIZE_MAX - sizeof(dom_node_list)) / sizeof(*matches)) {
+            p->live_bytes -= capacity * sizeof(*matches); free(matches);
+            return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "NodeList too large");
+        }
+        dom_node_list *list = js_new_host_payload(p, sizeof(*list) + match_count * sizeof(*matches), offset, out);
+        if (list) {
+            list->kind = DOM_PAYLOAD_NODELIST;
+            list->count = match_count;
+            memcpy(list->nodes, matches, match_count * sizeof(*matches));
+        }
+        p->live_bytes -= capacity * sizeof(*matches); free(matches);
+        return list != NULL;
+    }
     if (mode == SB_QUERY_MATCHES)
         *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = found != SIZE_MAX};
     else if (found == SIZE_MAX)
@@ -829,6 +908,7 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
 
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
+    if (callee.method == DOM_NODELIST_ITEM) return node_list_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CLASS_STRING) {
         if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
             callee.receiver - CLASSLIST_BASE >= document(p)->count)
@@ -843,7 +923,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         return class_method(p, callee, args, argc, offset, out);
     if (callee.method == DOM_PREVENT_DEFAULT) {
         dom_event *event = js_host_payload(callee);
-        if (!event) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid event receiver");
+        if (!event || event->kind != DOM_PAYLOAD_EVENT) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid event receiver");
         if (event->cancelable) event->prevented = true;
         *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
         return true;
@@ -854,7 +934,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         return dom_timeout(p, callee, args, argc, offset, out);
     if (callee.method == DOM_GET_ATTRIBUTE || callee.method == DOM_HAS_ATTRIBUTE)
         return attribute_method(p, callee, args, argc, offset, out);
-    if (callee.method == DOM_QUERY_SELECTOR || callee.method == DOM_MATCHES || callee.method == DOM_CLOSEST)
+    if (callee.method == DOM_QUERY_SELECTOR || callee.method == DOM_QUERY_ALL || callee.method == DOM_MATCHES || callee.method == DOM_CLOSEST)
         return query_method(p, callee, args, argc, offset, out);
     if (callee.method != DOM_GET_ELEMENT)
         return dom_listen(p, callee, args, argc, offset, out);

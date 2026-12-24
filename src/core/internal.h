@@ -355,10 +355,12 @@ typedef struct {
     sb_query_mode mode;
     size_t scope, count;
     const sb_document_change *changes;
+    size_t *matches, match_capacity, *match_count; /* Optional static result collection. */
 } sb_selector_query;
 /* Use an isolated scratch arena with its own allowance. The selector text
- * is writable. Return 1 on success (SIZE_MAX for no match), 0 for invalid
- * syntax and -1 for resource failure or interruption. */
+ * is writable. An optional match_count collects each matching node once into
+ * matches, in tree order, up to match_capacity. Return 1 on success (SIZE_MAX
+ * for no match), 0 for invalid syntax and -1 for resource failure or interruption. */
 int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
                  const sb_selector_query *query, size_t *found);
 

@@ -166,7 +166,7 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js
         }
         valid = valid && index != UINT32_MAX;
         js_release(p, converted);
-        if (valid) return p->host.read_index(p, offset, base.object->host_id, index, out);
+        if (valid) return p->host.read_index(p, offset, base.object->host_id, base, index, out);
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
     }
     if (!computed_key(p, offset, base, key, &converted)) return false;

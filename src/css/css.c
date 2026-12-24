@@ -3945,6 +3945,7 @@ int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
     /* An element query can use ancestors outside its candidate subtree.
      * In closest() the original receiver remains :scope throughout. */
     *found = SIZE_MAX;
+    if (query->match_count) *query->match_count = 0;
     size_t i = mode == SB_QUERY_DESCENDANTS ? doc->nodes[scope].first : scope;
     if (mode == SB_QUERY_DESCENDANTS && !i) return 1;
     for (;;) {
@@ -3953,7 +3954,13 @@ int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
             for (rule *r = rules; r; r = r->next) {
                 int hit = matches(doc, i, r, view, budget, &state);
                 if (hit < 0) return -1;
-                if (hit) { *found = i; return 1; }
+                if (hit) {
+                    if (*found == SIZE_MAX) *found = i;
+                    if (!query->match_count) return 1;
+                    if (*query->match_count >= query->match_capacity) return -1;
+                    query->matches[(*query->match_count)++] = i;
+                    break; /* One result per element, even when several branches match. */
+                }
             }
         }
         if (mode == SB_QUERY_MATCHES) break;

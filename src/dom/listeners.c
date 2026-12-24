@@ -142,7 +142,7 @@ static void deliver(program *p, void *context) {
                  * shared root spans the gaps between listeners and jobs. */
                 shared = js_new_host_payload(p, sizeof(*shared), item->offset, &p->host_root);
                 if (!shared) break;
-                *shared = (dom_event){.target = event->target, .type = event->type,
+                *shared = (dom_event){.kind = DOM_PAYLOAD_EVENT, .target = event->target, .type = event->type,
                                       .submitter = event->submitter, .active = true,
                                       .cancelable = event->cancelable,
                                       .prevented = event->default_prevented};
