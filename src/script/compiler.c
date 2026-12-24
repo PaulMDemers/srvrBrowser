@@ -1,4 +1,6 @@
 #include "program.h"
+#include <stdlib.h>
+#include <string.h>
 
 static bool next(program *p) {
     return js_poll_cancel(&p->s, p->s.cursor) && js_next(&p->s, &p->current);
@@ -9,8 +11,34 @@ static bool syntax(program *p, const char *message) {
 }
 
 static bool emit(program *p, instruction code) {
-    if (p->count == p->capacity)
-        return js_fail(&p->s, SB_SCRIPT_LIMIT, code.offset, "instruction limit exceeded");
+    if (p->count == p->capacity) {
+        /* The token pre-scan is a sizing estimate, not a semantic limit:
+         * nested array elements emit extra index and definition operations.
+         * Grow only when needed, under a token-derived cap and the normal
+         * memory, step and cancellation budgets. */
+        size_t maximum = p->tokens > (SIZE_MAX - 16) / 16 ? SIZE_MAX : p->tokens * 16 + 16;
+        if (p->capacity >= maximum)
+            return js_fail(&p->s, SB_SCRIPT_LIMIT, code.offset, "instruction limit exceeded");
+        size_t increment = p->capacity / 2;
+        if (increment < 8) increment = 8;
+        size_t capacity = maximum - p->capacity < increment ? maximum : p->capacity + increment;
+        instruction *grown = js_reserve(p, capacity, sizeof(*grown), code.offset);
+        if (!grown) return false;
+        for (size_t i = 0; i < p->count;) {
+            if (!js_step(&p->s, code.offset)) {
+                p->live_bytes -= capacity * sizeof(*grown);
+                free(grown);
+                return false;
+            }
+            size_t n = p->count - i < 64 ? p->count - i : 64;
+            memcpy(grown + i, p->code + i, n * sizeof(*grown));
+            i += n;
+        }
+        p->live_bytes -= p->capacity * sizeof(*p->code);
+        free(p->code);
+        p->code = grown;
+        p->capacity = capacity;
+    }
     size_t inputs = 0, outputs = 0;
     switch (code.op) {
         case READ_NAME: case PUSH: case NEW_OBJECT: case NEW_ARRAY: case NEW_FUNCTION: outputs = 1; break;
