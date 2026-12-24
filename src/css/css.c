@@ -190,7 +190,7 @@ static bool border_property(int p) {
 }
 static bool pending_property(int p) {
     return border_longhand(p) || p == DECORATION_LINE || p == DECORATION_COLOR || p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
-           p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER ||
+           p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER || p == Z_INDEX ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
            grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
@@ -4107,6 +4107,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         int resolved_value = d->value;
         bool resolved_negative = d->grid_negative;
         bool resolved_order_inherit = d->order_inherit;
+        z_kind resolved_z_kind = d->z_kind;
         int32_t pending_tracks[2 * SB_GRID_COLUMNS] = {0};
         if (d->has_pending) {
             char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
@@ -4275,6 +4276,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = d->prop == WHITESPACE ? SPACE_INHERIT :
                                      d->prop == OVERFLOW_WRAP ? 2 :
                                      d->prop == TEXT_ALIGN ? ALIGN_INHERIT : -1;
+            } else if (d->prop == Z_INDEX) {
+                if (!expanded || !z_index_value(text, &resolved_value, &resolved_z_kind)) {
+                    resolved_value = 0;
+                    resolved_z_kind = Z_AUTO;
+                }
             } else if (d->prop == ORDER) {
                 resolved_order_inherit = expanded && eq_ascii(text, "inherit");
                 if (!resolved_order_inherit && (!expanded || !value(ORDER, text, &resolved_value)))
@@ -4292,7 +4298,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !box_style_property(d->prop) && !object_style_property(d->prop) && !grid_track_property(d->prop) &&
                 !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !flex_size_property(d->prop) && !alignment_property(d->prop) &&
                 d->prop != DECORATION_LINE && d->prop != DECORATION_COLOR &&
-                d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW && d->prop != ORDER &&
+                d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW && d->prop != ORDER && d->prop != Z_INDEX &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
@@ -4542,12 +4548,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         }
         case Z_INDEX:
-            if (d->z_kind == Z_INHERIT) {
+            if (resolved_z_kind == Z_INHERIT) {
                 s->z_index_set = parent && parent->z_index_set;
                 s->z_index = s->z_index_set ? parent->z_index : 0;
             } else {
-                s->z_index_set = d->z_kind == Z_NUMBER;
-                s->z_index = s->z_index_set ? d->value : 0;
+                s->z_index_set = resolved_z_kind == Z_NUMBER;
+                s->z_index = s->z_index_set ? resolved_value : 0;
             }
             break;
         case MARGIN_TOP:
