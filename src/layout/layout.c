@@ -3488,8 +3488,6 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
             s->float_side || s->clear_side || s->z_index_set || s->order || s->grid ||
             s->flex_row || sb_control_node(n) || !strcmp(n->tag, "img") || n->first ||
             !s->ratio_width || s->width || s->height <= 0 ||
-            (!s->min_height && s->min_width && s->min_width != INT_MIN &&
-             s->flex_basis) ||
             s->min_height >= SB_WIDTH_CH || s->max_height >= SB_WIDTH_CH ||
             s->margin_percent || s->clip_overflow ||
             s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
@@ -3523,9 +3521,6 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
         main = constrained(main, limits);
         if (add(f->layout, main, vertical, &main)) return -1;
         if (nonnegative_size(f->layout, (int64_t)main + margins[0] + margins[2], &main)) return -1;
-        /* Oversized auto-min items can shrink during final layout. Keep
-         * cross-minimum cases on the existing path until that is resolved. */
-        if (!s->min_height && s->min_width && s->min_width != INT_MIN && main > height) return 0;
         if (nonnegative_size(f->layout, (int64_t)lo + extra, &lo) ||
             nonnegative_size(f->layout, (int64_t)hi + extra, &hi)) return -1;
         if (lo > minimum) minimum = lo;
