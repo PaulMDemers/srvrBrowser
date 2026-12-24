@@ -59,7 +59,8 @@ sb_script_status sb_script_dom_pump(sb_script_realm *realm, uint64_t now_ms,
  * rejected without changing the clock or consuming pending work. */
 sb_script_status sb_script_dom_clock(sb_script_realm *realm, uint64_t now_ms, int *wait_ms);
 
-/* Stage class and text changes on up to 32 distinct p, div or span elements.
+/* Stage changes on up to 32 distinct elements. p, div and span support
+ * class and text updates. Anchors support class updates only.
  * Class changes work on containers and empty elements. A 33rd target
  * returns SB_SCRIPT_LIMIT and drops all staged changes. The live classList
  * accepts string tokens. Empty tokens in add/remove raise SyntaxError.

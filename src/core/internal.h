@@ -166,13 +166,13 @@ typedef struct {
     int has_media;
 } sb_document;
 
-/* Class writes do not alter descendants or cached control labels. Keep the
- * same supported element and control-subtree boundary as text writes. */
+/* Class writes do not alter descendants, link destinations or cached control
+ * labels. Keep elements inside control subtrees outside this subset. */
 static inline bool sb_class_update_target(const sb_document *doc, size_t index) {
     if (!doc || !index || index >= doc->count) return false;
     const sb_node *node = &doc->nodes[index];
     if (!node->tag || (strcmp(node->tag, "p") && strcmp(node->tag, "div") &&
-                       strcmp(node->tag, "span"))) return false;
+                       strcmp(node->tag, "span") && strcmp(node->tag, "a"))) return false;
     size_t ancestor = node->parent, steps = 0;
     while (ancestor && ancestor < doc->count && steps++ < doc->count) {
         const char *tag = doc->nodes[ancestor].tag;
@@ -188,6 +188,7 @@ static inline bool sb_class_update_target(const sb_document *doc, size_t index) 
 static inline bool sb_text_update_target(const sb_document *doc, size_t index) {
     if (!sb_class_update_target(doc, index)) return false;
     const sb_node *node = &doc->nodes[index];
+    if (!strcmp(node->tag, "a")) return false; /* Text targets remain p/div/span. */
     size_t child = node->mutation_text_node ? node->mutation_text_node : node->first;
     return child && child < doc->count && !doc->nodes[child].tag &&
            doc->nodes[child].parent == index && !doc->nodes[child].next &&
