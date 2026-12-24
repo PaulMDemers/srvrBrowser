@@ -82,8 +82,12 @@ sb_node *sb_add_node(sb_document *doc, size_t parent, const char *tag) {
         return NULL;
     }
     if (doc->count == doc->capacity) {
-        sb_node *nodes = grow(&doc->arena, doc->nodes, &doc->capacity,
-                              v->limits.nodes, sizeof(*nodes));
+        /* Avoid reserving most of a small view budget for unused DOM
+         * slots. Later growth still observes the full configured node cap. */
+        size_t limit = v->limits.nodes;
+        if (!doc->capacity && limit > 16 && (v->limits.memory_bytes - v->used) / sizeof(sb_node) < 64)
+            limit = 16;
+        sb_node *nodes = grow(&doc->arena, doc->nodes, &doc->capacity, limit, sizeof(*nodes));
         if (!nodes) return NULL;
         doc->nodes = nodes;
     }
