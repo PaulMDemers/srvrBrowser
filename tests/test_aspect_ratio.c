@@ -141,7 +141,41 @@ static void intrinsic(void) {
     sb_view_destroy(v);
 }
 
+static void flexible(void) {
+    const char html[] =
+        "<style>body{margin:0;background:yellow}.row{display:flex;gap:4px;height:16px}"
+        "a{background:green;aspect-ratio:2;min-width:0}.content a{width:10px;flex-basis:var(--size,content);"
+        "aspect-ratio:5/2;height:16px}#other{background:blue}</style>"
+        "<div class=row id=row><a id=link href=one></a><a id=other href=two></a></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,80));
+    size_t row = node(v,"row"), first = node(v,"link"), second = node(v,"other");
+    for (int state = 0; state < 3; ++state) {
+        if (state) assert(!sb_document_update(v,row,state == 1 ? "row content" : "row",NULL));
+        int width = state == 1 ? 38 : 32;
+        for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+            int scale = z*d, stride = 80*scale;
+            uint32_t pixels[320*80] = {0};
+            struct desk_canvas canvas;
+            assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,80*z));
+            dimensions(v,"link",width,16,z);
+            dimensions(v,"other",width,16,z);
+            assert(!desk_canvas_init_scaled(&canvas,pixels,80*z,20*z,stride,d));
+            assert(!sb_srvrui_paint(v,&canvas,(struct desk_rect){0,0,80*z,20*z},0));
+            for (int y = 0; y < 20*scale; ++y) for (int x = 0; x < stride; ++x) {
+                int col = x/scale;
+                size_t hit = y >= 16*scale ? 0 : col < width ? first :
+                             col >= width+4 && col < width*2+4 ? second : 0;
+                assert(sb_view_link_at(v,x/d,y/d) == hit);
+                assert(pixels[y*stride+x] == (hit == first ? 0x008000 : hit == second ? 0x0000ff : 0xffff00));
+            }
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    flexible();
     intrinsic();
     sizing();
     containers();

@@ -2125,6 +2125,51 @@ static int block_children_widths(flow *f, const sb_node *item, int *minimum, int
     return 0;
 }
 
+/* A single flex line with definite cross size fills the container. Remove
+ * the item's vertical edges and margins before transferring the size. */
+static int stretched_cross_size(flow *f, const sb_style *s, int *height) {
+    int padding[4], margins[4], horizontal, vertical;
+    bounds limits;
+    if (box_edges(f->layout, s, f->width, padding, &horizontal, &vertical) ||
+        box_margins(f->layout, s, f->width, margins) ||
+        nonnegative_size(f->layout, (int64_t)f->child_height - vertical - margins[0] - margins[2], height) ||
+        height_bounds(f->layout, s, f->child_height, vertical, &limits)) return -1;
+    *height = constrained(*height, limits);
+    return 0;
+}
+
+static sb_item_align item_alignment(const sb_style *, const sb_style *);
+static bool ratio_stretch(const flow *f, const sb_style *s) {
+    const sb_style *container = &f->doc->nodes[f->block].style;
+    return f->child_height >= 0 && !container->flex_wrap && !s->height &&
+           item_alignment(container, s) == SB_ITEM_STRETCH &&
+           s->margin[0] != SB_MARGIN_AUTO && s->margin[2] != SB_MARGIN_AUTO;
+}
+
+/* Flexbox §9.2 and §4.5: a definite cross size supplies the content
+ * basis through the preferred ratio. Non-replaced automatic minima also
+ * retain the larger intrinsic contribution, capped by a specified width. */
+static int flex_ratio_widths(flow *f, const sb_style *s, int horizontal, int vertical,
+                             int *minimum, int *preferred) {
+    bounds cross;
+    if (height_bounds(f->layout, s, f->child_height, vertical, &cross)) return -1;
+    int size = -1, lo = 0, hi = INT_MAX;
+    if (has_height(s->height, f->child_height)) {
+        if (resolved_height(f->layout, s, s->height, f->child_height, vertical, &size)) return -1;
+        if (s->border_box) size = content_limit(size, vertical);
+        size = constrained(size, cross);
+    } else if (ratio_stretch(f, s) && stretched_cross_size(f, s, &size)) return -1;
+    if ((cross.min && aspect_transfer(f->layout, s, false, cross.min, vertical, horizontal, &lo)) ||
+        (cross.max < INT_MAX && aspect_transfer(f->layout, s, false, cross.max, vertical, horizontal, &hi)))
+        return -1;
+    *minimum = constrained(*minimum, (bounds){lo, hi});
+    if (size >= 0) {
+        if (aspect_transfer(f->layout, s, false, size, vertical, horizontal, preferred)) return -1;
+        if (*minimum < *preferred) *minimum = *preferred;
+    } else *preferred = constrained(*preferred, (bounds){lo, hi});
+    return 0;
+}
+
 static int grid_flex_widths(flow *, size_t, int, int *, int *);
 static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_item *item, int *fraction,
                            int *max_contribution) {
@@ -2135,6 +2180,7 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         signed_coordinate(f->layout, (int64_t)edge + margins[1] + margins[3], extra)) return -1;
     /* Intrinsic block measurements outside flex ignore the basis. */
     int basis = item && s->flex_basis ? s->flex_basis : s->width;
+    if (basis == SB_FLEX_CONTENT) basis = 0;
     /* CSS Sizing 5.2.1. A cyclic percentage width behaves as auto
      * only for the contribution. Layout still uses the declared value. */
     if (max_contribution && basis < 0 && basis != INT_MIN) basis = 0;
@@ -2151,9 +2197,15 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         int status = grid_flex_widths(f, node, vertical, auto_min ? &min_content : NULL, &preferred);
         if (status) return status;
     } else if (text && intrinsic_text_widths(f, &f->doc->nodes[node], &min_content, &preferred)) return -1;
+    /* A definite height also supplies intrinsic auto-track widths. A
+     * cyclic percentage width was already treated as auto above. */
+    bool transferred = max_contribution && !basis && s->ratio_width &&
+                       has_height(s->height, f->child_height);
+    bool ratio = transferred || (item && s->ratio_width && (auto_min || !basis));
+    if (ratio && flex_ratio_widths(f, s, edge, vertical, &min_content, &preferred)) return -1;
     if (!basis) {
         if (nonnegative_size(f->layout, (int64_t)f->width - *extra, base)) return -1;
-        if (text || grid || block_children) {
+        if (text || grid || block_children || ratio) {
             if (s->fit_content_width) *base = constrained(*base, (bounds){min_content, preferred});
             else if ((text || block_children) && (s->min_content_width || (max_contribution && !s->max_content_width)))
                 *base = min_content;
@@ -2172,10 +2224,14 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         if (s->max_width < 0 && s->max_width != INT_MIN) limits.max = INT_MAX;
         int upper = *base;
         if (!basis && !s->min_content_width) {
-            if (text) upper = preferred;
+            if (text || transferred) upper = preferred;
             else if (fit_auto_width(f, node, INT_MAX, f->width, &upper)) return -1;
         }
         *max_contribution = constrained(upper, limits);
+        /* Scrollable overflow suppresses the transferred automatic
+         * minimum, without discarding the preferred contribution. */
+        if (transferred && s->clip_overflow && !s->overflow_clip_only)
+            *base = 0;
     }
     if (auto_min && min_content) {
         if (s->width) {
@@ -2606,8 +2662,11 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
         if (signed_coordinate(f->layout, (int64_t)cursor + available, &cursor)) return -1;
         if (reverse) offset = (int64_t)f->width - offset - available;
         if (signed_coordinate(f->layout, (int64_t)f->x + (offset > 0 ? offset : 0), &x)) return -1;
+        int cross = -1;
+        if (n->style.ratio_width && ratio_stretch(f, &n->style) &&
+            stretched_cross_size(f, &n->style, &cross)) return -1;
         if (block(f->layout, f->doc, i, x, available, f->y, &item->bottom,
-                  NULL, 0, f->width, f->child_height, base, -1, &item->box, NULL, f)) return -1;
+                  NULL, 0, f->width, f->child_height, base, cross, &item->box, NULL, f)) return -1;
         item->after = f->layout->count;
         if (offset < 0 && translate_commands(f->layout, item->first, item->after, offset, 0)) return -1;
         item->align = item_alignment(style, &n->style);
@@ -2731,19 +2790,6 @@ static bool flexible_flex_image(const flow *f, const sb_node *n, const sb_style 
         !(stretch && f->child_height >= 0 && container->flex_wrap);
 }
 
-/* A single flex line with definite cross size fills the container. Remove
- * the item's vertical edges and margins before transferring the size. */
-static int flex_image_cross_size(flow *f, const sb_style *s, int *height) {
-    int padding[4], margins[4], horizontal, vertical;
-    bounds limits;
-    if (box_edges(f->layout, s, f->width, padding, &horizontal, &vertical) ||
-        box_margins(f->layout, s, f->width, margins) ||
-        nonnegative_size(f->layout, (int64_t)f->child_height - vertical - margins[0] - margins[2], height) ||
-        height_bounds(f->layout, s, f->child_height, vertical, &limits)) return -1;
-    *height = constrained(*height, limits);
-    return 0;
-}
-
 /* Validate every child before emitting anything so an unsupported item
  * still selects ordinary block flow for the entire container. */
 static int flex_children(flow *f, size_t node) {
@@ -2787,7 +2833,7 @@ static int flex_children(flow *f, size_t node) {
                 int natural = sb_scaled(f->layout, n->image_width);
                 if (f->child_height >= 0 && item_alignment(style, &n->style) == SB_ITEM_STRETCH) {
                     int cross;
-                    if (flex_image_cross_size(f, &n->style, &cross) ||
+                    if (stretched_cross_size(f, &n->style, &cross) ||
                         ratio_size(f->layout, cross, n->image_width, n->image_height, &natural)) return -1;
                 }
                 int specified = natural;
@@ -3500,6 +3546,7 @@ static int column_basis(flow *f, const sb_style *s, int edges, int margins[4], b
     int basis = s->flex_basis;
     int64_t exact;
     *fraction = 0;
+    if (basis == SB_FLEX_CONTENT) { *base = CONTENT_BASIS; return 0; }
     if (basis < 0 && basis != INT_MIN) {
         /* An indefinite percentage, including 0%, resolves to content.
          * A 0px length stays definite even in an auto-height column. */
@@ -3647,8 +3694,17 @@ static int layout_grid_item(flow *f, const sb_style *style, size_t i, grid_span 
                                 ? style->justify_items : n->style.justify_self;
     bool auto_margin = n->style.margin[3] == SB_MARGIN_AUTO || n->style.margin[1] == SB_MARGIN_AUTO;
     int forced_width = -1;
-    if (!n->style.width && (n->style.fit_content_width || justify != SB_ITEM_STRETCH || auto_margin) &&
-        fit_auto_width(f, i, column.size, column.size, &forced_width)) return -1;
+    bool stretch_width = n->style.justify_self == SB_ITEM_AUTO ? style->stretch_columns :
+                         n->style.stretch_column_self;
+    if (n->style.ratio_width && !n->style.width && !intrinsic_width(&n->style) &&
+        !n->style.fit_content_width && !auto_margin && stretch_width) {
+        int edge, vertical, padding[4];
+        if (box_edges(f->layout, &n->style, column.size, padding, &edge, &vertical) ||
+            nonnegative_size(f->layout, (int64_t)column.size - margins[1] - margins[3] - edge,
+                             &forced_width)) return -1;
+    } else if (!n->style.width && (n->style.fit_content_width || justify != SB_ITEM_STRETCH || auto_margin) &&
+               !(n->style.ratio_width && (forced_height >= 0 || has_height(n->style.height, track_height))) &&
+               fit_auto_width(f, i, column.size, column.size, &forced_width)) return -1;
     before = f->layout->layers; first = f->layout->count;
     if (block(f->layout, f->doc, i, column.start, column.size, row_y, &bottom,
               NULL, 0, column.size, track_height, forced_width, forced_height, &item->box, NULL, f)) return -1;
@@ -5065,7 +5121,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             if ((flexible || fixed_flex_image(parent, &doc->nodes[node], container)) &&
                 !container->flex_wrap && parent->child_height >= 0 && !style->height &&
                 item_alignment(container, style) == SB_ITEM_STRETCH &&
-                flex_image_cross_size(parent, style, &image_height)) return -1;
+                stretched_cross_size(parent, style, &image_height)) return -1;
         }
         inner_width = image_width;
     } else if (forced_content_width >= 0) {
@@ -5111,7 +5167,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             }
         }
         inner_width = constrained(inner_width, limits);
-        if (style->ratio_width && f.child_height < 0 && forced_content_height == -1) {
+        if (style->ratio_width && f.child_height < 0) {
             int preferred;
             if (aspect_transfer(l, style, true, inner_width, horizontal, vertical, &preferred) ||
                 resolve_content_height(&f, style, preferred, &f.child_height)) return -1;

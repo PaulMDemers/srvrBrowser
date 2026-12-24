@@ -674,6 +674,7 @@ static int flex_factor(const char *s, int *out) {
     return flex_factor_end(s, &end, out) && !*end;
 }
 static int flex_basis_value(const char *s, int *out) {
+    if (eq_ascii(s, "content")) { *out = SB_FLEX_CONTENT; return 1; }
     if (eq_ascii(s, "auto")) { *out = 0; return 1; }
     int n;
     if (nonnegative_percentage(s, &n)) {
@@ -1151,7 +1152,7 @@ static int value(int prop, const char *s, int *out) {
             *out = self ? SB_ITEM_AUTO : SB_ITEM_STRETCH;
         else if (eq_ascii(s, "inherit")) *out = -1;
         else if (eq_ascii(s, "normal")) *out = SB_ITEM_STRETCH;
-        else if (eq_ascii(s, "stretch")) *out = justify ? SB_ITEM_STRETCH : EXPLICIT_STRETCH;
+        else if (eq_ascii(s, "stretch")) *out = EXPLICIT_STRETCH;
         else if (eq_ascii(s, "flex-start")) *out = SB_ITEM_FLEX_START;
         else if (eq_ascii(s, "flex-end")) *out = SB_ITEM_FLEX_END;
         else if (eq_ascii(s, "start") || eq_ascii(s, "self-start") ||
@@ -1343,7 +1344,9 @@ static int value(int prop, const char *s, int *out) {
         }
         if (eq_ascii(s, "inherit")) { *out = -1; return 1; }
         if (eq_ascii(s, "clip")) *out = 2;
-        else if (eq_ascii(s, "hidden")) *out = 1;
+        /* For the initial viewport, hidden, auto and scroll all clip and
+         * make the automatic minimum zero. No nested scrolling UI yet. */
+        else if (eq_ascii(s, "hidden") || eq_ascii(s, "auto") || eq_ascii(s, "scroll")) *out = 1;
         else return 0;
         return 1;
     }
@@ -5330,10 +5333,16 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                                : (sb_item_align)resolved_value;
             break;
         case JUSTIFY_ITEMS:
+            s->stretch_columns = resolved_value < 0 ? parent && parent->stretch_columns :
+                                   resolved_value == EXPLICIT_STRETCH;
+            if (resolved_value == EXPLICIT_STRETCH) resolved_value = SB_ITEM_STRETCH;
             s->justify_items = resolved_value < 0 ? (parent ? parent->justify_items : SB_ITEM_STRETCH)
                                                   : (sb_item_align)resolved_value;
             break;
         case JUSTIFY_SELF:
+            s->stretch_column_self = resolved_value < 0 ? parent && parent->stretch_column_self :
+                                   resolved_value == EXPLICIT_STRETCH;
+            if (resolved_value == EXPLICIT_STRETCH) resolved_value = SB_ITEM_STRETCH;
             s->justify_self = resolved_value < 0 ? (parent ? parent->justify_self : SB_ITEM_AUTO)
                                                  : (sb_item_align)resolved_value;
             break;

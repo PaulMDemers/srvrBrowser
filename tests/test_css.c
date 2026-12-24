@@ -1627,7 +1627,7 @@ int main(void) {
                         ".card {height:20px !important; object-fit:cover}"
                         "img {height:25px; max-height:10%; overflow:visible; object-fit:scale-down}"
                         "img {height:-1px; max-height:32768px; height:1..5px; height:100%;"
-                        "max-height:auto; overflow:scroll; object-fit:bogus}";
+                        "max-height:auto; overflow:scrollx; object-fit:bogus}";
         nodes[2].inline_css = "width:auto; height:auto; max-height:0; overflow:hidden";
         nodes[3].inline_css = "height:0px; max-height:none; object-fit:fill";
         assert(sb_style_document(&images) == 0);

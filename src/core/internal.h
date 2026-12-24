@@ -68,7 +68,7 @@ static inline int64_t sb_signed_calc_exact(int value, int64_t basis, int zoom) {
     return basis * percent + (int64_t)px * (zoom ? zoom : 100) * 100;
 }
 /* Flex factors are nonnegative fixed-point values with four decimals. */
-enum { SB_FLEX_ONE = 10000 };
+enum { SB_FLEX_ONE = 10000, SB_FLEX_CONTENT = INT_MIN + 2 };
 /* Tagged object-position length: a left/top or right/bottom origin plus
  * signed hundredths of a CSS pixel. Plain values remain percentage offsets. */
 enum { SB_OBJECT_LENGTH_BASE = 0x20000000, SB_OBJECT_LENGTH_LIMIT = 3276700,
@@ -113,6 +113,7 @@ typedef struct {
     sb_justify justify_content : 5, align_content : 5;
     sb_item_align align_items : 4, align_self : 4;
     sb_item_align justify_items : 4, justify_self : 4;
+    unsigned stretch_columns : 1, stretch_column_self : 1;
     int32_t grid_columns[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
     int32_t grid_rows[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
     int32_t grid_column_min[SB_GRID_COLUMNS], grid_row_min[SB_GRID_COLUMNS]; /* 0 absent, zero, integer/fractional px, percent, or min-content */
@@ -121,7 +122,7 @@ typedef struct {
     int row_gap;
     int order;
     int gap, flex, flex_shrink; /* horizontal gap in CSS px or percent, fixed-point grow and shrink factors */
-    int flex_basis; /* width encoding, with INT_MIN + 1 for zero percent */
+    int flex_basis; /* Width encoding, INT_MIN + 1 for zero percent, or SB_FLEX_CONTENT. */
     int font_size;
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
     int text_indent; /* Signed CSS pixels, whole percentage or signed calculation. */
