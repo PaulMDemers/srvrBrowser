@@ -84,7 +84,7 @@ struct flow {
     int strut_ascent, strut_descent, last_baseline;
     bool has_baseline;
     fragment *line, *line_last, *word, *word_last;
-    int line_width, word_width, ascent, descent;
+    int line_width, word_width, ascent, descent, top_height, bottom_height;
     bool pending_space, space_nowrap, space_after_word;
     size_t space_node;
     int space_above, space_below;
@@ -626,11 +626,25 @@ static int line_limit(const flow *f) {
     return width > excluded ? width - excluded : 0;
 }
 
+/* CSS 2.2 §10.8. Baseline participants establish the initial line.
+ * Edge-aligned boxes grow it only when their margin box does not fit.
+ * Keep the strut fixed for top alignment, then grow above for bottom. */
+static int line_geometry(flow *f, int *ascent, int *height) {
+    if (add(f->layout, f->ascent, f->descent, height)) return -1;
+    *ascent = f->ascent;
+    if (f->top_height > *height) *height = f->top_height;
+    if (f->bottom_height > *height) {
+        if (signed_coordinate(f->layout, (int64_t)*ascent + f->bottom_height - *height, ascent)) return -1;
+        *height = f->bottom_height;
+    }
+    return 0;
+}
 static int flush_line(flow *f, bool force, bool last) {
     int height, offset = 0;
     fragment *p;
     if (!f->line && !force) return 0;
-    if (add(f->layout, f->ascent, f->descent, &height)) return -1;
+    int baseline;
+    if (line_geometry(f, &baseline, &height)) return -1;
     int limit = line_limit(f);
     if (f->line_width < limit) {
         int spare = limit - f->line_width;
@@ -642,15 +656,22 @@ static int flush_line(flow *f, bool force, bool last) {
     }
     if (f->floats->count && add(f->layout, offset, available_space(f, f->y).left, &offset))
         return -1;
-    for (p = f->line; p; p = p->next)
-        if (paint_fragment(f, p, f->y, f->ascent, offset)) return -1;
+    for (p = f->line; p; p = p->next) {
+        int anchor = baseline;
+        if (p->image) {
+            sb_vertical_align align = f->doc->nodes[p->node].style.vertical_align;
+            if (align == SB_VALIGN_TOP) anchor = 0;
+            else if (align == SB_VALIGN_BOTTOM) anchor = height;
+        }
+        if (paint_fragment(f, p, f->y, anchor, offset)) return -1;
+    }
     if (f->doc->nodes[f->block].style.display == SB_INLINE_BLOCK) {
-        if (signed_coordinate(f->layout, (int64_t)f->y + f->ascent, &f->last_baseline)) return -1;
+        if (signed_coordinate(f->layout, (int64_t)f->y + baseline, &f->last_baseline)) return -1;
         f->has_baseline = true;
     }
     if (signed_coordinate(f->layout, (int64_t)f->y + height, &f->y)) return -1;
     f->line = f->line_last = NULL;
-    f->line_width = 0;
+    f->line_width = f->top_height = f->bottom_height = 0;
     f->first_line = false;
     f->ascent = f->strut_ascent; f->descent = f->strut_descent;
     return 0;
@@ -672,10 +693,28 @@ static int append_line(flow *f, fragment *p) {
     p->x = f->line_width;
     if (add(f->layout, f->line_width, p->metrics.width, &f->line_width)) return -1;
     int above = p->metrics.ascent, below = p->metrics.descent;
-    if (!p->image && line_extents(f->layout, &f->doc->nodes[p->node].style,
-                                  &p->metrics, &above, &below)) return -1;
-    if (above > f->ascent) f->ascent = above;
-    if (below > f->descent) f->descent = below;
+    const sb_node *n = &f->doc->nodes[p->node];
+    if (!p->image && line_extents(f->layout, &n->style, &p->metrics, &above, &below)) return -1;
+    if (p->image && n->style.vertical_align != SB_VALIGN_BASELINE) {
+        sb_vertical_align align = n->style.vertical_align;
+        int height;
+        if (add(f->layout, above, below, &height)) return -1;
+        if (align == SB_VALIGN_TOP || align == SB_VALIGN_BOTTOM) {
+            int *limit = align == SB_VALIGN_TOP ? &f->top_height : &f->bottom_height;
+            if (height > *limit) *limit = height;
+            p->metrics.ascent = align == SB_VALIGN_TOP ? 0 : height;
+            p->metrics.descent = height - p->metrics.ascent;
+            above = below = 0;
+        } else {
+            sb_metrics parent;
+            if (measure(f->layout, f->doc->nodes[n->parent].style.font_size, "", &parent)) return -1;
+            above = align == SB_VALIGN_TEXT_TOP ? parent.ascent : height - parent.descent;
+            below = height - above;
+            p->metrics.ascent = above;
+            p->metrics.descent = below;
+        }
+    }
+    merge_inline(f, above, below);
     merge_inline(f, p->inline_above, p->inline_below);
     p->next = NULL;
     if (f->line_last) f->line_last->next = p; else f->line = p;
@@ -1462,7 +1501,8 @@ static int place_float(flow *f, size_t node) {
         int room = space.right - space.left;
         if (!finish_line && f->line && y == f->y && (int64_t)width + f->line_width > room) {
             /* Keep pending text outside the float's translated command range. */
-            if (add(f->layout, y, f->ascent, &y) || add(f->layout, y, f->descent, &y)) return -1;
+            int ascent, line_height;
+            if (line_geometry(f, &ascent, &line_height) || add(f->layout, y, line_height, &y)) return -1;
             finish_line = true;
             continue;
         }

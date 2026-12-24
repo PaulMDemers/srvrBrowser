@@ -120,6 +120,7 @@ enum {
     OVERFLOW_WRAP,
     TEXT_ALIGN,
     TEXT_ALIGN_LAST,
+    VERTICAL_ALIGN,
     TEXT_INDENT,
     WIDTH,
     MIN_WIDTH,
@@ -175,7 +176,7 @@ static bool spacing_property(int p) {
     return (p >= MARGIN_TOP && p <= MARGIN_LEFT) || (p >= PADDING_TOP && p <= PADDING_LEFT);
 }
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
-static bool text_style_property(int p) { return p == WHITESPACE || p == OVERFLOW_WRAP || p == TEXT_ALIGN || p == TEXT_ALIGN_LAST; }
+static bool text_style_property(int p) { return p == WHITESPACE || p == OVERFLOW_WRAP || p == TEXT_ALIGN || p == TEXT_ALIGN_LAST || p == VERTICAL_ALIGN; }
 static bool box_style_property(int p) { return p == FLOAT || p == CLEAR || p == BOX_SIZING || p == OVERFLOW; }
 static bool object_style_property(int p) { return p == OBJECT_FIT || p == OBJECT_X || p == OBJECT_Y; }
 static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
@@ -1090,6 +1091,17 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop == TEXT_INDENT) return indent_value(s, out);
+    if (prop == VERTICAL_ALIGN) {
+        if (eq_ascii(s, "baseline") || eq_ascii(s, "initial") || eq_ascii(s, "unset"))
+            *out = SB_VALIGN_BASELINE;
+        else if (eq_ascii(s, "inherit")) *out = -1;
+        else if (eq_ascii(s, "top")) *out = SB_VALIGN_TOP;
+        else if (eq_ascii(s, "bottom")) *out = SB_VALIGN_BOTTOM;
+        else if (eq_ascii(s, "text-top")) *out = SB_VALIGN_TEXT_TOP;
+        else if (eq_ascii(s, "text-bottom")) *out = SB_VALIGN_TEXT_BOTTOM;
+        else return 0;
+        return 1;
+    }
     if (prop == TEXT_ALIGN_LAST) {
         if (eq_ascii(s, "auto") || eq_ascii(s, "initial")) *out = SB_ALIGN_AUTO;
         else if (eq_ascii(s, "left") || eq_ascii(s, "start")) *out = SB_ALIGN_LEFT;
@@ -1451,6 +1463,7 @@ static int property(const char *s) {
                  {"word-wrap", OVERFLOW_WRAP},
                  {"text-align", TEXT_ALIGN},
                  {"text-align-last", TEXT_ALIGN_LAST},
+                 {"vertical-align", VERTICAL_ALIGN},
                  {"text-indent", TEXT_INDENT},
                  {"width", WIDTH},
                  {"min-width", MIN_WIDTH},
@@ -4800,7 +4813,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 else if (d->prop == OVERFLOW_WRAP && expanded && eq_ascii(text, "unset"))
                     resolved_value = 2;
                 else if (!expanded || !value(d->prop, text, &resolved_value))
-                    resolved_value = d->prop == WHITESPACE ? SPACE_INHERIT :
+                    resolved_value = d->prop == VERTICAL_ALIGN ? SB_VALIGN_BASELINE :
+                                     d->prop == WHITESPACE ? SPACE_INHERIT :
                                      d->prop == OVERFLOW_WRAP ? 2 :
                                      d->prop == TEXT_ALIGN ? ALIGN_INHERIT : -1;
             } else if (d->prop == Z_INDEX) {
@@ -5002,6 +5016,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         case TEXT_ALIGN:
             s->text_align = resolved_value == ALIGN_INHERIT ? (parent ? parent->text_align : SB_ALIGN_LEFT)
                                                     : (sb_text_align)resolved_value;
+            break;
+        case VERTICAL_ALIGN:
+            s->vertical_align = resolved_value < 0 ? (parent ? parent->vertical_align : SB_VALIGN_BASELINE)
+                                                  : (sb_vertical_align)resolved_value;
             break;
         case TEXT_ALIGN_LAST:
             s->text_align_last = resolved_value < 0 ? (parent ? parent->text_align_last : SB_ALIGN_AUTO)

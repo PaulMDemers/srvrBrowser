@@ -129,7 +129,46 @@ static void shrink(void) {
     sb_view_destroy(v);
 }
 
+static void alignment(void) {
+    const char html[] =
+        "<style>body{margin:0;font-size:10px;line-height:20px;vertical-align:top}"
+        "a{display:inline-block;width:6px;height:4px;overflow:hidden}"
+        "#t{vertical-align:inherit}#b{vertical-align:bottom}"
+        "#tt{vertical-align:text-top}#tb{vertical-align:text-bottom}"
+        "#move{vertical-align:var(--v,baseline)}.tall{height:28px}"
+        ".up{--v:top}.down{--v:bottom}.reset{vertical-align:bottom!important;"
+        "vertical-align:var(--missing)!important}</style>"
+        "X<a href=a id=t></a><a href=b id=b></a><a href=c id=tt></a>"
+        "<a href=d id=tb></a><a href=e id=move>q</a><br>Y";
+    sb_view *v = sb_view_create(measure,NULL,NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,50));
+    const char *classes[] = {"","up tall","down tall","reset",""};
+    const char *ids[] = {"t","b","tt","tb","move"};
+    size_t move = find_node(v,"move");
+    for (int i = 0; i < 5; ++i) {
+        if (i) assert(!sb_document_update(v,move,classes[i],NULL));
+        int tall = i == 1 || i == 2, shift = i == 2 ? 8 : 0;
+        int height = tall ? 28 : 20;
+        int tops[] = {0,height-4,5+shift,11+shift,tall ? 0 : 9};
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v,z*100) && !sb_view_layout(v,z*50));
+            assert(word(v,"X")->y == (5+shift)*z);
+            assert(word(v,"Y")->y == (height+5)*z);
+            for (int j = 0; j < 5; ++j) {
+                size_t link = find_node(v,ids[j]);
+                int size = j == 4 && tall ? 28 : 4;
+                for (int y = 0; y < height*z; ++y) {
+                    size_t expected = y >= tops[j]*z && y < (tops[j]+size)*z ? link : 0;
+                    assert(sb_view_link_at(v,(5+j*6)*z,y) == expected);
+                }
+            }
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    alignment();
     text_box();
     shrink();
     const char html[] =
