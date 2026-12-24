@@ -33,14 +33,15 @@ enum { SB_GRADIENT_STOPS = 12, SB_GRADIENT_NEGATIVE = 32768 };
 enum { SB_FARTHEST_CORNER = INT_MIN, SB_CLOSEST_CORNER, SB_FARTHEST_SIDE, SB_CLOSEST_SIDE };
 typedef struct {
     uint32_t colors[SB_GRADIENT_STOPS];
-    /* Nonnegative px, SB_GRADIENT_NEGATIVE plus the magnitude for negative px,
+    /* Conic: signed thousandths of a degree, INT32_MIN for omitted.
+     * Other: nonnegative px, SB_GRADIENT_NEGATIVE plus the magnitude for negative px,
      * -1 minus the percentage, INT16_MIN for omitted, or a signed calc tag. */
     int32_t positions[SB_GRADIENT_STOPS];
     /* Radial axes share the position encoding used for replaced content.
      * A size keyword in radius[0] determines both radii. */
     int32_t center[2], radius[2];
     uint8_t count;
-    bool radial : 1, circle : 1;
+    bool radial : 1, circle : 1, conic : 1;
     bool vertical : 1, repeating : 1, reverse : 1, corner : 1, translucent : 1;
     uint16_t angle; /* Non-axis directions, clockwise hundredths of a degree. */
 } sb_gradient;

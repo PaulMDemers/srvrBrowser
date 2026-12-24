@@ -29,6 +29,7 @@ enum {
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
+    TERM_READ_ONLY, TERM_READ_WRITE,
     TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
 };
@@ -1501,8 +1502,9 @@ static int property(const char *s) {
             return names[i].prop;
     return -1;
 }
-/* Reduce decimal angle units to a clockwise direction before painting. */
-static int gradient_angle(const char *s, int *hundredths) {
+/* Directions wrap in hundredths of a degree. Angular color stops keep
+ * signed thousandths of a degree, including stops outside a full turn. */
+static int gradient_angle(const char *s, bool stop, int *out) {
     int negative = 0, digits = 0, fractional = 0;
     int64_t whole = 0, fraction = 0, scale = 1000000000;
     if (*s == '+' || *s == '-') negative = *s++ == '-';
@@ -1527,15 +1529,32 @@ static int gradient_angle(const char *s, int *hundredths) {
     else if (eq_ascii(s, "grad")) period = 400 * scale;
     else if (eq_ascii(s, "turn")) period = scale;
     else if (eq_ascii(s, "rad")) {
-        /* The bounded decimal input remains within exact integer range. */
-        int64_t units = (int64_t)(angle * (18000.0 / (3.14159265358979323846 * scale)) + 0.5);
-        *hundredths = (int)((negative ? -units : units) % 36000 + 36000) % 36000;
+        int64_t units = (int64_t)(angle * ((stop ? 180000.0 : 18000.0) /
+                                          (3.14159265358979323846 * scale)) + 0.5);
+        if (stop && units > INT32_MAX) return 0;
+        if (negative) units = -units;
+        *out = stop ? (int)units : (int)(units % 36000 + 36000) % 36000;
         return 1;
     } else if (!*s && !angle) period = scale;
     else return 0;
-    int units = (int)(((angle % period) * 36000 + period / 2) / period);
-    *hundredths = (negative ? 36000 - units : units) % 36000;
+    if (stop) {
+        int64_t units = angle / period * 360000 + ((angle % period) * 360000 + period/2) / period;
+        if (units > INT32_MAX) return 0;
+        *out = (int)(negative ? -units : units);
+    } else {
+        int units = (int)(((angle % period) * 36000 + period / 2) / period);
+        *out = (negative ? 36000 - units : units) % 36000;
+    }
     return 1;
+}
+
+static bool angular_position(const char *s, int32_t *out) {
+    int percent;
+    if (percentage_hundredths(s + (*s == '-' || *s == '+'), &percent)) {
+        *out = (*s == '-' ? -36 : 36) * percent;
+        return true;
+    }
+    return gradient_angle(s, true, out);
 }
 
 /* A corner keyword denotes a direction relative to the box's aspect
@@ -1597,25 +1616,31 @@ static char *gradient_token(char **remaining) {
     return start;
 }
 static int radial_header(const char *text, sb_gradient *gradient);
+static int conic_header(const char *text, sb_gradient *gradient);
 /* A bounded, single-layer subset. Stop colors use the background alpha encoding. */
 static int gradient_value(const char *s, sb_gradient *out) {
     char storage[2048];
     size_t length = strlen(s);
     const char *prefix = s;
     bool repeating = css_word(&prefix, "repeating-linear-gradient");
-    bool radial = false;
+    bool radial = false, conic = false;
     if (!repeating && !css_word(&prefix, "linear-gradient")) {
         repeating = css_word(&prefix, "repeating-radial-gradient");
-        if (!repeating && !css_word(&prefix, "radial-gradient")) return 0;
-        radial = true;
+        if (repeating || css_word(&prefix, "radial-gradient")) radial = true;
+        else {
+            repeating = css_word(&prefix, "repeating-conic-gradient");
+            if (!repeating && !css_word(&prefix, "conic-gradient")) return 0;
+            conic = true;
+        }
     }
     if (length >= sizeof storage || *prefix++ != '(' || s[length - 1] != ')') return 0;
     size_t inner = (size_t)(s + length - 1 - prefix);
     if (inner >= sizeof storage) return 0;
     memcpy(storage, prefix, inner);
     storage[inner] = 0;
-    sb_gradient gradient = {.vertical = true, .repeating = repeating, .radial = radial,
+    sb_gradient gradient = {.vertical = true, .repeating = repeating, .radial = radial, .conic = conic,
                             .radius = {SB_FARTHEST_CORNER, 0}};
+    int32_t omitted = conic ? INT32_MIN : INT16_MIN;
     char *part = storage;
     bool first_part = true;
     for (;;) {
@@ -1625,12 +1650,13 @@ static int gradient_value(const char *s, sb_gradient *out) {
         char *stop = trim(part);
         const char *direction = stop;
         int angle;
-        if (first_part && radial && radial_header(stop, &gradient)) {
+        if (first_part && ((radial && radial_header(stop, &gradient)) ||
+                           (conic && conic_header(stop, &gradient)))) {
             if (!delimiter_char) return 0;
-        } else if (first_part && !radial && css_word(&direction, "to") && ws(*direction)) {
+        } else if (first_part && !radial && !conic && css_word(&direction, "to") && ws(*direction)) {
             while (ws(*direction)) ++direction;
             if (!gradient_direction(direction, &gradient) || !delimiter_char) return 0;
-        } else if (first_part && !radial && gradient_angle(stop, &angle)) {
+        } else if (first_part && !radial && !conic && gradient_angle(stop, false, &angle)) {
             if (angle % 9000) gradient.angle = (uint16_t)angle;
             else {
                 gradient.vertical = angle == 0 || angle == 18000;
@@ -1647,10 +1673,11 @@ static int gradient_value(const char *s, sb_gradient *out) {
             int positions = 0;
             do {
                 if (positions == 2 || gradient.count == SB_GRADIENT_STOPS) return 0;
-                int32_t position = INT16_MIN;
+                int32_t position = omitted;
                 if (*stop) {
                     char *token = gradient_token(&stop);
-                    if (!token || !gradient_position(token, &position)) return 0;
+                    if (!token || !(conic ? angular_position(token, &position) :
+                                           gradient_position(token, &position))) return 0;
                 }
                 gradient.colors[gradient.count] = (uint32_t)color;
                 gradient.positions[gradient.count++] = position;
@@ -1663,9 +1690,9 @@ static int gradient_value(const char *s, sb_gradient *out) {
     }
     if (gradient.count < 2) return 0;
     for (int i = 0; i < gradient.count; ++i) {
-        if (gradient.positions[i] != INT16_MIN) continue;
-        if (i == 0) gradient.positions[i] = -1;
-        else if (i == gradient.count - 1) gradient.positions[i] = -101;
+        if (gradient.positions[i] != omitted) continue;
+        if (i == 0) gradient.positions[i] = conic ? 0 : -1;
+        else if (i == gradient.count - 1) gradient.positions[i] = conic ? 360000 : -101;
     }
     *out = gradient;
     return 1;
@@ -2122,6 +2149,24 @@ static int background_shorthand(sb_arena *a, decl **first, const char *v, int im
         set_tile(a, first, BACKGROUND_POSITION, parsed.position_kind, parsed.position, imp))
         return -1;
     return 0;
+}
+
+static int conic_header(const char *text, sb_gradient *gradient) {
+    char storage[2048], *parts[7];
+    size_t length = strlen(text);
+    if (!length || length >= sizeof storage) return 0;
+    memcpy(storage, text, length + 1);
+    int count = shorthand_tokens(storage, parts, 7);
+    if (!count) return 0;
+    int offset = 0, angle = 0;
+    if (eq_ascii(parts[0], "from")) {
+        if (count < 2 || !gradient_angle(parts[1], false, &angle)) return 0;
+        offset = 2;
+    }
+    if (offset < count && (!eq_ascii(parts[offset], "at") ||
+        !object_position_values(parts+offset+1, count-offset-1, gradient->center))) return 0;
+    gradient->angle = (uint16_t)angle;
+    return 1;
 }
 
 /* The optional radial prelude is either a shape/size, an at-position,
@@ -3280,6 +3325,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED}, {"lang", TERM_LANG},
                     {"enabled", TERM_ENABLED}, {"disabled", TERM_DISABLED},
                     {"required", TERM_REQUIRED}, {"optional", TERM_OPTIONAL},
+                    {"read-only", TERM_READ_ONLY}, {"read-write", TERM_READ_WRITE},
                     {"is", TERM_IS}, {"where", TERM_WHERE}, {"not", TERM_NOT},
                     {"has", TERM_HAS},
                     {"root", TERM_ROOT}, {"scope", TERM_SCOPE},
@@ -3866,6 +3912,44 @@ static int required_state(sb_view *view, sb_style_budget *budget, const sb_node 
     return 0;
 }
 
+/* Input and textarea mutability follows their own type/attributes. Other
+ * elements inherit the nearest valid contenteditable state. The host may
+ * not implement editing for every element that HTML marks as editable. */
+static int read_write_state(sb_view *view, sb_style_budget *budget, const selector_state *state, size_t index) {
+    const sb_node *node = &state->doc->nodes[index];
+    if (!strcmp(node->tag, "input")) {
+        const char *type = node->type;
+        if (type && (eq_ascii(type, "hidden") || eq_ascii(type, "checkbox") || eq_ascii(type, "radio") ||
+                     eq_ascii(type, "file") || eq_ascii(type, "button") || eq_ascii(type, "submit") ||
+                     eq_ascii(type, "reset") || eq_ascii(type, "image") || eq_ascii(type, "range") ||
+                     eq_ascii(type, "color"))) return 0;
+        if (node->readonly) return 0;
+        int disabled = disabled_state(view, budget, state, index);
+        return disabled < 0 ? -1 : !disabled;
+    }
+    if (!strcmp(node->tag, "textarea")) {
+        for (const sb_attr *a = node->attributes; a; a = a->next) {
+            if (budget && style_charge(view, budget)) return -1;
+            if (!strcmp(a->name, "readonly")) return 0;
+        }
+        int disabled = disabled_state(view, budget, state, index);
+        return disabled < 0 ? -1 : !disabled;
+    }
+    for (;;) {
+        if (budget && style_charge(view, budget)) return -1;
+        node = &state->doc->nodes[index];
+        for (const sb_attr *a = node->attributes; a; a = a->next) {
+            if (budget && style_charge(view, budget)) return -1;
+            if (strcmp(a->name, "contenteditable")) continue;
+            if (!*a->value || eq_ascii(a->value, "true") || eq_ascii(a->value, "plaintext-only")) return 1;
+            if (eq_ascii(a->value, "false")) return 0;
+            break; /* An invalid first value inherits, including duplicate attributes. */
+        }
+        if (!index) return 0;
+        index = node->parent;
+    }
+}
+
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
                             size_t index, const selector_state *state, const selector *sel, int part) {
     sb_node staged;
@@ -3908,6 +3992,12 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
             int required = required_state(view, budget, node);
             if (required < 0) return -1;
             matched = required != 2 && (t->kind == TERM_REQUIRED ? required : !required);
+            break;
+        }
+        case TERM_READ_ONLY: case TERM_READ_WRITE: {
+            int writable = read_write_state(view, budget, state, index);
+            if (writable < 0) return -1;
+            matched = t->kind == TERM_READ_WRITE ? writable : !writable;
             break;
         }
         /* Treat all hyperlinks as unvisited, independent of host history. */

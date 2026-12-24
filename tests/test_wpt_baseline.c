@@ -248,7 +248,53 @@ static void auto_gradient_height(const pair *p, const uint32_t *ref, int height)
         }
     }
 }
+/* Conic references use four axis-aligned regions. Check them without
+ * deriving a single angle from the engine's own gradient implementation. */
+static void quadrants(const pair *p, const uint32_t *ref, int height) {
+    const uint32_t rotated[] = {0x0000ff,0,0x008000,0xff0000};
+    const uint32_t shifted[] = {0,0xff0000,0x0000ff,0x008000};
+    const uint32_t repeated[] = {0xffffff,0,0,0xffffff};
+    const uint32_t doubled[] = {0x008000,0xff0000,0x0000ff,0x0000ff};
+    const uint32_t *colors = rotated;
+    int edge = p->width/2;
+    if (strstr(p->test,"center")) { colors = shifted; edge = 50; }
+    else if (strstr(p->test,"repeating")) colors = repeated;
+    else if (strstr(p->test,"multiple-position")) colors = doubled;
+    assert(height >= p->height);
+    for (int y = 0; y < p->height; ++y) for (int x = 0; x < p->width; ++x)
+        assert(ref[y*WIDTH+x] == colors[(x >= edge) + 2*(y >= edge)]);
+}
 static const pair cases[] = {
+    {"css/css-images/conic-gradient-angle.html",
+     "css/css-images/reference/200x200-blue-black-green-red.html",
+     PASS, NULL, quadrants, 0, 0, 200, 200},
+    {"css/css-images/conic-gradient-angle-negative.html",
+     "css/css-images/reference/200x200-blue-black-green-red.html",
+     PASS, NULL, quadrants, 0, 0, 200, 200},
+    {"css/css-images/out-of-range-color-stop-conic.html",
+     "css/css-images/reference/200x200-blue-black-green-red.html",
+     PASS, NULL, quadrants, 0, 0, 200, 200},
+    {"css/css-images/conic-gradient-center.html",
+     "css/css-images/conic-gradient-center-ref.html",
+     PASS, NULL, quadrants, 0, 0, 200, 200},
+    {"css/css-images/multiple-position-color-stop-conic.html",
+     "css/css-images/reference/100x100-blue-green.html",
+     PASS, NULL, horizontal_stops, 0, 0, 0, 0},
+    {"css/css-images/multiple-position-color-stop-conic-2.html",
+     "css/css-images/multiple-position-color-stop-conic-2-ref.html",
+     PASS, NULL, quadrants, 0, 0, 100, 100},
+    {"css/css-images/normalization-conic.html",
+     "css/css-images/reference/100x100-blue.html",
+     PASS, NULL, solid_blocks, 0x0000ff, 0x0000ff, 100, 100},
+    {"css/css-images/normalization-conic-2.html",
+     "css/css-images/reference/100x100-blue.html",
+     PASS, NULL, solid_blocks, 0x0000ff, 0x0000ff, 100, 100},
+    {"css/css-images/normalization-conic-degenerate.html",
+     "css/css-images/reference/100x100-blue.html",
+     PASS, NULL, solid_blocks, 0x0000ff, 0x0000ff, 100, 100},
+    {"css/css-images/repeating-conic-gradient.html",
+     "css/css-images/repeating-conic-gradient-ref.html",
+     PASS, NULL, quadrants, 0, 0, 200, 200},
     {"css/css-backgrounds/background-size-041.html", "css/css-backgrounds/reference/background-size-041-ref.html",
      PASS, NULL, auto_gradient_height, 0, 0, 0, 0},
     {"css/css-backgrounds/background-size-042.html", "css/css-backgrounds/reference/background-size-041-ref.html",

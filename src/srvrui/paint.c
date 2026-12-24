@@ -482,7 +482,10 @@ static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, int64
     if (g->count == 1) return gradient_stop(g->colors[0], backdrop);
     if (g->repeating) {
         int64_t cycle = stops[g->count - 1] - stops[0];
-        if (cycle < (g->angle || g->radial ? 10000 : 100)) return gradient_average(g, stops, cycle, backdrop);
+        if (g->conic) {
+            if (!cycle) return gradient_stop(g->colors[g->count - 1], backdrop);
+        } else if (cycle < (g->angle || g->radial ? 10000 : 100))
+            return gradient_average(g, stops, cycle, backdrop);
         int64_t offset = (t - stops[0]) % cycle;
         if (offset < 0) offset += cycle;
         t = stops[0] + offset;
@@ -641,9 +644,12 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     double extent = g->vertical ? h : w;
     int64_t period = g->vertical ? ay.length : ax.length;
     double dx = 0, dy = 0, line = 0;
-    bool projected = g->angle || g->radial;
+    bool projected = g->angle || g->radial || g->conic;
     radial_geometry radial = {0};
-    if (g->radial) {
+    if (g->conic) {
+        radial.x = gradient_axis(g->center[0], w, zoom, scale);
+        radial.y = gradient_axis(g->center[1], h, zoom, scale);
+    } else if (g->radial) {
         radial = radial_box(g, w, h, zoom, scale);
         line = radial.radius;
     } else if (g->angle) {
@@ -667,9 +673,10 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     int previous = 0;
     for (int i = 0; i < g->count; ++i) {
         int pos = g->positions[i];
-        if (pos == INT16_MIN) continue;
+        if (pos == (g->conic ? INT32_MIN : INT16_MIN)) continue;
         int64_t stop;
-        if (projected && pos < 0) {
+        if (g->conic) stop = pos;
+        else if (projected && pos < 0) {
             if (pos <= -SB_CALC_BASE) {
                 int64_t absolute = sb_signed_calc_exact(pos, 0, zoom);
                 int64_t percent = sb_signed_calc_exact(pos, 1, zoom) - absolute;
@@ -709,7 +716,12 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                     continue;
                 }
                 int64_t t;
-                if (g->radial) {
+                if (g->conic) {
+                    /* Clockwise angles measured from the upward ray. Rotate
+                     * the sample before looking up the unwrapped stops. */
+                    double angle = atan2(u - radial.x, radial.y - v) * (180000.0 / 3.14159265358979323846);
+                    t = (llround(angle) - 10*g->angle + 720000) % 360000;
+                } else if (g->radial) {
                     double distance = hypot(u - radial.x, (v - radial.y) * radial.ratio);
                     /* Extremely flat ellipses may project far beyond the
                      * representable stop range. Keep repeating phase finite. */
