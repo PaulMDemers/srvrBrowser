@@ -3464,7 +3464,8 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
         if (++count > 256 || s->display != SB_BLOCK || s->position != SB_STATIC ||
             s->float_side || s->clear_side || s->z_index_set || s->order || s->grid ||
             s->flex_row || sb_control_node(n) || !strcmp(n->tag, "img") || n->first ||
-            !s->ratio_width || s->width || s->height <= 0 || s->min_height != INT_MIN ||
+            !s->ratio_width || s->width || s->height <= 0 || !s->min_height ||
+            (s->min_height < 0 && s->min_height != INT_MIN) || s->min_height >= SB_WIDTH_CH ||
             s->max_height || s->margin_percent || s->clip_overflow ||
             s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
             s->margin[0] < 0 || s->margin[1] < 0 || s->margin[2] < 0 || s->margin[3] < 0 ||
@@ -3477,11 +3478,13 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
         int main = !s->flex_basis ? sb_scaled(f->layout, s->height) :
                    s->flex_basis < 0 ? 0 : sb_scaled(f->layout, s->flex_basis);
         int extra, lo, hi, margins[4], padding[4], horizontal, vertical;
+        bounds limits;
         if (box_edges(f->layout, s, 0, padding, &horizontal, &vertical) ||
-            box_margins(f->layout, s, 0, margins)) return -1;
-        if (s->border_box) {
-            if (main < vertical) main = vertical;
-        } else if (add(f->layout, main, vertical, &main)) return -1;
+            box_margins(f->layout, s, 0, margins) ||
+            height_bounds(f->layout, s, height, vertical, &limits)) return -1;
+        if (s->border_box) main = content_limit(main, vertical);
+        main = constrained(main, limits);
+        if (add(f->layout, main, vertical, &main)) return -1;
         if (nonnegative_size(f->layout, (int64_t)main + margins[0] + margins[2], &main) ||
             flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi) ||
             nonnegative_size(f->layout, (int64_t)lo + extra, &lo) ||
