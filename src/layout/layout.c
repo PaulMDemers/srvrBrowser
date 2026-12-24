@@ -2690,6 +2690,26 @@ static bool fixed_flex_image(const flow *f, const sb_node *n, const sb_style *co
         (!s->clip_overflow || s->overflow_clip_only));
 }
 
+/* Natural-ratio images with auto width and height can consume a flexed
+ * content width. Keep cross-size constraints and other basis encodings on
+ * the fixed-image or ordinary fallback path. */
+static bool flexible_flex_image(const flow *f, const sb_node *n, const sb_style *container) {
+    const sb_style *s = &n->style;
+    bool stretch = item_alignment(container, s) == SB_ITEM_STRETCH;
+    return !container->flex_column && n->tag && !strcmp(n->tag, "img") && n->pixels &&
+        n->image_width > 0 && n->image_height > 0 && s->position == SB_STATIC &&
+        !s->float_side && !s->clear_side && s->flex >= 0 &&
+        (!s->flex_basis || s->flex_basis == INT_MIN || s->flex_basis == INT_MIN + 1) &&
+        !s->width && !s->height && !s->min_height && !s->max_height &&
+        (s->min_width >= 0 || s->min_width == INT_MIN) && s->min_width < SB_WIDTH_CH &&
+        (s->max_width >= 0 || s->max_width == INT_MIN) && s->max_width < SB_WIDTH_CH &&
+        !s->fit_content_width && !s->min_content_width && !s->max_content_width &&
+        s->padding[0] >= 0 && s->padding[1] >= 0 && s->padding[2] >= 0 && s->padding[3] >= 0 &&
+        !s->margin_percent && s->margin[0] != SB_MARGIN_AUTO && s->margin[1] != SB_MARGIN_AUTO &&
+        s->margin[2] != SB_MARGIN_AUTO && s->margin[3] != SB_MARGIN_AUTO &&
+        !(stretch && f->child_height >= 0);
+}
+
 /* Validate every child before emitting anything so an unsupported item
  * still selects ordinary block flow for the entire container. */
 static int flex_children(flow *f, size_t node) {
@@ -2709,7 +2729,8 @@ static int flex_children(flow *f, size_t node) {
             for (const char *p = n->text; *p; ++p) if (!whitespace((unsigned char)*p)) return 0;
             continue;
         }
-        bool image = fixed_flex_image(f, n, style);
+        bool flexible_image = flexible_flex_image(f, n, style);
+        bool image = flexible_image || fixed_flex_image(f, n, style);
         if ((!image && n->style.display != SB_BLOCK) ||
             sb_control_node(n) || (!image && !strcmp(n->tag, "img")) || !strcmp(n->tag, "br") ||
             n->style.flex < 0) return 0;
@@ -2728,8 +2749,17 @@ static int flex_children(flow *f, size_t node) {
                 box_edges(f->layout, &n->style, f->width, padding, &edge, &vertical) ||
                 box_margins(f->layout, &n->style, f->width, margins) ||
                 signed_coordinate(f->layout, (int64_t)edge + margins[1] + margins[3], &item->extra)) return -1;
-            item->raw = item->base;
-            item->limits = (bounds){item->base, item->base};
+            if (flexible_image) {
+                int natural = sb_scaled(f->layout, n->image_width);
+                if (width_bounds(f->layout, &n->style, f->width, edge, &item->limits)) return -1;
+                if (!n->style.min_width && (!n->style.clip_overflow || n->style.overflow_clip_only))
+                    item->limits.min = natural < item->limits.max ? natural : item->limits.max;
+                item->raw = n->style.flex_basis ? 0 : natural;
+                item->base = constrained(item->raw, item->limits);
+            } else {
+                item->raw = item->base;
+                item->limits = (bounds){item->base, item->base};
+            }
         } else {
             int status = flex_item_sizes(f, i, &item->extra, &item->base, item, &fraction, NULL);
             if (status) return status < 0 ? -1 : 0;
@@ -4969,6 +4999,12 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     }
     if (replaced) {
         if (atomic_dimensions(l, &doc->nodes[node], percentage_basis, height_basis, &image_width, &image_height)) return -1;
+        if (forced_content_width >= 0 && parent && parent->doc->nodes[parent->block].style.flex_row &&
+            flexible_flex_image(parent, &doc->nodes[node], &parent->doc->nodes[parent->block].style)) {
+            image_width = forced_content_width;
+            if (ratio_size(l, image_width, doc->nodes[node].image_height,
+                           doc->nodes[node].image_width, &image_height)) return -1;
+        }
         inner_width = image_width;
     } else if (forced_content_width >= 0) {
         inner_width = forced_content_width;
