@@ -1559,7 +1559,7 @@ static char *gradient_token(char **remaining) {
     *remaining = cursor;
     return start;
 }
-/* A bounded, single-layer subset with opaque stops. */
+/* A bounded, single-layer subset. Stop colors use the background alpha encoding. */
 static int gradient_value(const char *s, sb_gradient *out) {
     char storage[2048];
     size_t length = strlen(s);
@@ -1594,7 +1594,8 @@ static int gradient_value(const char *s, sb_gradient *out) {
         } else {
             char *name = gradient_token(&stop);
             int color;
-            if (!name || !value(COLOR, name, &color)) return 0;
+            if (!name || !value(BACKGROUND, name, &color)) return 0;
+            if ((uint32_t)color >> 24) gradient.translucent = true;
             /* A two-position stop expands to two adjacent stops of the
              * same color. Count both against the existing stop bound. */
             int positions = 0;

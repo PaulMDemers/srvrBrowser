@@ -160,7 +160,48 @@ static void repeating_canvas(void) {
     sb_view_destroy(v);
 }
 
+/* The first fade sees two different backdrops along each row. The next
+ * layer has its own translucent background color below the gradient. */
+static void transparent_stops(void) {
+    const char html[] = "<style>body{margin:0;background-color:yellow;"
+        "background-image:linear-gradient(to right,blue 50%,transparent 50%)}"
+        "div{height:8px;--clear:transparent;background:linear-gradient(red,var(--clear))}"
+        ".bands{background-color:#0008;background-image:repeating-linear-gradient(to right,"
+        "transparent 0 2px,#00ff0088 2px 4px)}</style><div></div><div class=bands></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1));
+    for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+        int s = z*d, w = 16*z, h = 20*z, stride = w*d + 1;
+        uint32_t pixels[65*80] = {0};
+        struct desk_canvas canvas;
+        assert(!sb_view_set_zoom(v, z*100) && !sb_view_layout(v, w));
+        assert(!desk_canvas_init_scaled(&canvas, pixels, w, h, stride, d));
+        for (int i = 0; i < 2; ++i) {
+            canvas.clip = (struct desk_rect){0, i*5, w, i ? h-5 : 5};
+            assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){0,0,w,h}, 0));
+        }
+        for (int y = 0; y < h*d; ++y) for (int x = 0; x < w*d; ++x) {
+            int blue = x < 8*s;
+            uint32_t expected = blue ? 0x0000ff : 0xffff00;
+            if (y < 8*s) {
+                unsigned t = ((2*y+1)*255 + 8*s)/(16*s);
+                expected = blue ? ((255-t) << 16) | t : 0xff0000 | (t << 8);
+            } else if (y < 16*s) {
+                int green = (x / (2*s)) % 2;
+                expected = blue ? (green ? 0x008838 : 0x000077) :
+                                  (green ? 0x38c000 : 0x777700);
+            }
+            if (pixels[y*stride+x] != expected)
+                fprintf(stderr,"alpha %d,%d at %d: got #%06x expected #%06x\n",
+                        x,y,s,pixels[y*stride+x],expected);
+            assert(pixels[y*stride+x] == expected);
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    transparent_stops();
     repeating_canvas();
     diagonal("to top right", 1, 0, 1);
     diagonal("to left bottom", 1, 1, 0);

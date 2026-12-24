@@ -36,7 +36,7 @@ typedef struct {
      * -1 minus the percentage, INT16_MIN for omitted, or a signed calc tag. */
     int32_t positions[SB_GRADIENT_STOPS];
     uint8_t count;
-    bool vertical : 1, repeating : 1, reverse : 1, corner : 1;
+    bool vertical : 1, repeating : 1, reverse : 1, corner : 1, translucent : 1;
     uint16_t angle; /* Non-axis directions, clockwise hundredths of a degree. */
 } sb_gradient;
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };

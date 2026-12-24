@@ -608,7 +608,7 @@ static void gradient_styles(sb_view *view) {
     assert(!sb_style_document(&doc) && n[2].style.gradient.count == 2 &&
            n[2].style.background == 0x008000);
     n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:none;"
-                      "background-image:linear-gradient(red, rgba(1,2,3,.5), blue);"
+                      "background-image:linear-gradient(red, rgba(1,2,3,bad), blue);"
                       "background:linear-gradient(red 1001%,blue);"
                       "background:linear-gradient(red 0% 25% 50%,blue);"
                       "background:linear-gradient(red 0% 10%,blue 10% 20%,gold 20% 30%,"
@@ -617,7 +617,7 @@ static void gradient_styles(sb_view *view) {
     n[2].inline_css = "background-image:linear-gradient(red,blue); background-image:unset;"
                       "background-image:linear-gradient(45degdeg,red,blue);"
                       "background-image:linear-gradient(red 32768px,blue);"
-                      "background-image:linear-gradient(red,rgba(0,0,0,.5));";
+                      "background-image:linear-gradient(red,rgba(0,0,0,));";
     assert(!sb_style_document(&doc) && !n[2].style.gradient.count);
     n[2].inline_css = "background-image:linear-gradient(423.75deg,red,blue);"
                       "background-image:linear-gradient(to top top,red,green);"
@@ -640,7 +640,7 @@ static void gradient_styles(sb_view *view) {
            n[2].style.gradient.positions[11] == -101);
     n[2].inline_css = "background-image:linear-gradient(red, gold, green, blue);"
                       "background-image:linear-gradient(red, currentcolor, blue);"
-                      "background-image:linear-gradient(red, transparent, blue)";
+                      "background-image:linear-gradient(red, transparentx, blue)";
     assert(!sb_style_document(&doc) && n[2].style.gradient.count == 4 &&
            n[2].style.gradient.colors[1] == 0xffd700 && n[2].style.gradient.positions[0] == -1 &&
            n[2].style.gradient.positions[1] == INT16_MIN &&
