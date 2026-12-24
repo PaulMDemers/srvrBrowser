@@ -49,7 +49,11 @@ static const char script_template[] =
     "function joinClass(a,v){return a+v;}"
     "function failReduce(a,v){saved[0].className='item wide';throw 'failure';}"
     "function failedReduce(){return [1].reduce(failReduce,'');}"
-    "function failedReduceRight(){return [1].reduceRight(failReduce,'');}";
+    "function failedReduceRight(){return [1].reduceRight(failReduce,'');}"
+    "function widePair(v){return ['item ','wide'];}function initialPair(v){return ['item ','initial'];}"
+    "function failedFlatMap(){return Array.from(saved).flatMap(failEach);}"
+    "function hugeMapped(v){v.className='item wide';return Array(4294967295);}"
+    "function failedFlatMapLimit(){return [saved[0]].flatMap(hugeMapped);}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -135,7 +139,8 @@ static void run(const char *label, const char *widen, const char *restore) {
         !strcmp(label, "array some") || !strcmp(label, "array every") ||
         !strcmp(label, "array find") || !strcmp(label, "array findIndex") ||
         !strcmp(label, "array findLast") || !strcmp(label, "array findLastIndex") ||
-        !strcmp(label, "array reduce") || !strcmp(label, "array reduceRight")) {
+        !strcmp(label, "array reduce") || !strcmp(label, "array reduceRight") ||
+        !strcmp(label, "array flatMap")) {
         const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
                            !strcmp(label, "array splice") ? "failedSplice" :
                            !strcmp(label, "array flat") ? "failedFlat" :
@@ -150,16 +155,24 @@ static void run(const char *label, const char *widen, const char *restore) {
                            !strcmp(label, "array findIndex") ? "failedFindIndex" :
                            !strcmp(label, "array findLast") ? "failedFindLast" :
                            !strcmp(label, "array findLastIndex") ? "failedFindLastIndex" :
-                           !strcmp(label, "array reduce") ? "failedReduce" : "failedReduceRight";
+                           !strcmp(label, "array reduce") ? "failedReduce" :
+                           !strcmp(label, "array reduceRight") ? "failedReduceRight" : "failedFlatMap";
         sb_script_result failure = {0};
         sb_script_status expected = (!strcmp(label, "array forEach") || !strcmp(label, "array map") ||
                                      !strcmp(label, "array filter") || !strcmp(label, "array some") ||
                                      !strcmp(label, "array every") || !strcmp(label, "array find") ||
                                      !strcmp(label, "array findIndex") || !strcmp(label, "array findLast") ||
                                      !strcmp(label, "array findLastIndex") || !strcmp(label, "array reduce") ||
-                                     !strcmp(label, "array reduceRight")) ?
+                                     !strcmp(label, "array reduceRight") || !strcmp(label, "array flatMap")) ?
                                     SB_SCRIPT_UNCAUGHT : SB_SCRIPT_LIMIT;
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == expected);
+        sb_script_result_dispose(&failure);
+        call(realm, "initial");
+        all(view, before, 0);
+    }
+    if (!strcmp(label, "array flatMap")) {
+        sb_script_result failure = {0};
+        assert(sb_script_realm_call(realm, "failedFlatMapLimit", 18, &failure) == SB_SCRIPT_LIMIT);
         sb_script_result_dispose(&failure);
         call(realm, "initial");
         all(view, before, 0);
@@ -326,6 +339,10 @@ int main(void) {
                              "saved[0].className=n;saved[1].className=n;",
         "let n=['initial','item '].reduceRight(joinClass,'');"
         "saved[0].className=n;saved[1].className=n;");
+    run("array flatMap", "let n=Array.from(saved).flatMap(widePair);"
+                         "saved[0].className=n[0]+n[1];saved[1].className=n[2]+n[3];",
+        "let n=Array.from(saved).flatMap(initialPair);"
+        "saved[0].className=n[0]+n[1];saved[1].className=n[2]+n[3];");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"

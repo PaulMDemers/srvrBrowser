@@ -81,7 +81,7 @@ static bool invoke(program *p, const instruction *code) {
             callee.method == JS_INTRINSIC_ARRAY_EVERY || callee.method == JS_INTRINSIC_ARRAY_FIND ||
             callee.method == JS_INTRINSIC_ARRAY_FIND_INDEX || callee.method == JS_INTRINSIC_ARRAY_FIND_LAST ||
             callee.method == JS_INTRINSIC_ARRAY_FIND_LAST_INDEX || callee.method == JS_INTRINSIC_ARRAY_REDUCE ||
-            callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT) {
+            callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT || callee.method == JS_INTRINSIC_ARRAY_FLAT_MAP) {
             bool reduce = callee.method == JS_INTRINSIC_ARRAY_REDUCE || callee.method == JS_INTRINSIC_ARRAY_REDUCE_RIGHT;
             js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
             if (!callee.object_receiver || !js_is_array(array))
@@ -111,7 +111,8 @@ static bool invoke(program *p, const instruction *code) {
             f->stack[0] = array;
             f->stack[1] = js_retain(caller->stack[base + 1]);
             f->top = 2;
-            if (iteration->method == JS_INTRINSIC_ARRAY_MAP || iteration->method == JS_INTRINSIC_ARRAY_FILTER) {
+            if (iteration->method == JS_INTRINSIC_ARRAY_MAP || iteration->method == JS_INTRINSIC_ARRAY_FILTER ||
+                iteration->method == JS_INTRINSIC_ARRAY_FLAT_MAP) {
                 if (!js_new_array(p, code->offset, &f->stack[2])) return false;
                 f->top = 3;
                 if (iteration->method == JS_INTRINSIC_ARRAY_MAP &&
@@ -301,6 +302,32 @@ static bool needs_conversion(js_value value) {
     return value.kind == SB_SCRIPT_FUNCTION || value.kind == SB_SCRIPT_OBJECT;
 }
 
+/* The mapped value and destination stay rooted in the continuation. There are
+ * no accessors or callbacks while copying one actual array, so its elements
+ * remain reachable from that mapped value across allocating writes. */
+static bool flat_map_append(program *p, iteration_frame *iteration, js_value value, size_t offset) {
+    frame *f = &iteration->base;
+    bool array = js_is_array(value);
+    uint32_t length = array ? js_array_length(value) : 1;
+    for (uint32_t i = 0; i < length; ++i) {
+        if (!js_step(&p->s, offset)) return false;
+        bool present = true;
+        js_value item = value;
+        if (array && !js_array_own_index(p, value, i, offset, &present, &item)) return false;
+        if (!present) continue;
+        if (iteration->output_index == UINT32_MAX) {
+            if (array) js_release(p, item);
+            return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "flattened array too large");
+        }
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->output_index};
+        bool ok = js_write_computed(p, offset, f->stack[2], key, item);
+        if (array) js_release(p, item);
+        if (!ok) return false;
+        ++iteration->output_index;
+    }
+    return true;
+}
+
 static bool execute(program *p) {
     while (p->active->pc == SIZE_MAX || p->active->pc < p->count) {
         frame *f = p->active;
@@ -345,6 +372,8 @@ static bool execute(program *p) {
                 if (iteration->method == JS_INTRINSIC_ARRAY_MAP) {
                     js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->index - 1};
                     if (!js_write_computed(p, offset, f->stack[2], key, f->stack[f->top - 1])) return false;
+                } else if (iteration->method == JS_INTRINSIC_ARRAY_FLAT_MAP) {
+                    if (!flat_map_append(p, iteration, f->stack[f->top - 1], offset)) return false;
                 } else if (iteration->method == JS_INTRINSIC_ARRAY_FILTER && truth) {
                     js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->output_index};
                     if (!js_write_computed(p, offset, f->stack[2], key, f->stack[3])) return false;
