@@ -206,6 +206,16 @@ typedef struct {
     size_t nodes[];
 } dom_node_list;
 
+typedef struct {
+    unsigned kind;
+    size_t root, length;
+    bool document_root;
+    char names[];
+} dom_class_collection;
+typedef enum { CLASS_COLLECTION_COUNT, CLASS_COLLECTION_ITEM, CLASS_COLLECTION_NAMED } class_collection_op;
+static bool class_collection_read(program *, const dom_class_collection *, size_t,
+                                  class_collection_op, uint32_t, const js_string *, js_value *);
+
 static bool payload_is(const void *payload, unsigned kind) {
     return payload && *(const unsigned *)payload == kind;
 }
@@ -285,6 +295,20 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
                           void *payload, js_value *out) {
     if (payload) {
         if (payload_is(payload, DOM_PAYLOAD_EVENT)) return dom_read_event(p, key, base, payload, out);
+        if (payload_is(payload, DOM_PAYLOAD_CLASS_COLLECTION)) {
+            const dom_class_collection *list = payload;
+            if (js_matches(p, key->offset, key->name.length, "length"))
+                return class_collection_read(p, list, key->offset, CLASS_COLLECTION_COUNT, 0, NULL, out);
+            if (js_matches(p, key->offset, key->name.length, "item") ||
+                js_matches(p, key->offset, key->name.length, "namedItem")) {
+                unsigned method = js_matches(p, key->offset, key->name.length, "item") ?
+                                  DOM_CLASS_COLLECTION_ITEM : DOM_CLASS_COLLECTION_NAMED_ITEM;
+                *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = method};
+                if (key->token == JS_LPAREN) { out->object_receiver = true; out->object = base.object; }
+                return true;
+            }
+            return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "unsupported HTMLCollection property");
+        }
         if (!payload_is(payload, DOM_PAYLOAD_NODELIST))
             return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "invalid host payload");
         const dom_node_list *list = payload;
@@ -352,6 +376,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
     if (js_matches(p, offset, length, "querySelector")) method = DOM_QUERY_SELECTOR;
     if (js_matches(p, offset, length, "querySelectorAll")) method = DOM_QUERY_ALL;
+    if (js_matches(p, offset, length, "getElementsByClassName")) method = DOM_GET_BY_CLASS;
     if (js_matches(p, offset, length, "contains")) method = DOM_NODE_CONTAINS;
     if (id >= 2 && js_matches(p, offset, length, "matches")) method = DOM_MATCHES;
     if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
@@ -697,6 +722,11 @@ static bool class_length(program *p, size_t index, size_t offset, js_value *out)
 static bool read_index(program *p, size_t offset, size_t id, js_value base, uint32_t index, js_value *out) {
     if (id == SIZE_MAX) {
         void *payload = js_host_payload(base);
+        if (payload_is(payload, DOM_PAYLOAD_CLASS_COLLECTION)) {
+            if (!class_collection_read(p, payload, offset, CLASS_COLLECTION_ITEM, index, NULL, out)) return false;
+            if (out->kind == SB_SCRIPT_NULL) out->kind = SB_SCRIPT_UNDEFINED;
+            return true;
+        }
         if (!payload_is(payload, DOM_PAYLOAD_NODELIST))
             return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
         const dom_node_list *list = payload;
@@ -793,6 +823,124 @@ static bool children_named_item(program *p, js_value callee, const js_value *arg
     if (found != SIZE_MAX) return js_host_object(p, found + 2, offset, out);
     *out = (js_value){.kind = SB_SCRIPT_NULL};
     return true;
+}
+
+/* Test all ASCII-whitespace-separated requested classes against one node.
+ * Strings remain UTF-8 byte sequences, so comparison is case-sensitive. */
+static bool class_collection_matches(program *p, const dom_class_collection *list,
+                                     const char *classes, size_t offset, bool *matched) {
+    size_t q = 0; bool any = false;
+    *matched = false;
+    while (q < list->length) {
+        while (q < list->length && class_space((unsigned char)list->names[q])) {
+            if (!(q % 64) && !js_step(&p->s, offset)) return false;
+            ++q;
+        }
+        size_t start = q;
+        while (q < list->length && !class_space((unsigned char)list->names[q])) {
+            if (!(q % 64) && !js_step(&p->s, offset)) return false;
+            ++q;
+        }
+        if (q == start) break;
+        any = true; bool found = false; size_t pos = 0;
+        while (classes[pos]) {
+            while (classes[pos] && class_space((unsigned char)classes[pos])) {
+                if (!(pos % 64) && !js_step(&p->s, offset)) return false;
+                ++pos;
+            }
+            size_t first = pos;
+            while (classes[pos] && !class_space((unsigned char)classes[pos])) {
+                if (!(pos % 64) && !js_step(&p->s, offset)) return false;
+                ++pos;
+            }
+            if (first == pos) break;
+            class_token token = {classes + first, pos - first, true};
+            if (!token_equal(p, &token, list->names + start, q - start, offset, &found)) return false;
+            if (found) break;
+        }
+        if (!found) return true;
+    }
+    *matched = any;
+    return true;
+}
+static bool class_collection_name(program *p, const sb_node *node, const js_string *key,
+                                  size_t offset, bool *matched) {
+    *matched = false;
+    text_cursor compare = {.expected = key};
+    if (!append_text(p, &compare, node->id, offset)) return false;
+    if (!compare.mismatch && compare.length == key->length) { *matched = true; return true; }
+    for (const sb_attr *attr = node->attributes; attr; attr = attr->next) {
+        if (!js_step(&p->s, offset)) return false;
+        if (strcmp(attr->name, "name")) continue;
+        compare = (text_cursor){.expected = key};
+        if (!append_text(p, &compare, attr->value, offset)) return false;
+        *matched = !compare.mismatch && compare.length == key->length;
+        break;
+    }
+    return true;
+}
+static bool class_collection_read(program *p, const dom_class_collection *list, size_t offset,
+                                  class_collection_op op, uint32_t wanted, const js_string *key, js_value *out) {
+    const sb_document *doc = document(p);
+    if (list->root >= doc->count || !doc->nodes[list->root].tag)
+        return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid collection root");
+    size_t cursor = list->document_root ? 0 : doc->nodes[list->root].first;
+    size_t count = 0, visited = 0, found = SIZE_MAX;
+    if ((list->document_root || cursor) && !(op == CLASS_COLLECTION_NAMED && !key->length)) {
+        for (;;) {
+            if (!js_step(&p->s, offset)) return false;
+            doc = document(p);
+            if (cursor >= doc->count || ++visited > doc->count)
+                return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document links");
+            const sb_node *node = &doc->nodes[cursor];
+            if (node->tag) {
+                bool match;
+                if (!class_collection_matches(p, list, staged_classes(binding_for(p), cursor, node), offset, &match))
+                    return false;
+                if (match) {
+                    if (op == CLASS_COLLECTION_ITEM && count == wanted) { found = cursor; break; }
+                    if (op == CLASS_COLLECTION_NAMED) {
+                        if (!class_collection_name(p, node, key, offset, &match)) return false;
+                        if (match) { found = cursor; break; }
+                    }
+                    ++count;
+                }
+            }
+            /* Bound and charge upward walks, including empty ancestors. */
+            if (node->first) cursor = node->first;
+            else {
+                while (cursor != list->root && !doc->nodes[cursor].next) {
+                    if (!js_step(&p->s, offset)) return false;
+                    doc = document(p);
+                    cursor = doc->nodes[cursor].parent;
+                    if (cursor >= doc->count) return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid parent");
+                }
+                cursor = cursor == list->root ? 0 : doc->nodes[cursor].next;
+            }
+            if (!cursor) break;
+        }
+    }
+    if (op == CLASS_COLLECTION_COUNT) {
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)count}; return true;
+    }
+    if (found != SIZE_MAX) return js_host_object(p, found + 2, offset, out);
+    *out = (js_value){.kind = SB_SCRIPT_NULL}; return true;
+}
+static bool class_collection_item(program *p, js_value callee, const js_value *args, size_t argc,
+                                  size_t offset, bool named, js_value *out) {
+    void *payload = js_host_payload(callee);
+    if (!payload_is(payload, DOM_PAYLOAD_CLASS_COLLECTION))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection receiver");
+    if (named) {
+        if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing name");
+        js_value key;
+        if (!js_property_key(p, args[0], offset, &key)) return false;
+        bool ok = class_collection_read(p, payload, offset, CLASS_COLLECTION_NAMED, 0, key.string, out);
+        js_release(p, key); return ok;
+    }
+    uint32_t index;
+    if (!item_index(p, args, argc, offset, &index)) return false;
+    return class_collection_read(p, payload, offset, CLASS_COLLECTION_ITEM, index, NULL, out);
 }
 
 static bool node_list_item(program *p, js_value callee, const js_value *args, size_t argc,
@@ -1089,6 +1237,34 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
 
 /* Both receiver and argument must be document/element wrappers from this
  * realm. Parent links are walked rather than assuming array order. */
+static bool get_by_class(program *p, js_value callee, const js_value *args, size_t argc,
+                         size_t offset, js_value *out) {
+    bool root = callee.receiver == 1;
+    if (!root && (callee.receiver < 2 || callee.receiver >= CHILDREN_BASE ||
+        callee.receiver - 2 >= document(p)->count || !document(p)->nodes[callee.receiver - 2].tag))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid collection receiver");
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing class names");
+    js_value key;
+    if (!js_property_key(p, args[0], offset, &key)) return false;
+    replacement value = {0};
+    bool ok = copy_string(p, &value, key.string, offset);
+    js_release(p, key);
+    if (!ok) { free_replacement(p, &value); return false; }
+    size_t length = strlen(value.bytes);
+    if (length > SIZE_MAX - sizeof(dom_class_collection) - 1) {
+        free_replacement(p, &value);
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "class collection too large");
+    }
+    dom_class_collection *list = js_new_host_payload(p, sizeof(*list) + length + 1, offset, out);
+    if (list) {
+        list->kind = DOM_PAYLOAD_CLASS_COLLECTION;
+        list->root = root ? 0 : callee.receiver - 2;
+        list->document_root = root; list->length = length;
+        memcpy(list->names, value.bytes, length + 1);
+    }
+    free_replacement(p, &value); return list != NULL;
+}
+
 static bool node_contains(program *p, js_value callee, const js_value *args, size_t argc,
                           size_t offset, js_value *out) {
     size_t receiver = callee.receiver;
@@ -1124,6 +1300,9 @@ static bool node_contains(program *p, js_value callee, const js_value *args, siz
 
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
+    if (callee.method == DOM_GET_BY_CLASS) return get_by_class(p, callee, args, argc, offset, out);
+    if (callee.method == DOM_CLASS_COLLECTION_ITEM || callee.method == DOM_CLASS_COLLECTION_NAMED_ITEM)
+        return class_collection_item(p, callee, args, argc, offset, callee.method == DOM_CLASS_COLLECTION_NAMED_ITEM, out);
     if (callee.method == DOM_NODE_CONTAINS) return node_contains(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CHILDREN_NAMED_ITEM) return children_named_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CHILDREN_ITEM) return children_item(p, callee, args, argc, offset, out);
