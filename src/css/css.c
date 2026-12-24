@@ -6131,6 +6131,11 @@ static int check_inline_contents(sb_document *doc, size_t root, sb_style_budget 
             bool inner_block = s->flex_row && n->parent != root && c->display == SB_BLOCK &&
                                doc->nodes[n->parent].style.display == SB_BLOCK &&
                                !c->float_side && !c->flow_root;
+            /* A loaded image inside an ordinary grid item is emitted with
+             * that item's commands. Direct replaced items still fall back. */
+            if (s->grid && n->parent != root && !strcmp(n->tag, "img") && n->pixels &&
+                c->position == SB_STATIC && !c->z_index_set && !c->float_side && !c->clear_side &&
+                !c->grid && !c->flex_row && doc->nodes[n->parent].parent == root) continue;
             if ((inner_block || c->display == (n->parent == root ? SB_BLOCK : SB_INLINE)) &&
                 !c->grid && !c->flex_row && c->position == SB_STATIC && !c->z_index_set &&
                 !sb_control_node(n) && strcmp(n->tag, "img")) continue;

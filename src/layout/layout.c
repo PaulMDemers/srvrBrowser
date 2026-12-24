@@ -4900,10 +4900,13 @@ static int grid_ratio_content(flow *f, size_t node, int row_height, grid_plan *p
             for (const char *t = n->text; *t; ++t) if (!whitespace((unsigned char)*t)) return 0;
             continue;
         }
-        if (child || n->style.display != SB_BLOCK || !n->style.ratio_width ||
-            n->style.width || intrinsic_width(&n->style) || n->style.fit_content_width ||
+        bool image = !strcmp(n->tag, "img");
+        if (child || n->style.width || intrinsic_width(&n->style) || n->style.fit_content_width ||
             n->style.float_side || !n->style.height || !zero_intrinsic_content(f->doc, i) ||
-            sb_control_node(n) || !strcmp(n->tag, "img")) return 0;
+            sb_control_node(n)) return 0;
+        if (image) {
+            if (!n->pixels || n->image_width <= 0 || n->image_height <= 0) return 0;
+        } else if (n->style.display != SB_BLOCK || !n->style.ratio_width) return 0;
         child = i;
     }
     if (!child) return 0;
@@ -4924,9 +4927,21 @@ static int grid_ratio_content(flow *f, size_t node, int row_height, grid_plan *p
         if (stretched_cross_size(&inner, s, &height)) return -1;
     }
     inner.child_height = height;
-    int extra, base, preferred, content, outer;
-    if (flex_item_sizes(&inner, child, &extra, &base, NULL, NULL, &preferred) ||
-        nonnegative_size(f->layout, (int64_t)preferred + extra, &content) ||
+    int preferred, content, outer;
+    int64_t extra;
+    const sb_node *descendant = &f->doc->nodes[child];
+    if (descendant->pixels) {
+        int h, edge, top_bottom, sides[4];
+        if (atomic_dimensions(f->layout, descendant, 0, height, &preferred, &h) ||
+            box_edges(f->layout, &descendant->style, 0, padding, &edge, &top_bottom) ||
+            box_margins(f->layout, &descendant->style, 0, sides)) return -1;
+        extra = (int64_t)edge + sides[1] + sides[3];
+    } else {
+        int base, edges;
+        if (flex_item_sizes(&inner, child, &edges, &base, NULL, NULL, &preferred)) return -1;
+        extra = edges;
+    }
+    if (nonnegative_size(f->layout, preferred + extra, &content) ||
         width_bounds(f->layout, s, 0, horizontal, &limits)) return -1;
     plan->ratio_content = constrained(content, limits);
     if (plan->x.contributions) {
@@ -5423,7 +5438,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         if (grid_ready < 0) return -1;
     }
     if (grid_ready && forced_content_width < 0 && (style->fit_content_width ||
-        (style->display == SB_INLINE_BLOCK && !style->width && !intrinsic_width(style)))) {
+        ((style->display == SB_INLINE_BLOCK || style->float_side) &&
+         !style->width && !intrinsic_width(style)))) {
         int minimum = -1, maximum = -1, available;
         if (grid_intrinsic_width(l, style, &plan.x, false, &minimum) ||
             grid_intrinsic_width(l, style, &plan.x, true, &maximum) ||
