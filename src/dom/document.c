@@ -218,6 +218,41 @@ static bool class_value(program *p, size_t index, size_t offset, js_value *out) 
     return string_result(p, classes, index, offset, out);
 }
 
+typedef enum { ELEMENT_FIRST, ELEMENT_LAST, ELEMENT_NEXT, ELEMENT_PREVIOUS, ELEMENT_COUNT } element_walk;
+
+/* Follow the document's sibling links, never the backing array order. Each
+ * visited node is charged so long lists can be interrupted or retired. */
+static bool element_traversal(program *p, size_t index, size_t offset,
+                              element_walk mode, js_value *out) {
+    const sb_document *doc = document(p);
+    size_t cursor = 0, found = 0, count = 0, visited = 0;
+    if (mode == ELEMENT_NEXT) cursor = doc->nodes[index].next;
+    else if (mode == ELEMENT_PREVIOUS) {
+        if (index) cursor = doc->nodes[doc->nodes[index].parent].first;
+    } else cursor = doc->nodes[index].first;
+    while (cursor) {
+        if (!js_step(&p->s, offset)) return false;
+        doc = document(p);
+        if (cursor >= doc->count || ++visited > doc->count)
+            return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document links");
+        if (mode == ELEMENT_PREVIOUS && cursor == index) break;
+        const sb_node *node = &doc->nodes[cursor];
+        if (node->tag) {
+            ++count;
+            found = cursor;
+            if (mode == ELEMENT_FIRST || mode == ELEMENT_NEXT) break;
+        }
+        cursor = node->next;
+    }
+    if (mode == ELEMENT_COUNT) {
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)count};
+        return true;
+    }
+    if (found) return js_host_object(p, found + 2, offset, out);
+    *out = (js_value){.kind = SB_SCRIPT_NULL};
+    return true;
+}
+
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
     if (payload) {
@@ -279,6 +314,18 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported document property");
     size_t index = id - 2;
     const sb_node *node = &document(p)->nodes[index];
+    if (node->tag) {
+        if (js_matches(p, offset, length, "firstElementChild"))
+            return element_traversal(p, index, offset, ELEMENT_FIRST, out);
+        if (js_matches(p, offset, length, "lastElementChild"))
+            return element_traversal(p, index, offset, ELEMENT_LAST, out);
+        if (js_matches(p, offset, length, "nextElementSibling"))
+            return element_traversal(p, index, offset, ELEMENT_NEXT, out);
+        if (js_matches(p, offset, length, "previousElementSibling"))
+            return element_traversal(p, index, offset, ELEMENT_PREVIOUS, out);
+        if (js_matches(p, offset, length, "childElementCount"))
+            return element_traversal(p, index, offset, ELEMENT_COUNT, out);
+    }
     if (node->tag && js_matches(p, offset, length, "classList")) {
         if (index >= SIZE_MAX - CLASSLIST_BASE - 1)
             return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many elements");
