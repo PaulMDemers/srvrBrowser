@@ -291,7 +291,7 @@ static unsigned array_method_key(const js_string *key) {
         {"with", JS_INTRINSIC_ARRAY_WITH}, {"copyWithin", JS_INTRINSIC_ARRAY_COPY_WITHIN},
         {"shift", JS_INTRINSIC_ARRAY_SHIFT}, {"unshift", JS_INTRINSIC_ARRAY_UNSHIFT},
         {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}, {"splice", JS_INTRINSIC_ARRAY_SPLICE},
-        {"flat", JS_INTRINSIC_ARRAY_FLAT}
+        {"flat", JS_INTRINSIC_ARRAY_FLAT}, {"toSorted", JS_INTRINSIC_ARRAY_TO_SORTED}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -1125,6 +1125,78 @@ static bool array_unshift(program *p, js_value array, const js_value *args, size
     return true;
 }
 
+typedef struct { js_value value, text; } sort_entry;
+
+/* Lazy string conversion keeps singleton objects and undefined values usable;
+ * no supported conversion invokes script or changes the input. */
+static bool sort_compare(program *p, sort_entry *a, sort_entry *b, size_t offset, int *order) {
+    if (!js_step(&p->s, offset)) return false;
+    if (a->value.kind == SB_SCRIPT_UNDEFINED || b->value.kind == SB_SCRIPT_UNDEFINED) {
+        *order = (a->value.kind == SB_SCRIPT_UNDEFINED) - (b->value.kind == SB_SCRIPT_UNDEFINED);
+        return true;
+    }
+    if (a->text.kind != SB_SCRIPT_STRING && !js_property_key(p, a->value, offset, &a->text)) return false;
+    if (b->text.kind != SB_SCRIPT_STRING && !js_property_key(p, b->value, offset, &b->text)) return false;
+    const js_string *left = a->text.string, *right = b->text.string;
+    size_t length = left->length < right->length ? left->length : right->length;
+    for (size_t i = 0; i < length; ++i) {
+        if (!(i % 64) && !js_step(&p->s, offset)) return false;
+        if (left->units[i] != right->units[i]) {
+            *order = left->units[i] < right->units[i] ? -1 : 1;
+            return true;
+        }
+    }
+    *order = (left->length > right->length) - (left->length < right->length);
+    return true;
+}
+
+static bool array_to_sorted(program *p, js_value array, const js_value *args, size_t argc,
+                            size_t offset, js_value *out) {
+    if (argc && args[0].kind != SB_SCRIPT_UNDEFINED)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported sort comparator");
+    uint32_t length = array.object->array_length;
+    js_value result;
+    if (!js_new_array(p, offset, &result)) return false;
+    frame root = {.caller = p->active, .stack = &result, .top = 1};
+    p->active = &root;
+    sort_entry *entries = NULL;
+    bool ok = true;
+    if (length) {
+        entries = js_reserve(p, length, sizeof(*entries), offset);
+        if (!entries) ok = false;
+    }
+    for (uint32_t i = 0; ok && i < length; ++i) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = i};
+        if (!js_read_computed(p, offset, array, key, false, &entries[i].value)) ok = false;
+    }
+    /* Adjacent swaps make stability and cleanup on interruption explicit. */
+    for (uint32_t i = 1; ok && i < length; ++i) {
+        for (uint32_t j = i; ok && j; --j) {
+            int order;
+            if (!sort_compare(p, &entries[j - 1], &entries[j], offset, &order)) { ok = false; break; }
+            if (order <= 0) break;
+            sort_entry tmp = entries[j - 1]; entries[j - 1] = entries[j]; entries[j] = tmp;
+        }
+    }
+    for (uint32_t i = 0; ok && i < length; ++i) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = i};
+        if (!js_write_computed(p, offset, result, key, entries[i].value)) ok = false;
+    }
+    if (entries) {
+        for (uint32_t i = 0; i < length; ++i) {
+            js_release(p, entries[i].value);
+            js_release(p, entries[i].text);
+        }
+        p->live_bytes -= (size_t)length * sizeof(*entries);
+        free(entries);
+    }
+    p->active = root.caller;
+    if (ok) *out = result;
+    return ok;
+}
+
 typedef struct { js_object *array; uint32_t index, length; double depth; } flat_walk;
 
 /* No accessors or callbacks can mutate these actual arrays during traversal,
@@ -1217,6 +1289,8 @@ bool js_array_method(program *p, js_value callee, const js_value *args, size_t a
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_TO_SORTED)
+        return array_to_sorted(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_FLAT)
         return array_flat(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_SPLICE)
@@ -1351,6 +1425,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "toSpliced")) method = JS_INTRINSIC_ARRAY_TO_SPLICED;
         else if (js_matches(p, key->offset, key->name.length, "splice")) method = JS_INTRINSIC_ARRAY_SPLICE;
         else if (js_matches(p, key->offset, key->name.length, "flat")) method = JS_INTRINSIC_ARRAY_FLAT;
+        else if (js_matches(p, key->offset, key->name.length, "toSorted")) method = JS_INTRINSIC_ARRAY_TO_SORTED;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
