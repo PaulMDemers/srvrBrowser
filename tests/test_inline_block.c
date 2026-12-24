@@ -272,7 +272,96 @@ static void nested(void) {
     sb_view_destroy(v);
 }
 
+/* Both links shrink around their items. Changing the first formatting
+ * context swaps the item order without changing the outer line breaks. */
+static void item_boxes(void) {
+    const char html[] =
+        "<style>body{margin:0;background:yellow;line-height:0}"
+        "a{display:var(--mode,inline-grid);grid-template-columns:auto auto;"
+        "padding:0 6px;gap:4px;height:16px;align-items:center;background:red;"
+        "vertical-align:top;flex-direction:row-reverse}.flex{--mode:inline-flex}"
+        "i,b{width:12px;height:8px;background:blue}b{height:12px;background:lime}</style>"
+        "<a id=a href=a class=flex><i></i> <b></b></a><a id=b href=b><i></i><b></b></a>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,80));
+    size_t links[] = {find_node(v,"a"),find_node(v,"b")};
+    for (int state = 0; state < 3; ++state) {
+        if (state) assert(!sb_document_update(v,links[0],state == 1 ? "" : "flex",NULL));
+        for (int z = 1; z <= 2; ++z) for (int width = 79; width <= 80; ++width) {
+            assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,width*z));
+            for (int density = 1; density <= 2; ++density) {
+                uint32_t pixels[321*128] = {0};
+                struct desk_canvas canvas;
+                int scale = z*density, stride = width*scale+1;
+                assert(!desk_canvas_init_scaled(&canvas,pixels,width*z,32*z,stride,density));
+                assert(!sb_srvrui_paint(v,&canvas,(struct desk_rect){0,0,width*z,32*z},0));
+                for (int y = 0; y < 32*scale; ++y) for (int x = 0; x < width*scale; ++x) {
+                    int col = x/scale/40, row = y/scale/16;
+                    int dx = x/scale%40, dy = y/scale%16;
+                    int index = width == 80 ? col : row;
+                    bool inside = width == 80 ? !row : !col;
+                    if (!index && state != 1) dx = 39-dx;
+                    uint32_t expected = !inside ? 0xffff00 :
+                        dx >= 6 && dx < 18 && dy >= 4 && dy < 12 ? 0x0000ff :
+                        dx >= 22 && dx < 34 && dy >= 2 && dy < 14 ? 0x00ff00 : 0xff0000;
+                    assert(pixels[y*stride+x] == expected);
+                    assert(sb_view_link_at(v,x/density,y/density) == (inside ? links[index] : 0));
+                }
+            }
+        }
+    }
+    sb_view_destroy(v);
+}
+
+/* The first line inside the first item exports its baseline even when
+ * the item has wrapped and moves down during cross-axis alignment. */
+static void item_baseline(void) {
+    const char html[] =
+        "<style>body{margin:0;font-size:10px;line-height:10px}"
+        "a{display:inline-flex;width:20px;height:30px;align-items:center}"
+        ".grid{display:inline-grid;grid-template-columns:12px;grid-template-rows:30px}"
+        "span{width:12px}</style>X<a href=a id=a><span>aa bb</span></a>Y";
+    sb_view *v = sb_view_create(measure,NULL,NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,60));
+    size_t link = find_node(v,"a");
+    for (int grid = 0; grid <= 1; ++grid) {
+        if (grid) assert(!sb_document_update(v,link,"grid",NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,60*z));
+            assert(word(v,"aa")->y == 5*z && word(v,"bb")->y == 15*z);
+            assert(word(v,"X")->y == 5*z && word(v,"Y")->y == 5*z);
+            assert(word(v,"Y")->x == 25*z && sb_view_link_at(v,12*z,29*z) == link);
+        }
+    }
+    sb_view_destroy(v);
+}
+
+static void item_sizing(void) {
+    const char html[] =
+        "<style>body{margin:0;font-size:10px;line-height:10px}"
+        "a{display:inline-flex;gap:4px;padding:1px 2px}"
+        ".column{flex-direction:column}.raised{z-index:2}</style>"
+        "X<a href=a id=link><span id=first>aa</span><span>bbb</span></a>Y";
+    sb_view *v = sb_view_create(measure,NULL,NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,80));
+    size_t link = find_node(v,"link"), first = find_node(v,"first");
+    for (int col = 0; col < 2; ++col) {
+        if (col) assert(!sb_document_update(v,link,"column",NULL));
+        assert(word(v,"aa")->x == 7 && word(v,"aa")->y == 1);
+        assert(word(v,"bbb")->x == (col ? 7 : 21) && word(v,"bbb")->y == (col ? 15 : 1));
+        assert(word(v,"Y")->x == (col ? 24 : 38) && word(v,"Y")->y == 1);
+    }
+    assert(!sb_document_update(v,first,"raised",NULL));
+    assert(v->doc.nodes[link].style.display == SB_BLOCK);
+    assert(!sb_document_update(v,first,"",NULL));
+    assert(v->doc.nodes[link].style.display == SB_INLINE_BLOCK && word(v,"Y")->x == 24);
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    item_sizing();
+    item_boxes();
+    item_baseline();
     nested();
     middle();
     shifts();

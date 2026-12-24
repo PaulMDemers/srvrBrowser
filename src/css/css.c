@@ -201,7 +201,8 @@ static bool pending_property(int p) {
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
            grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
 }
-enum { DISPLAY_FLEX = 4, DISPLAY_GRID = 5, DISPLAY_FLOW_ROOT = 6 };
+enum { DISPLAY_FLEX = 4, DISPLAY_GRID = 5, DISPLAY_FLOW_ROOT = 6,
+       DISPLAY_INLINE_FLEX = 7, DISPLAY_INLINE_GRID = 8 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SIZE_INHERIT = INT_MAX };
@@ -1222,6 +1223,10 @@ static int value(int prop, const char *s, int *out) {
             *out = DISPLAY_FLEX;
         else if (eq_ascii(s, "grid"))
             *out = DISPLAY_GRID;
+        else if (eq_ascii(s, "inline-flex"))
+            *out = DISPLAY_INLINE_FLEX;
+        else if (eq_ascii(s, "inline-grid"))
+            *out = DISPLAY_INLINE_GRID;
         else if (eq_ascii(s, "flow-root"))
             *out = DISPLAY_FLOW_ROOT;
         else
@@ -4838,7 +4843,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 if (!expanded || !value(VISIBILITY, text, &resolved_value)) resolved_value = -1;
             } else if (d->prop == DISPLAY) {
                 if (expanded && eq_ascii(text, "inherit") && parent)
-                    resolved_value = parent->grid ? DISPLAY_GRID : parent->flex_row ? DISPLAY_FLEX :
+                    resolved_value = parent->grid ? (parent->display == SB_INLINE_BLOCK ? DISPLAY_INLINE_GRID : DISPLAY_GRID) :
+                                     parent->flex_row ? (parent->display == SB_INLINE_BLOCK ? DISPLAY_INLINE_FLEX : DISPLAY_FLEX) :
                                      parent->flow_root ? DISPLAY_FLOW_ROOT : parent->display;
                 else if (!expanded || eq_ascii(text, "initial") || eq_ascii(text, "unset") ||
                          eq_ascii(text, "inherit") || !value(DISPLAY, text, &resolved_value))
@@ -4983,10 +4989,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                                : (sb_background_clip)d->value;
             break;
         case DISPLAY:
-            s->flex_row = resolved_value == DISPLAY_FLEX;
-            s->grid = resolved_value == DISPLAY_GRID;
+            s->flex_row = resolved_value == DISPLAY_FLEX || resolved_value == DISPLAY_INLINE_FLEX;
+            s->grid = resolved_value == DISPLAY_GRID || resolved_value == DISPLAY_INLINE_GRID;
             s->flow_root = resolved_value == DISPLAY_FLOW_ROOT;
-            s->display = s->flex_row || s->grid || s->flow_root ? SB_BLOCK : (sb_display)resolved_value;
+            s->display = resolved_value == DISPLAY_INLINE_FLEX || resolved_value == DISPLAY_INLINE_GRID ?
+                         SB_INLINE_BLOCK : s->flex_row || s->grid || s->flow_root ? SB_BLOCK : (sb_display)resolved_value;
             break;
         case ROW_GAP:
             s->row_gap_percent = box_percent(resolved_value) ||
@@ -5470,8 +5477,8 @@ static sb_display default_box_display(const char *tag) {
 }
 
 /* An atomic fragment owns its command range until the outer line is
- * placed. Only ordinary inline descendants can be moved as a unit without
- * relocating a layer. Automatic widths also require uniform text metrics. */
+ * placed. An inline grid or flex box may own static blockified items,
+ * but no atomic box can move an independently recorded layer. */
 static int check_inline_contents(sb_document *doc, size_t root, sb_style_budget *budget) {
     sb_node *box = &doc->nodes[root];
     const sb_style *s = &box->style;
@@ -5480,6 +5487,14 @@ static int check_inline_contents(sb_document *doc, size_t root, sb_style_budget 
         const sb_node *n = &doc->nodes[i];
         if (!n->tag) continue;
         const sb_style *c = &n->style;
+        if (s->flex_row || s->grid) {
+            if (c->display == SB_NONE) continue;
+            if (c->display == (n->parent == root ? SB_BLOCK : SB_INLINE) &&
+                !c->grid && !c->flex_row && c->position == SB_STATIC && !c->z_index_set &&
+                !sb_control_node(n) && strcmp(n->tag, "img")) continue;
+            box->style.display = SB_BLOCK;
+            break;
+        }
         if (c->display != SB_INLINE || c->position != SB_STATIC || sb_control_node(n) ||
             !strcmp(n->tag, "img") || !strcmp(n->tag, "wbr") ||
             (!s->width && (!strcmp(n->tag, "br") || c->font_size != s->font_size ||
@@ -5726,7 +5741,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             }
             if (s->display == SB_INLINE_BLOCK) {
                 if (s->position != SB_STATIC || !strcmp(n->tag, "img") ||
-                    !strcmp(n->tag, "br") || sb_control_node(n)) s->display = default_display;
+                    !strcmp(n->tag, "br") || sb_control_node(n))
+                    s->display = s->flex_row || s->grid ? SB_BLOCK : default_display;
                 else if (n->first) check_inline = true;
             }
             if (s->position == SB_ABSOLUTE) s->float_side = SB_FLOAT_NONE;

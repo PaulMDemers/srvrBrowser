@@ -82,7 +82,9 @@ struct flow {
     bool first_line;
     size_t block;
     int strut_ascent, strut_descent, last_baseline;
-    bool has_baseline;
+    bool has_baseline, first_item_baseline, item_from_bottom;
+    size_t item_clip;
+    int item_offset;
     fragment *line, *line_last, *word, *word_last;
     int line_width, word_width, ascent, descent, top_height, bottom_height;
     bool pending_space, space_nowrap, space_after_word;
@@ -665,7 +667,8 @@ static int flush_line(flow *f, bool force, bool last) {
         }
         if (paint_fragment(f, p, f->y, anchor, offset)) return -1;
     }
-    if (f->doc->nodes[f->block].style.display == SB_INLINE_BLOCK) {
+    if (f->doc->nodes[f->block].style.display == SB_INLINE_BLOCK ||
+        (f->first_item_baseline && !f->has_baseline)) {
         if (signed_coordinate(f->layout, (int64_t)f->y + baseline, &f->last_baseline)) return -1;
         f->has_baseline = true;
     }
@@ -1588,14 +1591,14 @@ static int ordered_label(sb_layout *layout, const sb_node *item, int64_t *number
 }
 /* Lay out a text run and its inline descendants in a separate context. Keep the
  * commands with its fragment until wrapping and baseline alignment determine
- * the origin. Style resolution has excluded descendant layers and block content. */
+ * the origin. Style resolution has excluded independent descendant layers. */
 static int inline_text_box(flow *f, size_t node) {
     sb_layout *l = f->layout;
     const sb_style *s = &f->doc->nodes[node].style;
     int margin[4], bottom, width = -1;
     block_geometry box;
     if (flush_word(f) || box_margins(l, s, f->width, margin)) return -1;
-    if (!s->width && fit_auto_width(f, node, f->width, f->width, &width)) return -1;
+    if (!s->width && !s->grid && fit_auto_width(f, node, f->width, f->width, &width)) return -1;
     size_t first = l->count;
     if (block(l, f->doc, node, 0, f->width, 0, &bottom, NULL, 0, f->width,
               f->child_height, width, -1, &box, NULL, f)) return -1;
@@ -1722,7 +1725,8 @@ static int children(flow *f, size_t node) {
                 if (flush_line(f, false, true)) return -1;
                 f->pending_space = false;
             }
-        } else if (n->style.display == SB_INLINE_BLOCK && n->first) {
+        } else if (n->style.display == SB_INLINE_BLOCK &&
+                   (n->first || n->style.flex_row || n->style.grid)) {
             reset_break_state(f);
             if (inline_text_box(f, i)) return -1;
             reset_break_state(f);
@@ -3205,6 +3209,43 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
         box_margins(f->layout, s, basis, margins)) return -1;
     int64_t available = s->max_content_width ? INT_MAX : s->min_content_width ? 0 :
                         (int64_t)track - edge - margins[1] - margins[3];
+    if (s->display == SB_INLINE_BLOCK && s->flex_row) {
+        /* A row contributes the sum of its items and fixed gaps. Wrapping
+         * allows the minimum to fall to the widest item. Cyclic percentages
+         * use a zero basis for this measurement only. */
+        flow intrinsic = *f;
+        intrinsic.width = 0;
+        int gap, minimum = 0, maximum = 0;
+        bool any = false, anonymous = false;
+        if (gap_pixels(f->layout, s->gap, s->gap_percent, 0, &gap)) return -1;
+        for (size_t i = item->first; i; i = f->doc->nodes[i].next) {
+            const sb_node *n = &f->doc->nodes[i];
+            if (n->style.display == SB_NONE) continue;
+            if (!n->tag) {
+                for (const char *t = n->text; *t; ++t)
+                    if (!whitespace((unsigned char)*t)) { anonymous = true; break; }
+                if (anonymous) break;
+                continue;
+            }
+            int extra, lo, hi;
+            if (flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi) ||
+                nonnegative_size(f->layout, (int64_t)extra + lo, &lo) ||
+                nonnegative_size(f->layout, (int64_t)extra + hi, &hi)) return -1;
+            if (s->flex_column || s->flex_wrap) {
+                if (lo > minimum) minimum = lo;
+            } else if (add(f->layout, minimum, any ? gap : 0, &minimum) ||
+                       add(f->layout, minimum, lo, &minimum)) return -1;
+            if (s->flex_column) {
+                if (hi > maximum) maximum = hi;
+            } else if (add(f->layout, maximum, any ? gap : 0, &maximum) ||
+                       add(f->layout, maximum, hi, &maximum)) return -1;
+            any = true;
+        }
+        if (any && !anonymous) {
+            *width = maximum <= available ? maximum : minimum > available ? minimum : (int)available;
+            return 0;
+        }
+    }
     if (simple_intrinsic_text(f->doc, item) ||
         (s->display == SB_INLINE_BLOCK && !s->pre && !s->pre_line)) {
         int minimum, maximum;
@@ -4829,6 +4870,10 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     sb_metrics strut;
     flow f = {0};
     f.parent = parent;
+    if (parent && !parent->item_clip) {
+        const sb_style *outer = &doc->nodes[parent->block].style;
+        f.first_item_baseline = outer->display == SB_INLINE_BLOCK && (outer->flex_row || outer->grid);
+    }
     /* Preserve existing formatting-context handling for floats, flex and grid;
      * propagation across their item placement needs separate verification. */
     f.containing = !parent || style->position != SB_STATIC || style->grid ||
@@ -4861,7 +4906,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         grid_ready = prepare_grid(&f, node, &plan);
         if (grid_ready < 0) return -1;
     }
-    if (grid_ready && forced_content_width < 0 && style->fit_content_width) {
+    if (grid_ready && forced_content_width < 0 && (style->fit_content_width ||
+        (style->display == SB_INLINE_BLOCK && !style->width && !intrinsic_width(style)))) {
         int minimum = -1, maximum = -1, available;
         if (grid_intrinsic_width(l, style, &plan.x, false, &minimum) ||
             grid_intrinsic_width(l, style, &plan.x, true, &maximum) ||
@@ -5111,11 +5157,25 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         .height = end - box_y, .natural_height = natural_height,
         .raw_height = f.raw_height, .fill = fill, .clip = clip,
         .border_first = border_first};
+    /* The first item can still move and stretch during packing. Track
+     * its baseline relative to its clip, synthesizing at the border end
+     * if it has no line box (Flexbox §8.5, Grid §11). */
+    if (f.first_item_baseline) {
+        parent->item_clip = clip;
+        parent->item_from_bottom = !f.has_baseline;
+        int64_t baseline = f.has_baseline ? f.last_baseline : end;
+        if (signed_coordinate(l, baseline + dy - l->commands[clip].y -
+                              (f.has_baseline ? 0 : l->commands[clip].h), &parent->item_offset)) return -1;
+    }
     /* CSS 2.2 §10.8.1 uses the last in-flow baseline unless clipped
      * or empty, in which case the bottom margin edge is the baseline. */
     if (geometry && style->display == SB_INLINE_BLOCK) {
         geometry->baseline = *bottom;
-        if (!style->clip_overflow && f.has_baseline &&
+        if (item_layout && f.item_clip) {
+            const sb_command *item = &l->commands[f.item_clip];
+            if (signed_coordinate(l, (int64_t)item->y + f.item_offset +
+                                  (f.item_from_bottom ? item->h : 0), &geometry->baseline)) return -1;
+        } else if (!style->clip_overflow && f.has_baseline &&
             signed_coordinate(l, (int64_t)f.last_baseline + dy, &geometry->baseline)) return -1;
     }
     return 0;
