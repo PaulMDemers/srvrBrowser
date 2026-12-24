@@ -249,9 +249,62 @@ static void eight_columns(void) {
     sb_view_destroy(view);
 }
 
+static void definite_spans(int dense) {
+    char html[1536];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "grid-auto-rows:10px;grid-auto-flow:%s;column-gap:2px;row-gap:3px;background:red}"
+        "#g>div{background:blue}</style><div id=g><div id=a></div>"
+        "<div id=b style='grid-row:1/3;grid-column:2/4'></div>"
+        "<div id=c style='grid-row:2'></div><div id=d style='grid-column:3'></div>"
+        "<div id=e></div><div id=f style='grid-row:2;grid-column:3'></div></div>",
+        dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int x[] = {0,12,0,24,0,24}, sparse[] = {0,0,13,26,39,13}, packed[] = {0,0,13,26,26,13};
+    const int w[] = {10,22,10,10,10,10}, h[] = {10,23,10,10,10,10};
+    const char *ids[] = {"a","b","c","d","e","f"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 6; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int y = dense ? packed[j] : sparse[j];
+            if (box->x != x[j] * z || box->y != y * z || box->w != w[j] * z || box->h != h[j] * z)
+                fprintf(stderr,"definite span %s dense %d z %d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        ids[j],dense,z,box->x,box->y,box->w,box->h,x[j]*z,y*z,w[j]*z,h[j]*z);
+            assert(box->x == x[j] * z && box->y == y * z && box->w == w[j] * z && box->h == h[j] * z);
+        }
+        assert(fill(view,"g")->w == 34 * z && fill(view,"g")->h == (dense ? 36 : 49) * z);
+    }
+    sb_view_destroy(view);
+}
+
+static void spanning_content_rows(void) {
+    const char html[] =
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "row-gap:4px;column-gap:2px;background:red}#g>div{background:blue}</style>"
+        "<div id=g><div id=a style='height:10px'></div>"
+        "<div id=b style='grid-row:1/3;grid-column:2/4;height:100px'></div>"
+        "<div id=c style='height:20px'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->h == 100 * z);
+        assert(fill(view,"a")->x == 0 && fill(view,"a")->y == 0 && fill(view,"a")->h == 10 * z);
+        assert(fill(view,"b")->x == 12 * z && fill(view,"b")->w == 22 * z && fill(view,"b")->h == 100 * z);
+        assert(fill(view,"c")->x == 0 && fill(view,"c")->y == 47 * z && fill(view,"c")->h == 20 * z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    spanning_content_rows();
+    definite_spans(0);
+    definite_spans(1);
     eight_columns();
     mixed_locks_without_definite(0);
     mixed_locks_without_definite(1);
