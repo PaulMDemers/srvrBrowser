@@ -501,6 +501,41 @@ static bool string_repeat(program *p, js_value callee, const js_value *args, siz
     return true;
 }
 
+/* Inspect each code unit so pairs that cross a work block cannot skip a poll. */
+static bool unpaired_surrogate(const js_string *s, size_t i) {
+    uint16_t unit = s->units[i];
+    if (unit >= 0xd800 && unit <= 0xdbff)
+        return i + 1 == s->length || s->units[i+1] < 0xdc00 || s->units[i+1] > 0xdfff;
+    if (unit >= 0xdc00 && unit <= 0xdfff)
+        return !i || s->units[i-1] < 0xd800 || s->units[i-1] > 0xdbff;
+    return false;
+}
+static bool string_wellformed(program *p, js_value callee, size_t offset, js_value *out) {
+    const js_string *text = callee.string;
+    bool wellformed = true;
+    for (size_t i = 0; i < text->length; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) return false;
+        if (unpaired_surrogate(text, i)) { wellformed = false; break; }
+    }
+    if (callee.method == JS_INTRINSIC_STRING_IS_WELL_FORMED) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = wellformed};
+        return true;
+    }
+    if (wellformed) {
+        *out = js_retain((js_value){.kind = SB_SCRIPT_STRING, .string = callee.string});
+        return true;
+    }
+    js_string *result = js_create_string(p, text->length, offset);
+    if (!result) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = result};
+    for (size_t i = 0; i < text->length; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { js_release(p, value); return false; }
+        result->units[i] = unpaired_surrogate(text, i) ? 0xfffd : text->units[i];
+    }
+    *out = value;
+    return true;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -517,6 +552,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         return string_concat(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_REPEAT)
         return string_repeat(p, callee, args, argc, offset, out);
+    if (callee.method == JS_INTRINSIC_STRING_IS_WELL_FORMED || callee.method == JS_INTRINSIC_STRING_TO_WELL_FORMED)
+        return string_wellformed(p, callee, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_PAD_START || callee.method == JS_INTRINSIC_STRING_PAD_END)
         return string_pad(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_REPLACE || callee.method == JS_INTRINSIC_STRING_REPLACE_ALL)

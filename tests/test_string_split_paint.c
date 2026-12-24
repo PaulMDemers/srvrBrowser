@@ -173,6 +173,11 @@ int main(void) {
                          "saved[0].className=n;saved[1].className=n;",
         "let n='item'+' '.repeat(2)+'initial';"
         "saved[0].className=n;saved[1].className=n;");
+    run("well-formed string", "let raw='item wide\\ud800';if(raw.isWellFormed())return false;"
+                              "let n=raw.toWellFormed().replace('\\ufffd','');"
+                              "saved[0].className=n;saved[1].className=n;",
+        "let raw='item initial\\udc00';let n=raw.toWellFormed().replace('\\ufffd','');"
+        "saved[0].className=n;saved[1].className=n;");
     run("array fill", "let p=Array(2);p.fill('wide');"
                       "saved[0].className='item '+p[0];saved[1].className='item '+p[1];",
         "let p=Array(2);p.fill('initial');"
