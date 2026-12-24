@@ -289,7 +289,8 @@ static unsigned array_method_key(const js_string *key) {
         {"concat", JS_INTRINSIC_ARRAY_CONCAT}, {"fill", JS_INTRINSIC_ARRAY_FILL},
         {"lastIndexOf", JS_INTRINSIC_ARRAY_LAST_INDEX_OF}, {"toReversed", JS_INTRINSIC_ARRAY_TO_REVERSED},
         {"with", JS_INTRINSIC_ARRAY_WITH}, {"copyWithin", JS_INTRINSIC_ARRAY_COPY_WITHIN},
-        {"shift", JS_INTRINSIC_ARRAY_SHIFT}, {"unshift", JS_INTRINSIC_ARRAY_UNSHIFT}
+        {"shift", JS_INTRINSIC_ARRAY_SHIFT}, {"unshift", JS_INTRINSIC_ARRAY_UNSHIFT},
+        {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -914,6 +915,62 @@ static bool array_copy_change(program *p, js_value array, unsigned method, const
     return ok;
 }
 
+/* Unlike a relative start index, a negative skip count clamps to zero. */
+static bool array_skip_count(program *p, js_value value, uint32_t maximum, size_t offset, uint32_t *out) {
+    double count = 0;
+    switch (value.kind) {
+        case SB_SCRIPT_NUMBER: count = value.number; break;
+        case SB_SCRIPT_BOOLEAN: count = value.number != 0; break;
+        case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: break;
+        case SB_SCRIPT_STRING:
+            if (!js_string_number(p, value.string, offset, &count)) return false;
+            break;
+        default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported skip conversion");
+    }
+    if (isnan(count) || count < 0) count = 0;
+    else if (count > maximum) count = maximum;
+    else count = trunc(count);
+    *out = (uint32_t)count;
+    return true;
+}
+
+/* The copying form materializes holes as undefined, including when no
+ * arguments are given. Source and insertion arguments stay in the caller. */
+static bool array_to_spliced(program *p, js_value array, const js_value *args, size_t argc,
+                             size_t offset, js_value *out) {
+    uint32_t length = array.object->array_length, start = 0, skip = 0;
+    if (argc && !slice_index(p, args[0], length, offset, &start)) return false;
+    if (argc == 1) skip = length - start;
+    else if (argc > 1 && !array_skip_count(p, args[1], length - start, offset, &skip)) return false;
+    size_t insertion_count = argc > 2 ? argc - 2 : 0;
+    if (insertion_count > (size_t)UINT32_MAX - (length - skip))
+        return js_raise(&p->s, SB_SCRIPT_RANGE, offset, "array length exceeded");
+    uint32_t inserted = (uint32_t)insertion_count, result_length = length - skip + inserted;
+    js_value roots[2] = {{0}, {0}};
+    if (!js_new_array(p, offset, &roots[0])) return false;
+    frame root = {.caller = p->active, .stack = roots, .top = 2};
+    p->active = &root;
+    bool ok = true;
+    for (uint32_t i = 0; i < result_length; ++i) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        if (i >= start && i - start < inserted)
+            roots[1] = js_retain(args[2 + (i - start)]);
+        else {
+            uint32_t source = i < start ? i : i - inserted + skip;
+            js_value from = {.kind = SB_SCRIPT_NUMBER, .number = source};
+            if (!js_read_computed(p, offset, array, from, false, &roots[1])) { ok = false; break; }
+        }
+        js_value to = {.kind = SB_SCRIPT_NUMBER, .number = i};
+        ok = js_write_computed(p, offset, roots[0], to, roots[1]);
+        js_release(p, roots[1]);
+        roots[1] = (js_value){0};
+        if (!ok) break;
+    }
+    p->active = root.caller;
+    if (ok) *out = roots[0];
+    return ok;
+}
+
 /* Copy in the direction that preserves overlapping sources. Holes delete the
  * destination; completed writes survive cancellation like other JS writes. */
 static bool array_copy_slots(program *p, js_value array, uint32_t from, uint32_t to,
@@ -1018,6 +1075,8 @@ bool js_array_method(program *p, js_value callee, const js_value *args, size_t a
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_TO_SPLICED)
+        return array_to_spliced(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_UNSHIFT)
         return array_unshift(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_SHIFT)
@@ -1143,6 +1202,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "copyWithin")) method = JS_INTRINSIC_ARRAY_COPY_WITHIN;
         else if (js_matches(p, key->offset, key->name.length, "shift")) method = JS_INTRINSIC_ARRAY_SHIFT;
         else if (js_matches(p, key->offset, key->name.length, "unshift")) method = JS_INTRINSIC_ARRAY_UNSHIFT;
+        else if (js_matches(p, key->offset, key->name.length, "toSpliced")) method = JS_INTRINSIC_ARRAY_TO_SPLICED;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

@@ -27,7 +27,8 @@ static const char script_template[] =
     "function wide(){let q=document.querySelectorAll('.wide');return saved.length===2 && "
     "q.length===2 && q[0]===saved[0] && q[1]===saved[1] && document.querySelectorAll('.initial').length===0 && label.textContent==='42';}"
     "function restore(){%s label.textContent=null;if(label.textContent!=='')return false;label.textContent='old';"
-    "return saved.length===2 && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}";
+    "return saved.length===2 && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}"
+    "function failedCopy(){saved[0].className='item wide';return Array(4294967295).toSpliced();}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -106,6 +107,13 @@ static void run(const char *label, const char *widen, const char *restore) {
     sb_script_result_dispose(&result);
     call(realm, "initial");
     all(view, before, 0);
+    if (!strcmp(label, "array toSpliced")) {
+        sb_script_result failure = {0};
+        assert(sb_script_realm_call(realm, "failedCopy", strlen("failedCopy"), &failure) == SB_SCRIPT_LIMIT);
+        sb_script_result_dispose(&failure);
+        call(realm, "initial");
+        all(view, before, 0);
+    }
     call(realm, "widen");
     all(view, before, 0);
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
@@ -201,6 +209,10 @@ int main(void) {
     run("array unshift", "let a=['wide'];a.unshift('item');let n=a.join(' ');"
                          "saved[0].className=n;saved[1].className=n;",
         "let a=['initial'];a.unshift('item');let n=a.join(' ');"
+        "saved[0].className=n;saved[1].className=n;");
+    run("array toSpliced", "let n=['item','old'].toSpliced(1,1,'wide').join(' ');"
+                           "saved[0].className=n;saved[1].className=n;",
+        "let n=['item','old'].toSpliced(1,1,'initial').join(' ');"
         "saved[0].className=n;saved[1].className=n;");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
