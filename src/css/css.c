@@ -2093,10 +2093,30 @@ static int grid_flow_arm(char *text, int32_t *tracks, int *count, int *dense_out
     *dense_out = dense;
     return flow;
 }
+/* The supported grid-template shorthand contains the two explicit axes. */
+static int grid_template_pair(char *text, int32_t rows[2 * SB_GRID_COLUMNS], int *row_count,
+                              int32_t columns[2 * SB_GRID_COLUMNS], int *column_count) {
+    memset(rows, 0, 2 * SB_GRID_COLUMNS * sizeof *rows);
+    memset(columns, 0, 2 * SB_GRID_COLUMNS * sizeof *columns);
+    if (eq_ascii(text, "inherit")) { *row_count = *column_count = -1; return 1; }
+    if (eq_ascii(text, "none") || eq_ascii(text, "initial") || eq_ascii(text, "unset")) {
+        *row_count = *column_count = 0; return 1;
+    }
+    char *slash = delimiter(text, "/");
+    if (!*slash) return 0;
+    *slash++ = 0;
+    return grid_parse(trim(text), rows, row_count) && grid_parse(trim(slash), columns, column_count);
+}
 static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool reset_auto) {
     int32_t rows[2 * SB_GRID_COLUMNS] = {0}, columns[2 * SB_GRID_COLUMNS] = {0};
     int32_t auto_rows[2 * SB_GRID_COLUMNS] = {0}, auto_columns[2 * SB_GRID_COLUMNS] = {0};
     int row_count, column_count, auto_row_count = 0, auto_column_count = 0, flow = 0;
+    if (!reset_auto) {
+        if (!grid_template_pair(text, rows, &row_count, columns, &column_count)) return 0;
+        if (set_declaration(a, first, GRID_ROWS, row_count, imp, rows) ||
+            set_declaration(a, first, GRID_COLUMNS, column_count, imp, columns)) return -1;
+        return 0;
+    }
     if (eq_ascii(text, "none") || eq_ascii(text, "initial") || eq_ascii(text, "unset") ||
         eq_ascii(text, "inherit")) {
         row_count = column_count = eq_ascii(text, "inherit") ? -1 : 0;
@@ -2275,6 +2295,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if (p == GRID_TEMPLATE_SHORTHAND && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, GRID_ROWS, imp, v, true) ||
+                                    set_pending(a, &first, GRID_COLUMNS, imp, v, true))) *failed = 1;
             } else if (p == BACKGROUND_SHORTHAND && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -3708,6 +3733,16 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = SB_BACKGROUND_BORDER;
                 s->background_clip = resolved_value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                         : (sb_background_clip)resolved_value;
+            } else if (grid_template_property(d->prop) && d->pending_shorthand) {
+                int32_t rows[2 * SB_GRID_COLUMNS], columns[2 * SB_GRID_COLUMNS];
+                int row_count, column_count;
+                if (!expanded || !grid_template_pair(text, rows, &row_count, columns, &column_count)) {
+                    memset(pending_tracks, 0, sizeof pending_tracks);
+                    resolved_value = 0;
+                } else {
+                    resolved_value = d->prop == GRID_ROWS ? row_count : column_count;
+                    memcpy(pending_tracks, d->prop == GRID_ROWS ? rows : columns, sizeof pending_tracks);
+                }
             } else if (grid_track_property(d->prop)) {
                 if (!expanded || !(grid_template_property(d->prop)
                                   ? grid_template_value(text, pending_tracks, &resolved_value)
