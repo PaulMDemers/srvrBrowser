@@ -1303,6 +1303,17 @@ static int aspect_transfer(sb_layout *l, const sb_style *s, bool to_height,
     if (border) *out = content_limit(*out, dest_edges);
     return 0;
 }
+/* An explicit ratio overrides the decoded ratio. With the auto keyword
+ * a loaded image retains its natural content-box ratio. */
+static int image_transfer(sb_layout *l, const sb_node *n, bool to_height, int source,
+                          int horizontal, int vertical, int *out) {
+    const sb_style *s = &n->style;
+    if (s->ratio_width && !s->ratio_auto)
+        return aspect_transfer(l, s, to_height, source, to_height ? horizontal : vertical,
+                               to_height ? vertical : horizontal, out);
+    return ratio_size(l, source, to_height ? n->image_height : n->image_width,
+                      to_height ? n->image_width : n->image_height, out);
+}
 static int atomic_dimensions(sb_layout *l, const sb_node *n, int available, int height_basis,
                             int *w, int *h) {
     const sb_style *s = &n->style;
@@ -1320,17 +1331,18 @@ static int atomic_dimensions(sb_layout *l, const sb_node *n, int available, int 
         if (resolved_height(l, s, height, height_basis, vertical, h)) return -1;
         if (s->border_box) *h = *h > vertical ? *h - vertical : 0;
     }
-    if (ratio && !auto_w && auto_h && ratio_size(l, *w, n->image_height, n->image_width, h)) return -1;
-    if (ratio && auto_w && !auto_h && ratio_size(l, *h, n->image_width, n->image_height, w)) return -1;
+    if (ratio && auto_h && (!auto_w || (s->ratio_width && !s->ratio_auto)) &&
+        image_transfer(l, n, true, *w, horizontal, vertical, h)) return -1;
+    if (ratio && auto_w && !auto_h && image_transfer(l, n, false, *h, horizontal, vertical, w)) return -1;
     bounds horizontal_limits, vertical_limits;
     if (width_bounds(l, s, available, horizontal, &horizontal_limits) ||
         height_bounds(l, s, height_basis, vertical, &vertical_limits)) return -1;
     int used = constrained(*w, horizontal_limits);
-    if (ratio && used != *w && auto_h && ratio_size(l, used, n->image_height, n->image_width, h)) return -1;
+    if (ratio && used != *w && auto_h && image_transfer(l, n, true, used, horizontal, vertical, h)) return -1;
     *w = used;
     used = constrained(*h, vertical_limits);
     if (ratio && used != *h && auto_w) {
-        if (ratio_size(l, used, n->image_width, n->image_height, w)) return -1;
+        if (image_transfer(l, n, false, used, horizontal, vertical, w)) return -1;
         *w = constrained(*w, horizontal_limits);
     }
     *h = used;
@@ -2836,7 +2848,7 @@ static int flex_children(flow *f, size_t node) {
                 if (f->child_height >= 0 && item_alignment(style, &n->style) == SB_ITEM_STRETCH) {
                     int cross;
                     if (stretched_cross_size(f, &n->style, &cross) ||
-                        ratio_size(f->layout, cross, n->image_width, n->image_height, &natural)) return -1;
+                        image_transfer(f->layout, n, false, cross, edge, vertical, &natural)) return -1;
                 }
                 int specified = natural;
                 if (n->style.width) {
@@ -5131,8 +5143,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             bool flexible = flexible_flex_image(parent, &doc->nodes[node], container);
             if (flexible) {
                 image_width = forced_content_width;
-                if (ratio_size(l, image_width, doc->nodes[node].image_height,
-                               doc->nodes[node].image_width, &image_height)) return -1;
+                if (image_transfer(l, &doc->nodes[node], true, image_width,
+                                   horizontal, vertical, &image_height)) return -1;
             }
             if ((flexible || fixed_flex_image(parent, &doc->nodes[node], container)) &&
                 !container->flex_wrap && parent->child_height >= 0 && !style->height &&

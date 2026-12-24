@@ -593,11 +593,43 @@ static void direct_mixed_and_fallback(void) {
     sb_view_destroy(view);
 }
 
+static void image_ratios(void) {
+    const char html[] =
+        "<style>body{margin:0}img{display:block;aspect-ratio:1}.natural{aspect-ratio:auto 1}"
+        ".row{display:flex;width:300px;height:80px}.grow{display:flex;align-items:start;width:200px}"
+        ".grow img{flex:1;min-width:0}#w{width:100px}#h{height:80px}"
+        "#edge{box-sizing:border-box;width:100px;padding:4px 2px;aspect-ratio:2/1}"
+        "#fixed{width:90px;height:30px}</style>"
+        "<img id=both src=tile.bmp><img id=w src=tile.bmp><img id=h src=tile.bmp>"
+        "<img id=edge src=tile.bmp><img id=fixed src=tile.bmp>"
+        "<a class=row href=stretch><img id=s src=tile.bmp><img id=n class=natural src=tile.bmp></a>"
+        "<a class=grow href=expand><img id=g src=tile.bmp><img id=t class=natural src=tile.bmp></a>";
+    sb_view *view = load_site(html,0,9);
+    const char *ids[] = {"both","w","h","edge","fixed","s","n","g","t"};
+    int widths[] = {64,100,80,96,90,80,160,100,100};
+    int heights[] = {64,100,80,42,30,80,80,100,50};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,100*z) && !sb_view_layout(view,320*z));
+        for (int i = 0; i < 9; ++i) {
+            const sb_command *c = command(view,ids[i],SB_IMAGE);
+            if (c->w != widths[i]*z || c->h != heights[i]*z)
+                fprintf(stderr,"%s %dx%d, expected %dx%d\n",ids[i],c->w,c->h,widths[i]*z,heights[i]*z);
+            assert(c->w == widths[i]*z && c->h == heights[i]*z);
+            if (i >= 5) {
+                size_t link = sb_view_link_at(view,c->x+c->w-1,c->y+c->h-1);
+                assert(link && !strcmp(sb_view_link_href(view,link),i <= 6 ? "stretch" : "expand"));
+            }
+        }
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     direct_calc_width_fallback();
     direct_percent_fractional_minimum();
     direct_percent_indefinite_fallback();
     direct_percent_rounding();
+    image_ratios();
     direct_definite_center(0);
     direct_definite_center(1);
     direct_definite_edges();
