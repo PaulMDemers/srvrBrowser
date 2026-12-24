@@ -37,20 +37,21 @@ static void check(sb_view *view, int wide, int zoom, int scale) {
     struct desk_canvas canvas;
     assert(!desk_canvas_init_scaled(&canvas, pixels, width, height, stride, scale));
     assert(!sb_srvrui_paint(view, &canvas, (struct desk_rect){0,0,width,height}, 0));
+    /* Derive each physical edge before rounding, including partial tracks. */
+    w *= scale; h *= scale; gap *= scale;
     int x0[] = {0, (w + 4*gap + 2)/4, (w + 4*gap + 1)/2};
     int x1[] = {(w+2)/4, (w + 2*gap + 1)/2, w};
     int y0[] = {0, (h + 2*gap + 1)/2}, y1[] = {(h+1)/2, h};
     const uint32_t colors[] = {0xaa0000,0x0000aa,0x008800,0xaa5500,0x660099,0x007777};
     const char *href[] = {"a","b","c","d","e","f"};
     for (int y = 0; y < height*scale; ++y) for (int x = 0; x < stride; ++x) {
-        int dx = x/scale, dy = y/scale;
         uint32_t color = 0xffffff; const char *target = NULL;
         if (x >= width*scale) color = 0xaaaaaaaa;
-        else if (dx < w && dy < h) {
+        else if (x < w && y < h) {
             color = 0xeeeeee;
             for (int row = 0; row < 2; ++row) for (int col = 0; col < 3; ++col) {
                 int i = row*3+col;
-                if (dx >= x0[col] && dx < x1[col] && dy >= y0[row] && dy < y1[row]) {
+                if (x >= x0[col] && x < x1[col] && y >= y0[row] && y < y1[row]) {
                     color = colors[i]; target = href[i];
                 }
             }

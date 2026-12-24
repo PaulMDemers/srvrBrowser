@@ -296,6 +296,9 @@ static inline bool sb_control_node(const sb_node *node) {
 /* Borrow the committed value independently of submission eligibility. */
 const char *sb_control_value(const sb_node *node);
 int sb_form_invalid(const sb_view *v, size_t submitter);
+/* Signed distances in 1/64 layout pixel from each integer box edge.
+ * The logical rectangle remains the origin for interaction and scrolling. */
+typedef struct { int8_t left, top, right, bottom; } sb_paint_edges;
 typedef struct {
     sb_op op;
     int x, y, w, h; /* logical document coordinates, text uses top-of-line */
@@ -308,11 +311,12 @@ typedef struct {
         /* Positioning area relative to the clipped gradient fill. */
         struct { int x, y, extra_w, extra_h; } gradient;
     };
-    bool overflow_visible; /* SB_PUSH_CLIP retains the ancestor clip. */
-    bool fully_clipped; /* text outside all visible pixels of the document */
+    bool overflow_visible : 1; /* SB_PUSH_CLIP retains the ancestor clip. */
+    bool fully_clipped : 1; /* text outside all visible pixels of the document */
     uint8_t transparency; /* SB_FILL only. Zero paints an opaque rectangle. */
-    bool gradient_fill; /* Read the gradient from the command's owning node. */
+    bool gradient_fill : 1; /* Read the gradient from the command's owning node. */
     uint8_t border_join; /* 1 for the top band, 2 for the bottom. */
+    sb_paint_edges edges;
     size_t node, link;
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */
 } sb_command;

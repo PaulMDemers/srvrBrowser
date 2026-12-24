@@ -43,24 +43,26 @@ static void check(sb_view *view, int wide, int zero, int zoom, int scale) {
     struct desk_canvas canvas;
     assert(!desk_canvas_init_scaled(&canvas, pixels, width, height, stride, scale));
     assert(!sb_srvrui_paint(view, &canvas, (struct desk_rect){0,0,width,height}, 0));
+    /* Derive each physical edge before rounding, including partial tracks. */
+    w *= scale; h *= scale; gap *= scale;
+    fixed *= scale;
     int start2_num = 10*(fixed+2*gap) + 2*w;
-    int end2_num = start2_num + 4*w - 5*fixed - 15*gap - (zero ? 0 : 200*zoom);
+    int end2_num = start2_num + 4*w - 5*fixed - 15*gap - (zero ? 0 : 200*zoom*scale);
     int x0[] = {0, fixed+gap, (start2_num+5)/10, (end2_num+10*gap+5)/10};
-    int x1[] = {fixed, (5*(fixed+gap)+w+2)/5, (end2_num+5)/10, zero ? w : x0[3]+40*zoom};
+    int x1[] = {fixed, (5*(fixed+gap)+w+2)/5, (end2_num+5)/10, zero ? w : x0[3]+40*zoom*scale};
     int y0[] = {(h-gap+2)/4, (h+gap+1)/2};
     int y1[] = {(h-gap+1)/2, (3*h+gap+2)/4};
     const uint32_t colors[] = {0xaa0000,0x0000aa,0x008800,0xaa5500,
                                0x660099,0x007777,0x777700,0x555555};
     const char *href[] = {"a","b","c","d","e","f","g","h"};
     for (int y = 0; y < height*scale; ++y) for (int x = 0; x < stride; ++x) {
-        int dx = x/scale, dy = y/scale;
         uint32_t color = 0xffffff; const char *target = NULL;
         if (x >= width*scale) color = 0xaaaaaaaa;
-        else if (dx < w && dy < h) {
+        else if (x < w && y < h) {
             color = 0xeeeeee;
             for (int row = 0; row < 2; ++row) for (int col = 0; col < 4; ++col) {
                 int i = row*4+col;
-                if (dx >= x0[col] && dx < x1[col] && dy >= y0[row] && dy < y1[row]) {
+                if (x >= x0[col] && x < x1[col] && y >= y0[row] && y < y1[row]) {
                     color = colors[i]; target = href[i];
                 }
             }

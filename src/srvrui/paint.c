@@ -1,4 +1,5 @@
 #include "core/internal.h"
+#include "core/clip.h"
 #include "srvrui/atlas.h"
 #include "srvrui/provider.h"
 #include "srvrui/paint_internal.h"
@@ -446,7 +447,7 @@ static int paint_charge(sb_paint_budget *budget, uint64_t amount) {
     return 0;
 }
 static bool paint_draw_op(sb_op op) {
-    return op == SB_FILL || op == SB_TEXT || op == SB_IMAGE || sb_control_op(op);
+    return op == SB_TEXT || op == SB_IMAGE || sb_control_op(op);
 }
 
 /* Source-over on SrvrUI's opaque RGB surface. Round once per channel. */
@@ -588,14 +589,41 @@ static radial_geometry radial_box(const sb_gradient *g, double w, double h, int 
     return (radial_geometry){x, y, rx, g->circle ? 1.0 : ry ? rx / ry : 0, rx > 0 && ry == 0};
 }
 
-static void fill_visible(struct desk_canvas *canvas, struct desk_rect visible,
+/* Only the clipped, canvas-bounded intersection is narrowed to a desk
+ * rectangle. Retain wide coordinates for scrolled and offscreen boxes. */
+static int64_t pixel_edge(int64_t logical, int8_t remainder, int scale) {
+    /* Remainders are in [-32, 31]. Bias by one pixel to round
+     * negative and positive half-pixel ties toward the larger edge. */
+    return logical * scale + (remainder * scale + 64 + 32) / 64 - 1;
+}
+static sb_clip_rect pixel_box(const sb_command *cmd, int64_t x, int64_t y, int scale) {
+    return (sb_clip_rect){
+        pixel_edge(x, cmd->edges.left, scale),
+        pixel_edge(y, cmd->edges.top, scale),
+        pixel_edge(x + cmd->w, cmd->edges.right, scale),
+        pixel_edge(y + cmd->h, cmd->edges.bottom, scale)
+    };
+}
+static struct desk_rect pixel_intersection(sb_clip_rect box, struct desk_rect clip) {
+    sb_clip_rect area = sb_clip_intersect(box, (sb_clip_rect){clip.x, clip.y,
+        (int64_t)clip.x + clip.w, (int64_t)clip.y + clip.h});
+    if (!sb_clip_visible(area)) return (struct desk_rect){0};
+    return (struct desk_rect){(int)area.left, (int)area.top,
+                              (int)(area.right - area.left), (int)(area.bottom - area.top)};
+}
+static void fill_visible(struct desk_canvas *canvas, struct desk_rect r,
                          const sb_command *cmd) {
+    if (cmd->transparency == 255) return;
     if (!cmd->transparency) {
-        desk_fill(canvas, visible, cmd->color);
+        struct desk_canvas pixels = *canvas;
+        pixels.width = desk_canvas_pixel_width(canvas);
+        pixels.height = desk_canvas_pixel_height(canvas);
+        pixels.clip = r;
+        pixels.scale = 1;
+        desk_fill(&pixels, r, cmd->color);
+        canvas->pixel_writes = pixels.pixel_writes;
         return;
     }
-    if (cmd->transparency == 255) return;
-    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
     for (int y = 0; y < r.h; ++y) {
         uint32_t *row = canvas->pixels + (size_t)(r.y + y) * canvas->stride + r.x;
         for (int x = 0; x < r.w; ++x)
@@ -612,25 +640,25 @@ typedef struct {
 
 static tile_axis tile_geometry(unsigned mode, int64_t origin, int64_t area, int64_t length,
                                int position, int zoom, int64_t scale) {
-    tile_axis axis = {.length = length * scale, .mode = mode};
+    tile_axis axis = {.length = length, .mode = mode};
     if (mode == SB_TILE_ROUND) {
         /* CSS Backgrounds 3: choose a positive integral repeat count.
          * Gradients have no intrinsic ratio to transfer to the other axis. */
         int64_t count = (area + length / 2) / length;
         if (count < 1) count = 1;
-        axis.spacing = (double)area * scale / count;
+        axis.spacing = (double)area / count;
         /* Match the phase of positioned gradients in Chrome: the offset
          * is measured with the requested size, before fitting repeats. */
-        axis.origin = origin * scale;
-        axis.phase = gradient_axis(position, (area - length) * scale, zoom, scale);
+        axis.origin = origin;
+        axis.phase = gradient_axis(position, area - length, zoom, scale);
         return axis;
     }
     if (mode == SB_TILE_REPEAT) {
         /* Keep the fractional physical-pixel phase, but fold its integer
          * part into the origin so integral positions retain the fast path. */
-        axis.phase = gradient_axis(position, (area - length) * scale, zoom, scale);
+        axis.phase = gradient_axis(position, area - length, zoom, scale);
         int64_t whole = (int64_t)floor(axis.phase);
-        axis.origin = origin * scale + whole;
+        axis.origin = origin + whole;
         axis.phase -= whole;
         return axis;
     }
@@ -639,13 +667,13 @@ static tile_axis tile_geometry(unsigned mode, int64_t origin, int64_t area, int6
         if (count >= 2) {
             /* Place the outer tiles flush with the positioning area. Keep
              * the fractional distance between starts to avoid drift. */
-            axis.origin = origin * scale;
-            axis.spacing = (double)(area - length) * scale / (count - 1);
+            axis.origin = origin;
+            axis.spacing = (double)(area - length) / (count - 1);
             return axis;
         }
         axis.mode = SB_TILE_ONCE;
     }
-    axis.origin = (origin + llround(gradient_axis(position, area - length, zoom, 1))) * scale;
+    axis.origin = origin + llround(gradient_axis(position, (double)(area - length) / scale, zoom, 1)) * scale;
     return axis;
 }
 
@@ -671,24 +699,23 @@ static double tile_sample(tile_axis axis, int at) {
     return offset;
 }
 
-static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
+static void fill_gradient(struct desk_canvas *canvas, struct desk_rect r,
                           const sb_style *style, int64_t x0, int64_t y0,
                           int64_t width, int64_t height, int zoom, uint32_t base, unsigned transparency) {
-    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
     const sb_gradient *g = &style->gradient;
     if (!r.w || !r.h || width <= 0 || height <= 0 || !g->count || g->count > SB_GRADIENT_STOPS) return;
     /* Resolve the tile against the positioning area before clipping. A
      * percentage offset is a share of the leftover space, even if negative. */
-    int64_t w0 = width, h0 = height;
+    int64_t w0 = width, h0 = height, scale = desk_canvas_scale(canvas);
     if (style->background_size[0] != INT_MIN)
-        width = llround(gradient_axis(style->background_size[0], w0, zoom, 1));
+        width = llround(gradient_axis(style->background_size[0], (double)w0 / scale, zoom, 1)) * scale;
     if (style->background_size[1] != INT_MIN)
-        height = llround(gradient_axis(style->background_size[1], h0, zoom, 1));
+        height = llround(gradient_axis(style->background_size[1], (double)h0 / scale, zoom, 1)) * scale;
     if (width <= 0 || height <= 0) {
-        fill_visible(canvas, visible, &(sb_command){.color = base, .transparency = transparency});
+        fill_visible(canvas, r, &(sb_command){.color = base, .transparency = transparency});
         return;
     }
-    int64_t scale = desk_canvas_scale(canvas), stops[SB_GRADIENT_STOPS];
+    int64_t stops[SB_GRADIENT_STOPS];
     tile_axis ax = tile_geometry(style->background_repeat & 3, x0, w0, width,
                                  style->background_position[0], zoom, scale);
     tile_axis ay = tile_geometry(style->background_repeat >> 2, y0, h0, height,
@@ -852,22 +879,21 @@ static uint32_t corner_pixel(int64_t x, int64_t y, int64_t w, int64_t h,
     }
     return result;
 }
-static void fill_border_band(struct desk_canvas *canvas, struct desk_rect visible,
+static void fill_border_band(struct desk_canvas *canvas, struct desk_rect r,
                              const sb_command *cmd, const sb_style *style, const sb_layout *layout,
-                             int64_t x, int64_t y) {
-    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
+                             sb_clip_rect box) {
     int64_t scale = desk_canvas_scale(canvas);
-    int64_t width = cmd->w * scale, height = cmd->h * scale;
+    int64_t width = box.right - box.left, height = box.bottom - box.top;
     int64_t left = sb_scaled(layout, sb_border_width(style, 3)) * scale;
     int64_t right = sb_scaled(layout, sb_border_width(style, 1)) * scale;
     uint32_t horizontal = cmd->color | (uint32_t)cmd->transparency << 24;
     uint32_t start = sb_border_paint(style, 3), end = sb_border_paint(style, 1);
     for (int j = 0; j < r.h; ++j) {
         uint32_t *row = canvas->pixels + (size_t)(r.y + j) * canvas->stride + r.x;
-        int64_t dy = r.y + j - y * scale;
+        int64_t dy = r.y + j - box.top;
         if (cmd->border_join == 2) dy = height - 1 - dy;
         for (int i = 0; i < r.w; ++i) {
-            int64_t dx = r.x + i - x * scale;
+            int64_t dx = r.x + i - box.left;
             if (dx < left)
                 row[i] = corner_pixel(dx, dy, left, height, horizontal, start, row[i]);
             else if (dx >= width - right)
@@ -909,10 +935,14 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
         return -1;
 
     struct desk_rect saved = canvas->clip;
-    struct desk_rect clips[130]; /* at most one content clip per open element */
+    /* Widget/text drawing uses logical clips. Box fills also retain the
+     * physical clip so a fractional ancestor can end between two pixels. */
+    struct { struct desk_rect logical, pixels; } clips[130];
+    int scale = (int)desk_canvas_scale(canvas);
     size_t depth = 0;
     int result = 0;
     desk_clip(canvas, desk_intersect(saved, frame));
+    struct desk_rect pixels = desk_canvas_physical_rect(canvas, canvas->clip);
     if (budget && paint_charge(budget, paint_area(canvas->clip))) {
         result = -1;
         goto done;
@@ -926,8 +956,9 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
             background = composite(style->background, background, style->background_transparency);
     }
     if (canvas_gradient)
-        fill_gradient(canvas, canvas->clip, canvas_gradient,
-                      frame.x, (int64_t)frame.y - scroll_y, frame.w, frame.h, v->layout.zoom, background, 0);
+        fill_gradient(canvas, pixels, canvas_gradient,
+                      (int64_t)frame.x * scale, ((int64_t)frame.y - scroll_y) * scale,
+                      (int64_t)frame.w * scale, (int64_t)frame.h * scale, v->layout.zoom, background, 0);
     else desk_fill(canvas, frame, background);
     for (size_t i = 0; i < sb_paint_limit(&v->layout); i++) {
         const sb_command *cmd = sb_paint_at(&v->layout, i);
@@ -937,7 +968,8 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
                 result = -1;
                 break;
             }
-            canvas->clip = clips[--depth];
+            canvas->clip = clips[--depth].logical;
+            pixels = clips[depth].pixels;
             continue;
         }
         int64_t x = (int64_t)frame.x + cmd->x;
@@ -955,25 +987,39 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
                 result = -1;
                 break;
             }
-            clips[depth++] = canvas->clip;
-            if (!cmd->overflow_visible) canvas->clip = visible;
+            clips[depth].logical = canvas->clip;
+            clips[depth++].pixels = pixels;
+            if (!cmd->overflow_visible) {
+                canvas->clip = visible;
+                pixels = pixel_intersection(pixel_box(cmd, x, y, scale), pixels);
+            }
         } else if (cmd->op == SB_FILL) {
-            if (!visible.w || !visible.h) continue;
+            sb_clip_rect box = pixel_box(cmd, x, y, scale);
+            struct desk_rect ink = pixel_intersection(box, pixels);
+            if (!ink.w || !ink.h) continue;
+            /* Charge in logical pixel areas, rounding up for any partial
+             * coverage that was invisible in the logical rectangle. */
+            uint64_t unit = (uint64_t)scale * scale;
+            if (budget && paint_charge(budget, (paint_area(ink) + unit - 1) / unit)) {
+                result = -1;
+                break;
+            }
             if (cmd->border_join && cmd->node < v->doc.count) {
-                fill_border_band(canvas, visible, cmd, &v->doc.nodes[cmd->node].style, &v->layout, x, y);
+                fill_border_band(canvas, ink, cmd, &v->doc.nodes[cmd->node].style, &v->layout, box);
                 continue;
             }
             if (cmd->gradient_fill && cmd->node < v->doc.count) {
                 const sb_style *style = &v->doc.nodes[cmd->node].style;
-                int64_t width = (int64_t)r.w + cmd->gradient.extra_w;
-                int64_t height = (int64_t)r.h + cmd->gradient.extra_h;
+                int64_t width = box.right - box.left + (int64_t)cmd->gradient.extra_w * scale;
+                int64_t height = box.bottom - box.top + (int64_t)cmd->gradient.extra_h * scale;
                 if (width > 0 && height > 0) {
-                    fill_gradient(canvas, visible, style, x + cmd->gradient.x, y + cmd->gradient.y,
+                    fill_gradient(canvas, ink, style, box.left + (int64_t)cmd->gradient.x * scale,
+                                  box.top + (int64_t)cmd->gradient.y * scale,
                                   width, height, v->layout.zoom, cmd->color, cmd->transparency);
                     continue;
                 }
             }
-            fill_visible(canvas, visible, cmd);
+            fill_visible(canvas, ink, cmd);
         } else if (cmd->op == SB_IMAGE && visible.w > 0 && visible.h > 0 &&
                    cmd->node < v->doc.count) {
             draw_image(canvas, &v->doc.nodes[cmd->node], r, visible,

@@ -33,7 +33,9 @@ static void check(sb_view *v, int control, int zoom, int density) {
     struct desk_canvas canvas;
     assert(!desk_canvas_init_scaled(&canvas, pixels, width, height, stride, density));
     assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){0, 0, width, height}, 0));
-    int edge = control ? (47 * zoom + 50) / 100 : (95 * zoom + 100) / 200;
+    /* At 2x, the 47.5px track ends at physical x=95. Its logical
+     * hit area remains 48px wide regardless of backing density. */
+    int edge = ((control ? 94 : 95) * zoom * density + 100) / 200;
     int end = (72 * zoom + 50) / 100, grid = 100 * zoom / 100, bottom = 10 * zoom / 100;
     for (int y = 0; y < height * density; ++y)
         for (int x = 0; x < stride; ++x) {
@@ -44,7 +46,7 @@ static void check(sb_view *v, int control, int zoom, int density) {
                 color = 0xaaaaaaaa;
             else if (dx < grid && dy < bottom) {
                 color = 0xeeeeee;
-                if (dx < edge) {
+                if (x < edge) {
                     color = 0xaa0000;
                     target = "a";
                 } else if (dx < end) {

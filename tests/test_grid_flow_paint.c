@@ -51,11 +51,14 @@ static void check(sb_view *view, int mode, int zoom, int density) {
             for (int i = 0; i < 6; ++i) {
                 int col = mode ? i / 2 : i % 3;
                 int row = mode ? i % 2 : i / 3;
-                const int pattern_left[] = {0, 17, 32}, pattern_width[] = {15, 13, 15};
-                int left = (mode == 2 ? pattern_left[col] : col * 22) * zoom;
-                int item_width = (mode == 2 ? pattern_width[col] : 20) * zoom;
-                int top = row * 12 * zoom;
-                if (dx >= left && dx < left + item_width && dy >= top && dy < top + 10 * zoom) {
+                /* The implicit 20% column is 12.8 CSS px wide. */
+                int unit = zoom * density;
+                int middle = (64 * unit + 2) / 5;
+                const int pattern_left[] = {0, 17 * unit, 19 * unit + middle};
+                int left = mode == 2 ? pattern_left[col] : col * 22 * unit;
+                int item_width = mode == 2 ? (col == 1 ? middle : 15 * unit) : 20 * unit;
+                int top = row * 12 * unit;
+                if (x >= left && x < left + item_width && y >= top && y < top + 10 * unit) {
                     expected = colors[i]; target = href[i];
                 }
             }

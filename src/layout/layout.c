@@ -79,6 +79,7 @@ struct flow {
     int x, width, y;
     int indent, first_width;
     int row_gap, column_gap;
+    sb_paint_edges edges;
     bool first_line;
     size_t block, adjoining_child, adjoining_end;
     int strut_ascent, strut_descent, last_baseline;
@@ -1376,6 +1377,7 @@ static int atomic_dimensions(sb_layout *l, const sb_node *n, int available, int 
 typedef struct {
     int width, height;
     bool constrained_x, constrained_y;
+    sb_paint_edges edges;
 } block_size;
 static block_size block_dimensions(int width, int height) {
     return (block_size){.width = width, .height = height};
@@ -4256,7 +4258,8 @@ static bool simple_percent(int value) {
  * area. Keep the percentage product through centering, then snap both
  * edges relative to the fractional grid line for child layout. */
 static int grid_percentage(sb_layout *l, const sb_style *s, grid_span area, bool vertical,
-                           sb_item_align align, int edges, int64_t margins, int *forced, int *shift) {
+                           sb_item_align align, int edges, int64_t margins, int *forced, int *shift,
+                           int8_t *near_edge, int8_t *far_edge) {
     int value = vertical ? s->height : s->width;
     int min = vertical ? s->min_height : s->min_width;
     int max = vertical ? s->max_height : s->max_width;
@@ -4286,6 +4289,8 @@ static int grid_percentage(sb_layout *l, const sb_style *s, grid_span area, bool
     int64_t end = start + size;
     int64_t before = (start + (start >= 0 ? 32 : -31)) / 64;
     int64_t after = (end + (end >= 0 ? 32 : -31)) / 64;
+    *near_edge = (int8_t)(start - before * 64);
+    *far_edge = (int8_t)(end - after * 64);
     if (signed_coordinate(l, before, shift) || nonnegative_size(l, after - before, forced)) return -1;
     return 0;
 }
@@ -4336,16 +4341,34 @@ static int layout_grid_item(flow *f, const sb_style *style, size_t i, grid_span 
     bool precise_y = ordinary && !auto_top && !auto_bottom && track_height >= 0 &&
                      simple_percent(s->height);
     int shift_x = 0, shift_y = 0, horizontal = 0, vertical = 0;
+    sb_paint_edges edges = {0};
+    /* Fixed boxes move with their aligned edge, while stretched boxes
+     * share both track edges. Percentage placement below replaces both. */
+    if (ordinary && !auto_margin && justify != SB_ITEM_CENTER)
+        edges.left = edges.right = justify == SB_ITEM_END || justify == SB_ITEM_FLEX_END ?
+                                   column.far_offset : column.near_offset;
+    if (ordinary && !auto_top && !auto_bottom && align != SB_ITEM_CENTER)
+        edges.top = edges.bottom = align == SB_ITEM_END || align == SB_ITEM_FLEX_END ?
+                                   row.far_offset : row.near_offset;
+    if (ordinary && !auto_margin && !s->width && justify == SB_ITEM_STRETCH &&
+        !s->min_width && !s->max_width && !intrinsic_width(s) && !s->fit_content_width) {
+        edges.left = column.near_offset;
+        edges.right = column.far_offset;
+    }
+    if (ordinary && forced_height >= 0 && !s->min_height && !s->max_height) {
+        edges.top = row.near_offset;
+        edges.bottom = row.far_offset;
+    }
     if (precise_x || precise_y) {
         int padding[4];
         if (box_edges(f->layout, s, column.size, padding, &horizontal, &vertical)) return -1;
         if (precise_x && grid_percentage(f->layout, s, column, false, justify, horizontal,
-            (int64_t)margins[1] + margins[3], &forced_width, &shift_x)) return -1;
+            (int64_t)margins[1] + margins[3], &forced_width, &shift_x, &edges.left, &edges.right)) return -1;
         if (precise_y && grid_percentage(f->layout, s, row, true, align, vertical,
-            (int64_t)margins[0] + margins[2], &forced_height, &shift_y)) return -1;
+            (int64_t)margins[0] + margins[2], &forced_height, &shift_y, &edges.top, &edges.bottom)) return -1;
     }
     before = f->layout->layers; first = f->layout->count;
-    block_size forced = {forced_width, forced_height, precise_x, precise_y};
+    block_size forced = {forced_width, forced_height, precise_x, precise_y, edges};
     if (block(f->layout, f->doc, i, column.start, column.size, row_y, &bottom,
               NULL, 0, column.size, track_height, forced, &item->box, NULL, f)) return -1;
     if (precise_x) justify = SB_ITEM_START;
@@ -6266,6 +6289,33 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
             l->commands[clip].x = (int)left;
             l->commands[clip].w = (int)expanded;
         }
+    }
+    /* A filling descendant shares both edges of its containing block.
+     * A fixed size moves with the leading edge. Integer padding and borders
+     * inset those edges without changing their fractional parts. */
+    f.edges = forced.edges;
+    if (parent && parent->layout == l && !doc->nodes[parent->block].style.grid &&
+        !doc->nodes[parent->block].style.flex_row && style->display == SB_BLOCK &&
+        style->position != SB_ABSOLUTE && !style->float_side && !replaced) {
+        f.edges.left = f.edges.right = parent->edges.left;
+        f.edges.top = f.edges.bottom = parent->edges.top;
+        if ((!style->width && (int64_t)outer_width + ml + mr == width) ||
+            (simple_percent(style->width) && size_exact(l, style->width, 1, false) == 10000 &&
+             !style->min_width && !style->max_width))
+            f.edges.right = parent->edges.right;
+        if (simple_percent(style->height) && size_exact(l, style->height, 1, true) == 10000 &&
+            height_basis >= 0 && !style->min_height && !style->max_height)
+            f.edges.bottom = parent->edges.bottom;
+    }
+    l->commands[clip].edges = f.edges;
+    if (fill != SIZE_MAX) l->commands[fill].edges = f.edges;
+    if (border_first != SIZE_MAX) {
+        sb_command *side = &l->commands[border_first];
+        for (int j = 0; j < 4; ++j) side[j].edges = f.edges;
+        side[0].edges.bottom = f.edges.top;
+        side[1].edges.left = f.edges.right;
+        side[2].edges.top = f.edges.bottom;
+        side[3].edges.right = f.edges.left;
     }
     f.clip = clip;
     /* Keep the structural box for positioning and stacking even when

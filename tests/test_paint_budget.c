@@ -98,7 +98,26 @@ static void large_background(void) {
     free(pixels);
 }
 
+/* A half-pixel strip rounds to zero logical width, but covers one
+ * physical column on a 2x canvas. Charge its three pixels before painting. */
+static void fractional_strip(void) {
+    sb_command command = {.op = SB_FILL, .x = 1, .w = 0, .h = 2, .color = 0x008800,
+                          .edges = {.left = -32, .bottom = -32}};
+    sb_view view = {.layout = {.commands = &command, .count = 1, .width = 2}};
+    uint32_t pixels[16] = {0};
+    struct desk_canvas canvas;
+    assert(!desk_canvas_init_scaled(&canvas, pixels, 2, 2, 4, 2));
+    sb_paint_budget budget = {.remaining = 4 + SB_PAINT_COMMAND};
+    assert(sb_srvrui_paint_budgeted(&view, &canvas, canvas.clip, 0, &budget) == -1);
+    assert(pixels[1] == 0xffffff);
+    budget.remaining = 4 + SB_PAINT_COMMAND + 1;
+    assert(!sb_srvrui_paint_budgeted(&view, &canvas, canvas.clip, 0, &budget));
+    assert(!budget.remaining);
+    for (int i = 0; i < 16; ++i)
+        assert(pixels[i] == (i % 4 == 1 && i < 12 ? 0x008800 : 0xffffff));
+}
 int main(void) {
+    fractional_strip();
     clipped(1);
     clipped(2);
     traversal();
