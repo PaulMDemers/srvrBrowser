@@ -478,14 +478,14 @@ The [An+B parser](../src/css/positions.c) accepts `odd`, `even`, signed integers
 
 ### Pinned reftest baseline
 
-[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 302 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 304 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
 
 ```sh
 ./build/test_wpt_baseline third_party/wpt
 ctest --test-dir build -R wpt_baseline -V
 ```
 
-The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **302 passes, 0 failures and 0 skips**.
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **304 passes, 0 failures and 0 skips**.
 
 | Test | Result | Observation |
 | --- | --- | --- |
@@ -2515,7 +2515,7 @@ In column flow the same search operates on up to eight rows and 256 columns. The
 
 Automatic spans across rows reserve every cell in the rectangle, including collisions in later rows. Column flow transposes this search. The bounded implementation requires fixed whole-pixel tracks on both axes for partially placed spans along the flow direction. A Chrome 159 comparison used 200 cases apiece for a free two-track span, a span locked on the other axis and a 2×2 rectangle in each direction. All 1,200 failed before the change and matched afterward. The boundary tests place a final two-track span ending at the 256th track.
 
-Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 302 static reference pairs and do not execute upstream scripts.
+Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 304 static reference pairs and do not execute upstream scripts.
 
 - The [column adapter](../tests/test_wpt_grid_spans.c) reads an eight-grid excerpt, supplies the applicable support styles and uses deterministic text metrics. It checks 28 annotated child sizes at each of two zooms. Mixed fixed and automatic column sizing reduced the mismatch count from 20 to zero.
 - The [growth adapter](../tests/test_wpt_grid_growth.c) checks the [original page](../third_party/wpt/css/css-grid/layout-algorithm/grid-spanning-items-unspanned-track-growth-limit-001.html) at 100% and 200% zoom. A second layout adds empty probes that reveal the inner edges at 100px and 225px. With the second item starting at 50px and the grid ending at 350px, both axes give tracks of 50px, 50px, 125px and 125px. A local control changing 300px to 299px produced 19 mismatches.
@@ -2637,6 +2637,10 @@ A closed [details element](https://html.spec.whatwg.org/multipage/rendering.html
 [Box sizing tests](../tests/test_aspect_ratio.c) cover [CSS aspect ratios](https://www.w3.org/TR/css-sizing-4/#aspect-ratio) on non-replaced boxes. Automatic height follows the constrained width, and a definite height can supply the width. Ordinary ratios use the specified sizing box. Ratios paired with `auto` use the content box. Percentage children use the resulting definite height. The tests distinguish default grid alignment from explicit stretch, and check live updates at two zooms and densities.
 
 [Flex sizing](https://www.w3.org/TR/css-flexbox-1/#algo-main-item) now transfers definite cross sizes into the content basis. A row can also get that size from single-line stretch. The tests exercise `flex-basis:content`, automatic minima, percentage heights, and explicit stretch versus normal alignment in grid tracks. The new grid and flex cases moved from 2 to 17 passing [static pairs](../tests/test_wpt_baseline.c), eliminating 630,000 differing pixels at both densities combined. The Chrome flex page went from 64,800 differing pixels to zero. A wider 84-file exploratory run moved from 45 to 62 pixel matches. That run includes cases with unavailable image dependencies.
+
+In a [wrapped flex column](../tests/test_column_wrap_ratio.c), final height distribution can change an item's preferred width. A 50px square growing to 100px now paints at 100px wide, including its full-width child, while the outer inline flex container stays 50px wide. The two new upstream cases removed 75,000 pixel differences at both densities combined. Reducing the available height by one pixel reintroduced 995 differences per case.
+
+This pass handles definite-height forward wrapping with up to 256 auto-width ratio items and 4,096 traversed nodes. It measures in a temporary arena and emits final geometry after distribution. Relative positioning and stacking are covered. Absolute descendants, floats, controls, images, nested flex and grid layouts and percentage item margins or width constraints use the earlier path. A comparison of 472 integral inline-flex geometries reduced failures from 466 to 174, including remaining intrinsic width errors across wrapped lines.
 
 The [logical size properties](https://www.w3.org/TR/css-logical-1/#dimension-properties) share cascade slots with physical dimensions in the supported horizontal writing mode. The tests cover minimum and maximum dimensions, source order, priority, variables and calculated sizes. This brought the exploratory count to 65 of 84. Three further upstream pairs went from 4,650,000 differing pixels to zero and joined the pinned suite. Vertical writing modes remain open.
 

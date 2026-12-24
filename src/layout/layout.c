@@ -1867,6 +1867,7 @@ struct flex_item {
     signed char violation;
     bool active;
     bool stretch;
+    int relayout_width;
     bool auto_top, auto_bottom;
     sb_item_align align;
     size_t first, after, node;
@@ -2424,6 +2425,8 @@ struct flex_line {
     int64_t fixed;
     uint64_t auto_margins;
     int cross_size;
+    int distributed_spare;
+    bool distributed;
     flex_item *items;
     flex_line *next;
 };
@@ -3515,8 +3518,11 @@ static int stretch_column_item(sb_layout *l, const block_geometry *box, int delt
 static int place_column(flow *f, const sb_style *style, const flex_line *line,
                         int height, int64_t left, int width) {
     int spare;
-    if (signed_coordinate(f->layout, height - line->fixed, &spare)) return -1;
-    if (flex_lengths(f, line, &spare)) return -1;
+    if (line->distributed) spare = line->distributed_spare;
+    else {
+        if (signed_coordinate(f->layout, height - line->fixed, &spare)) return -1;
+        if (flex_lengths(f, line, &spare)) return -1;
+    }
     int gap = f->row_gap, cursor = 0;
     uint64_t margins = 0;
     size_t index = 0;
@@ -3525,9 +3531,30 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
     mode = flex_distribution(mode, style->flex_reverse);
     for (flex_item *item = line->items; item; item = item->next, ++index) {
         const sb_style *s = &f->doc->nodes[item->node].style;
-        int advance;
+        int advance, sides[4];
+        if (box_margins(f->layout, s, f->width, sides)) return -1;
+        if (line->distributed) {
+            int content_height, content_width = item->relayout_width;
+            int padding[4], horizontal, vertical;
+            bounds limits;
+            if (add(f->layout, item->base, item->delta, &content_height) ||
+                box_edges(f->layout, s, f->width, padding, &horizontal, &vertical) ||
+                width_bounds(f->layout, s, f->width, horizontal, &limits)) return -1;
+            if (item->align == SB_ITEM_STRETCH) {
+                int stretched;
+                if (nonnegative_size(f->layout, (int64_t)width - sides[1] - sides[3] - horizontal,
+                                     &stretched)) return -1;
+                if (stretched > content_width) content_width = constrained(stretched, limits);
+            }
+            item->first = f->layout->count;
+            if (block(f->layout, f->doc, item->node, f->x, f->width, f->y, &item->bottom,
+                      NULL, 0, f->width, f->child_height, content_width, content_height,
+                      &item->box, NULL, f)) return -1;
+            item->after = f->layout->count;
+            if (finish_item(f, s, item->first)) return -1;
+        }
         if (signed_coordinate(f->layout, (int64_t)item->bottom - f->y, &advance)) return -1;
-        if (item->delta && (stretch_row_item(f->layout, &item->box, item->delta) ||
+        if (!line->distributed && item->delta && (stretch_row_item(f->layout, &item->box, item->delta) ||
                             signed_coordinate(f->layout, (int64_t)advance + item->delta, &advance))) return -1;
         int offset;
         if (line->auto_margins && spare > 0) {
@@ -3540,15 +3567,13 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
 
         /* Margins on the cross axis belong to this column, even when the
          * original block was measured against the full container width. */
-        int sides[4];
-        if (box_margins(f->layout, s, f->width, sides)) return -1;
         int ml = sides[3], mr = sides[1];
         int64_t dx = left + f->x + ml - item->box.x;
         int64_t extra = (int64_t)width - ml - mr - item->box.width;
         if (s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) {
             if (extra > 0 && s->margin[3] == SB_MARGIN_AUTO)
                 dx += s->margin[1] == SB_MARGIN_AUTO ? extra / 2 : extra;
-        } else if (item->align == SB_ITEM_STRETCH && !s->width && !s->fit_content_width &&
+        } else if (!line->distributed && item->align == SB_ITEM_STRETCH && !s->width && !s->fit_content_width &&
                    !intrinsic_width(s) && !s->max_width && extra > 0) {
             if (extra > INT_MAX) return error(f->layout, "column alignment overflow");
             if (stretch_column_item(f->layout, &item->box, (int)extra)) return -1;
@@ -3604,8 +3629,163 @@ static int column_basis(flow *f, const sb_style *s, int edges, int margins[4], b
     return 0;
 }
 
+/* Measure a column item's hypothetical main and cross sizes. Both the
+ * ordinary and deferred-output paths use the same basis and minimum rules. */
+static int measure_column_item(flow *f, const sb_node *container, size_t node,
+                               const flex_line *line, int remainder, flex_item *item,
+                               int *fraction, int *advance, int *outer) {
+    const sb_style *s = &f->doc->nodes[node].style;
+    const sb_style *style = &container->style;
+    int forced = -1, base, padding[4], horizontal, edge, margins[4];
+    bounds limits;
+    item->node = node;
+    item->align = item_alignment(style, s);
+    if (!s->width && (s->fit_content_width || style->flex_wrap || item->align != SB_ITEM_STRETCH ||
+                      s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) &&
+        fit_auto_width(f, node, f->width, f->width, &forced)) return -1;
+    if (box_edges(f->layout, s, f->width, padding, &horizontal, &edge) ||
+        box_margins(f->layout, s, f->width, margins) ||
+        height_bounds(f->layout, s, f->child_height, edge, &limits) ||
+        column_basis(f, s, edge, margins, limits, line, remainder, &base, fraction)) return -1;
+    item->first = f->layout->count;
+    if (block(f->layout, f->doc, node, f->x, f->width, f->y, &item->bottom,
+              NULL, 0, f->width, f->child_height, forced, base, &item->box, NULL, f)) return -1;
+    item->after = f->layout->count;
+    if (finish_item(f, s, item->first)) return -1;
+    int inner = item->box.height - edge;
+    if (!s->min_height && (!s->clip_overflow || s->overflow_clip_only)) {
+        limits.min = item->box.natural_height;
+        if (has_height(s->height, f->child_height)) {
+            int specified;
+            if (resolved_height(f->layout, s, s->height, f->child_height, edge, &specified)) return -1;
+            if (s->border_box) specified = content_limit(specified, edge);
+            if (limits.min > specified) limits.min = specified;
+        }
+        if (limits.min > limits.max) limits.min = limits.max;
+        if (limits.min > inner) {
+            int delta = limits.min - inner;
+            if (stretch_row_item(f->layout, &item->box, delta) ||
+                signed_coordinate(f->layout, (int64_t)item->bottom + delta, &item->bottom)) return -1;
+            inner = limits.min;
+        }
+    }
+    item->base = inner;
+    item->raw = item->box.raw_height;
+    item->limits = limits;
+    /* A content minimum can enlarge the item after measuring it. */
+    if (inner != base) *fraction = 0;
+    return signed_coordinate(f->layout, (int64_t)item->bottom - f->y, advance) ||
+           nonnegative_size(f->layout, (int64_t)item->box.width + margins[1] + margins[3], outer) ? -1 : 0;
+}
+
+/* Keep a bounded two-pass path separate from absolute descendants and
+ * independent formatting contexts. Those need a separate lifecycle. */
+static bool column_ratio_relayout_eligible(const flow *f, const sb_node *container) {
+    const sb_style *style = &container->style;
+    if (!style->flex_wrap || style->flex_reverse || style->wrap_reverse || f->child_height < 0)
+        return false;
+    size_t root = (size_t)(container - f->doc->nodes), nodes = 0, items = 0;
+    for (size_t i = container->first; i; i = sb_next_node(f->doc, root, i)) {
+        const sb_node *n = &f->doc->nodes[i];
+        const sb_style *s = &n->style;
+        if (++nodes > 4096) return false;
+        if (!n->tag) {
+            if (n->parent == root)
+                for (const unsigned char *p = (const unsigned char *)n->text; *p; ++p)
+                    if (!whitespace(*p)) return false;
+            continue;
+        }
+        if (s->display == SB_NONE) continue;
+        if ((s->position != SB_STATIC && s->position != SB_RELATIVE) || s->float_side || s->clear_side ||
+            s->grid || s->flex_row || s->display == SB_INLINE_BLOCK || sb_control_node(n) ||
+            !strcmp(n->tag, "img")) return false;
+        if (n->parent != root) continue;
+        if (++items > 256 || s->display != SB_BLOCK || !s->ratio_width || s->width ||
+            s->fit_content_width || intrinsic_width(s) || s->margin_percent ||
+            s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
+            s->margin[2] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
+            (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
+            (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH)
+            return false;
+    }
+    return items != 0;
+}
+
+/* Measure in a private command arena, distribute the main sizes, then
+ * emit each item once with its final cross size. No measured command,
+ * text offset or clip index escapes the private arena. */
+static int flex_columns_relayout(flow *f, const sb_node *container) {
+    const sb_style *style = &container->style;
+    sb_layout measured = {.arena.view = f->layout->arena.view, .width = f->layout->width,
+                          .zoom = f->layout->zoom, .canvas_source = f->layout->canvas_source};
+    flow probe = *f;
+    probe.layout = &measured;
+    int height, natural = 0, across = 0, remainder = 0;
+    flex_line *lines = NULL, *line = NULL;
+    flex_item **tail = NULL;
+    size_t count = 0;
+    if (resolve_content_height(f, style, 0, &height)) goto fail;
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        size_t i = item_node(f, pos);
+        const sb_node *n = &f->doc->nodes[i];
+        const sb_style *s = &n->style;
+        if (!n->tag || s->display == SB_NONE) continue;
+        flex_item *item = sb_alloc(&f->layout->arena, sizeof *item);
+        if (!item) goto fail;
+        int fraction, advance, outer;
+        if (measure_column_item(&probe, container, i, line, remainder, item,
+                                &fraction, &advance, &outer)) goto fail;
+        if (!line || exceeds_line(line, f->row_gap, advance, height, remainder, fraction)) {
+            remainder = 0;
+            flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
+            if (!next) goto fail;
+            if (line) line->next = next; else lines = next;
+            line = next;
+            tail = &line->items;
+            ++count;
+        }
+        *tail = item; tail = &item->next;
+        remainder += fraction;
+        line->fixed += (int64_t)advance + (line->count ? f->row_gap : 0);
+        if (line->fixed > INT_MAX || line->fixed < INT_MIN) {
+            error(f->layout, "flex column too large"); goto fail;
+        }
+        ++line->count;
+    }
+    for (line = lines; line; line = line->next) {
+        if (line->fixed > natural) natural = (int)line->fixed;
+        int spare;
+        if (signed_coordinate(f->layout, (int64_t)height - line->fixed, &spare) ||
+            flex_lengths(f, line, &spare)) goto fail;
+        line->distributed = true;
+        line->distributed_spare = spare;
+        for (flex_item *item = line->items; item; item = item->next) {
+            const sb_style *s = &f->doc->nodes[item->node].style;
+            int h, width, outer, padding[4], horizontal, vertical, margins[4];
+            bounds limits;
+            if (add(f->layout, item->base, item->delta, &h) ||
+                box_edges(f->layout, s, f->width, padding, &horizontal, &vertical) ||
+                box_margins(f->layout, s, f->width, margins) ||
+                aspect_transfer(f->layout, s, false, h, vertical, horizontal, &width) ||
+                width_bounds(f->layout, s, f->width, horizontal, &limits)) goto fail;
+            item->relayout_width = constrained(width, limits);
+            if (nonnegative_size(f->layout, (int64_t)item->relayout_width + horizontal +
+                                 margins[1] + margins[3], &outer)) goto fail;
+            if (outer > line->cross_size) line->cross_size = outer;
+        }
+        if (add(f->layout, across, line->cross_size, &across) ||
+            (line->next && add(f->layout, across, f->column_gap, &across))) goto fail;
+    }
+    sb_release(&measured.arena);
+    return position_flex_lines(f, style, lines, count, natural, f->column_gap, height, across);
+fail:
+    sb_release(&measured.arena);
+    return -1;
+}
+
 static int flex_columns(flow *f, const sb_node *container) {
     const sb_style *style = &container->style;
+    if (column_ratio_relayout_eligible(f, container)) return flex_columns_relayout(f, container);
     bool definite = f->child_height >= 0;
     int height, natural = 0, across = 0;
     if (resolve_content_height(f, style, 0, &height)) return -1;
@@ -3624,48 +3804,9 @@ static int flex_columns(flow *f, const sb_node *container) {
         if (absolute_before(f, i)) return -1;
         flex_item *item = sb_alloc(&f->layout->arena, sizeof *item);
         if (!item) return -1;
-        item->node = i;
-        item->align = item_alignment(style, s);
-        int forced = -1;
-        if (!s->width && (s->fit_content_width || style->flex_wrap || item->align != SB_ITEM_STRETCH ||
-                          s->margin[3] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO) && fit_auto_width(f, i, f->width, f->width, &forced)) return -1;
-        int base, fraction, padding[4], horizontal, edge, margins[4];
-        bounds limits;
-        if (box_edges(f->layout, s, f->width, padding, &horizontal, &edge) ||
-            box_margins(f->layout, s, f->width, margins) ||
-            height_bounds(f->layout, s, f->child_height, edge, &limits) ||
-            column_basis(f, s, edge, margins, limits, line, remainder, &base, &fraction)) return -1;
-        item->first = f->layout->count;
-        if (block(f->layout, f->doc, i, f->x, f->width, f->y, &item->bottom,
-                  NULL, 0, f->width, f->child_height, forced, base, &item->box, NULL, f)) return -1;
-        item->after = f->layout->count;
-        if (finish_item(f, s, item->first)) return -1;
-        int inner = item->box.height - edge;
-        if (!s->min_height && (!s->clip_overflow || s->overflow_clip_only)) {
-            limits.min = item->box.natural_height;
-            if (has_height(s->height, f->child_height)) {
-                int specified;
-                if (resolved_height(f->layout, s, s->height, f->child_height, edge, &specified)) return -1;
-                if (s->border_box) specified = content_limit(specified, edge);
-                if (limits.min > specified) limits.min = specified;
-            }
-            if (limits.min > limits.max) limits.min = limits.max;
-            if (limits.min > inner) {
-                int delta = limits.min - inner;
-                if (stretch_row_item(f->layout, &item->box, delta) ||
-                    signed_coordinate(f->layout, (int64_t)item->bottom + delta, &item->bottom)) return -1;
-                inner = limits.min;
-            }
-        }
-        item->base = inner;
-        item->raw = item->box.raw_height;
-        item->limits = limits;
-        /* A content minimum can enlarge the item after measuring it.
-         * Only an unchanged percentage basis carries its fraction. */
-        if (inner != base) fraction = 0;
-        int advance, outer;
-        if (signed_coordinate(f->layout, (int64_t)item->bottom - f->y, &advance) ||
-            nonnegative_size(f->layout, (int64_t)item->box.width + margins[1] + margins[3], &outer)) return -1;
+        int fraction, advance, outer;
+        if (measure_column_item(f, container, i, line, remainder, item,
+                                &fraction, &advance, &outer)) return -1;
         if (!line || (style->flex_wrap && (definite || has_height(style->max_height, f->height_basis)) &&
                       exceeds_line(line, gap, advance, limit, remainder, fraction))) {
             remainder = 0;
