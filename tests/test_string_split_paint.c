@@ -20,7 +20,8 @@ static const char script_template[] =
     "function initial(){return saved.length===2 && saved[0]===document.getElementById('a') && "
     "saved[1]===document.getElementById('b') && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}"
     "function widen(){%s label.textContent=42;if(label.textContent!=='42')return false;"
-    "label.textContent='4'.concat(2);"
+    "label.textContent='4'.concat(2);let labelParts=[0,2];labelParts.fill(4,0,1);"
+    "label.textContent=labelParts.join('');"
     "let q=document.querySelectorAll('.wide');return q.length===2 && q[0]===saved[0] && q[1]===saved[1] && "
     "document.querySelectorAll('.initial').length===0 && label.textContent==='42';}"
     "function wide(){let q=document.querySelectorAll('.wide');return saved.length===2 && "
@@ -164,5 +165,9 @@ int main(void) {
                          "saved[1].className='item'.concat(' ','wide');",
         "saved[0].className='item'.concat(' ','initial');"
         "saved[1].className='item'.concat(' ','initial');");
+    run("array fill", "let p=Array(2);p.fill('wide');"
+                      "saved[0].className='item '+p[0];saved[1].className='item '+p[1];",
+        "let p=Array(2);p.fill('initial');"
+        "saved[0].className='item '+p[0];saved[1].className='item '+p[1];");
     return 0;
 }

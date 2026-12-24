@@ -286,7 +286,7 @@ static unsigned array_method_key(const js_string *key) {
         {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF},
         {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN},
         {"at", JS_INTRINSIC_ARRAY_AT}, {"reverse", JS_INTRINSIC_ARRAY_REVERSE},
-        {"concat", JS_INTRINSIC_ARRAY_CONCAT}
+        {"concat", JS_INTRINSIC_ARRAY_CONCAT}, {"fill", JS_INTRINSIC_ARRAY_FILL}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -787,12 +787,32 @@ static bool array_concat(program *p, js_value source, const js_value *args, size
     return ok;
 }
 
+/* Fill materializes holes and may partially mutate on interruption, just as
+ * other script writes survive an error. Each indexed write is budgeted. */
+static bool array_fill(program *p, js_value array, const js_value *args, size_t argc,
+                       size_t offset, js_value *out) {
+    uint32_t length = array.object->array_length, start = 0, end = length;
+    if (argc > 1 && !slice_index(p, args[1], length, offset, &start)) return false;
+    if (argc > 2 && args[2].kind != SB_SCRIPT_UNDEFINED &&
+        !slice_index(p, args[2], length, offset, &end)) return false;
+    js_value value = argc ? args[0] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    for (uint32_t i = start; i < end; ++i) {
+        if (!js_step(&p->s, offset)) return false;
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = i};
+        if (!js_write_computed(p, offset, array, key, value)) return false;
+    }
+    *out = array;
+    return true;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_FILL)
+        return array_fill(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_CONCAT)
         return array_concat(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_REVERSE)
@@ -899,6 +919,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "at")) method = JS_INTRINSIC_ARRAY_AT;
         else if (js_matches(p, key->offset, key->name.length, "reverse")) method = JS_INTRINSIC_ARRAY_REVERSE;
         else if (js_matches(p, key->offset, key->name.length, "concat")) method = JS_INTRINSIC_ARRAY_CONCAT;
+        else if (js_matches(p, key->offset, key->name.length, "fill")) method = JS_INTRINSIC_ARRAY_FILL;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
