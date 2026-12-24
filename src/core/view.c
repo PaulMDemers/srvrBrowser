@@ -288,6 +288,80 @@ static void publish_layout(sb_view *v, sb_layout next, bool check_visibility) {
     if (next.width) ++v->reflows;
 }
 
+/* Install a candidate layout for the pre-activation click. Keep the old
+ * styles and layout alive until default prevention is known. */
+int sb_checked_begin(sb_view *v, size_t target, sb_checked_transaction *tx) {
+    *tx = (sb_checked_transaction){.scratch = {.view = v}, .target = target};
+    if (!v->doc.has_checked) {
+        tx->old_checked = v->doc.nodes[target].checked;
+        v->doc.nodes[target].checked = !tx->old_checked;
+        return 0;
+    }
+    v->error = NULL;
+    if (v->doc.count > SIZE_MAX / sizeof(*v->doc.nodes))
+        return sb_fail(v, "document node array too large");
+    sb_document shadow = v->doc;
+    sb_layout next = {.arena.view = v, .width = v->layout.width, .zoom = v->layout.zoom};
+    shadow.nodes = sb_alloc(&tx->scratch, v->doc.count * sizeof(*shadow.nodes));
+    if (!shadow.nodes) goto fail;
+    memcpy(shadow.nodes, v->doc.nodes, v->doc.count * sizeof(*shadow.nodes));
+    tx->old_checked = shadow.nodes[target].checked;
+    shadow.nodes[target].checked = !tx->old_checked;
+    if (sb_style_for_viewport(&shadow, next.width, next.zoom) ||
+        (next.width && prepare_layout(&next, &shadow)) || v->error) goto fail;
+    tx->clear_selection = selection_hidden(v, &shadow) ||
+        v->layout.text_length != next.text_length ||
+        (next.text_length && memcmp(v->layout.plain_text, next.plain_text, next.text_length));
+    tx->previous = v->layout;
+    tx->old_nodes = shadow.nodes;
+    tx->old_has_checked = v->doc.has_checked;
+    tx->old_anchor = v->anchor;
+    tx->old_focus = v->focus;
+    if (tx->clear_selection) v->anchor = v->focus = 0;
+    for (size_t i = 0; i < v->doc.count; ++i) {
+        sb_style old = v->doc.nodes[i].style;
+        v->doc.nodes[i].style = shadow.nodes[i].style;
+        shadow.nodes[i].style = old;
+    }
+    v->doc.nodes[target].checked = !tx->old_checked;
+    v->doc.has_checked = shadow.has_checked;
+    v->layout = next;
+    tx->active = true;
+    return 0;
+fail:
+    sb_release(&next.arena);
+    sb_release(&tx->scratch);
+    return sb_fail(v, "checkbox style update failed");
+}
+
+void sb_checked_end(sb_view *v, sb_checked_transaction *tx, bool commit) {
+    if (!tx->active) {
+        if (!commit) v->doc.nodes[tx->target].checked = tx->old_checked;
+        return;
+    }
+    if (!commit) {
+        sb_release(&v->layout.ax.arena);
+        sb_release(&v->layout.arena);
+        v->layout = tx->previous;
+        for (size_t i = 0; i < v->doc.count; ++i)
+            v->doc.nodes[i].style = tx->old_nodes[i].style;
+        v->doc.nodes[tx->target].checked = tx->old_checked;
+        v->doc.has_checked = tx->old_has_checked;
+        if (tx->clear_selection) {
+            v->anchor = tx->old_anchor;
+            v->focus = tx->old_focus;
+        }
+    } else {
+        sb_release(&tx->previous.ax.arena);
+        sb_release(&tx->previous.arena);
+        v->pressed_button = 0;
+        if (v->focused && sb_view_focus_y(v, v->focused) < 0) sb_change_focus(v, 0);
+        sb_field_scroll(v);
+        if (v->layout.width) ++v->reflows;
+    }
+    sb_release(&tx->scratch);
+}
+
 /* A first assignment of "" creates the class attribute. Its reflected
  * string was already empty, but [class] and [class=""] now match. */
 static bool same_class(const sb_node *target, const char *classes, bool removed) {
@@ -381,6 +455,7 @@ int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_
         (next.width && prepare_layout(&next, &shadow)) || v->error) goto fail;
     memcpy(v->doc.nodes, shadow.nodes, v->doc.count * sizeof(*shadow.nodes));
     v->doc.has_media = shadow.has_media;
+    v->doc.has_checked = shadow.has_checked;
     sb_release(&scratch);
     sb_arena previous = v->replacements;
     v->replacements = replacements;
@@ -427,6 +502,7 @@ static int reflow(sb_view *v, int width, int zoom) {
     bool check_visibility = document == &shadow;
     if (check_visibility)
         for (size_t i = 0; i < v->doc.count; i++) v->doc.nodes[i].style = shadow.nodes[i].style;
+    if (check_visibility) v->doc.has_checked = shadow.has_checked;
     sb_release(&scratch);
     publish_layout(v, next, check_visibility);
     return 0;

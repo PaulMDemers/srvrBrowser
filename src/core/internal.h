@@ -238,7 +238,7 @@ typedef struct {
     sb_node *nodes;
     size_t count, capacity;
     const char *title;
-    int has_media;
+    int has_media, has_checked;
 } sb_document;
 
 /* Class writes do not alter descendants, link destinations or cached control
@@ -410,6 +410,18 @@ struct sb_view {
     int field_scroll;
     size_t anchor, focus;
 };
+
+typedef struct {
+    sb_arena scratch;
+    sb_layout previous;
+    sb_node *old_nodes;
+    size_t target;
+    size_t old_anchor, old_focus;
+    bool old_checked, old_has_checked, clear_selection, active;
+} sb_checked_transaction;
+
+int sb_checked_begin(sb_view *view, size_t target, sb_checked_transaction *transaction);
+void sb_checked_end(sb_view *view, sb_checked_transaction *transaction, bool commit);
 
 /* All allocation is zeroed, naturally aligned and released with the arena.
  * NULL on failure, view->error set. Strings are terminated by sb_copy. */

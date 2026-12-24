@@ -29,6 +29,7 @@ enum {
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
+    TERM_CHECKED,
     TERM_READ_ONLY, TERM_READ_WRITE, TERM_DEFINED,
     TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
@@ -3318,6 +3319,16 @@ static int list_kind(unsigned char kind) {
     return kind == TERM_IS || kind == TERM_WHERE || kind == TERM_NOT ||
            kind == TERM_HAS || filtered_kind(kind);
 }
+static bool selector_has_checked(const selector *sel) {
+    for (int i = 0; i < sel->term_count; ++i) {
+        const term *t = &sel->terms[i];
+        if (t->kind == TERM_CHECKED) return true;
+        if (list_kind(t->kind))
+            for (const logical_branch *b = t->list->branches; b; b = b->next)
+                if (selector_has_checked(&b->sel)) return true;
+    }
+    return false;
+}
 static relation_kind combinator(char c) {
     return c == '>' ? REL_CHILD : c == '+' ? REL_ADJACENT :
            c == '~' ? REL_SUBSEQUENT : REL_DESCENDANT;
@@ -3480,6 +3491,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                 static const struct { const char *name; unsigned char kind; } pseudos[] = {
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED}, {"lang", TERM_LANG},
                     {"enabled", TERM_ENABLED}, {"disabled", TERM_DISABLED},
+                    {"checked", TERM_CHECKED},
                     {"required", TERM_REQUIRED}, {"optional", TERM_OPTIONAL},
                     {"read-only", TERM_READ_ONLY}, {"read-write", TERM_READ_WRITE},
                     {"defined", TERM_DEFINED},
@@ -3778,6 +3790,8 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         int selector_count = parse_group(a, prelude, selectors, false);
         if (selector_count < 0) return -1;
         if (selector_count) {
+            for (int j = 0; j < selector_count; ++j)
+                if (selector_has_checked(&selectors[j])) doc->has_checked = 1;
             comments(open + 1);
             decl *ds = declarations(a, open + 1, &failed);
             if (failed)
@@ -4179,6 +4193,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
         case TERM_LANG: matched = language_matches(view, budget, state, index, t); break;
+        case TERM_CHECKED: matched = node->checkbox && node->checked; break;
         case TERM_ENABLED: case TERM_DISABLED: {
             int disabled = disabled_state(view, budget, state, index);
             if (disabled < 0) return -1;
@@ -5465,6 +5480,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     int result = -1;
     selector_state state = {0};
     doc->has_media = 0;
+    doc->has_checked = 0;
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
         char *sheet;
