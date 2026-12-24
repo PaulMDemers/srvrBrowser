@@ -173,8 +173,41 @@ static void cyclic_ranges(void) {
     }
     sb_view_destroy(view);
 }
+static void intrinsic_ranges(void) {
+    static const struct {
+        const char *range;
+        int minimum, maximum;
+    } cases[] = {
+        {"minmax(20%,30px)", 44, 50},
+        {"minmax(10px,50%)", 30, 44},
+        {"minmax(20%,50%)", 44, 44},
+        {"minmax(100%,10px)", 30, 30},
+        {"50%", 44, 44},
+        {"0%", 44, 44}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        for (int max = 0; max <= 1; ++max) {
+            char html[512];
+            int n = snprintf(html, sizeof html,
+                "<div id=g style='display:grid;width:%s-content;grid-template-columns:%s 20px;"
+                "grid-template-rows:10px;background:red'>"
+                "<div id=a style='background:blue'><div style='width:24px;height:5px'></div></div>"
+                "<div id=b style='background:green'></div></div>",
+                max ? "max" : "min", cases[i].range);
+            assert(n > 0 && (size_t)n < sizeof html);
+            sb_view *view = page(html);
+            for (int zoom = 1; zoom <= 2; ++zoom) {
+                assert(!sb_view_set_zoom(view, zoom * 100));
+                int width = max ? cases[i].maximum : cases[i].minimum;
+                assert(fill(view, "g")->w == width * zoom && fill(view, "b")->w == 20 * zoom);
+                assert(fill(view, "a")->w == fill(view, "b")->x);
+            }
+            sb_view_destroy(view);
+        }
+    }
+}
 int main(void) {
     definite_tracks(); empty_max_content(); max_content_flex_item(); flex_automatic_minimum();
-    max_height_versus_height(); cyclic_ranges();
+    max_height_versus_height(); cyclic_ranges(); intrinsic_ranges();
     puts("grid fixed minmax geometry passed"); return 0;
 }

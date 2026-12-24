@@ -3130,6 +3130,11 @@ static bool grid_content_track(int value) {
     return value == SB_GRID_MIN_CONTENT || value == SB_GRID_MAX_CONTENT;
 }
 
+static bool grid_cyclic_percentage(int track, int minimum) {
+    return minimum != SB_GRID_FIT && !flexible_track(track) &&
+           (track >= SB_GRID_PERCENT || minimum >= SB_GRID_PERCENT);
+}
+
 static bool grid_auto_floor(int track, int minimum) {
     return minimum == SB_GRID_AUTO || (!minimum && flexible_track(track));
 }
@@ -4866,6 +4871,8 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
                              bool numbered, const grid_cell *cells) {
     const sb_style *s = &container->style;
     bool needs_bases = false;
+    bool intrinsic_columns = intrinsic_width(s) || s->fit_content_width ||
+                             (!s->width && (s->display == SB_INLINE_BLOCK || s->float_side));
     for (int i = 0; i < axis->count; ++i) {
         int value = grid_track_value(i - axis->leading, s->grid_columns, s->grid_count,
                                      s->grid_auto_columns, s->grid_auto_column_count);
@@ -4895,7 +4902,8 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
     if (axis->auto_floor) needs_bases = true;
     for (int i = 0; i < s->grid_count; ++i)
         if (s->grid_columns[i] == SB_GRID_AUTO || grid_content_track(s->grid_column_min[i]) ||
-            grid_content_track(s->grid_columns[i]) || s->grid_column_min[i] == SB_GRID_FIT)
+            grid_content_track(s->grid_columns[i]) || s->grid_column_min[i] == SB_GRID_FIT ||
+            (intrinsic_columns && grid_cyclic_percentage(s->grid_columns[i], s->grid_column_min[i])))
             needs_bases = true;
     if (!needs_bases) return 0;
     size_t ordinal = 0;
@@ -4958,7 +4966,7 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         bool auto_floor = axis->auto_floor && track >= 0 && track < s->grid_count &&
                         grid_auto_floor(s->grid_columns[track], track_min);
         if (span == 1 && !content_track && track_min != SB_GRID_FIT && !auto_floor &&
-            track_max != SB_GRID_AUTO) continue;
+            track_max != SB_GRID_AUTO && !(intrinsic_columns && grid_cyclic_percentage(track_max, track_min))) continue;
         if (auto_floor) {
             int minimum = 0, maximum = 0, padding[4], margins[4], edge, vertical;
             bounds limits;
@@ -5160,8 +5168,8 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
     for (i = 0; i < style->grid_row_count; ++i)
         if (style->grid_rows[i] == SB_GRID_AUTO || grid_content_track(style->grid_row_min[i]) ||
             grid_content_track(style->grid_rows[i]) || style->grid_row_min[i] == SB_GRID_FIT ||
-            (f->child_height < 0 && style->grid_row_min[i] && !flexible_track(style->grid_rows[i]) &&
-             (style->grid_rows[i] >= SB_GRID_PERCENT || style->grid_row_min[i] >= SB_GRID_PERCENT)))
+            (f->child_height < 0 && style->grid_row_min[i] &&
+             grid_cyclic_percentage(style->grid_rows[i], style->grid_row_min[i])))
             plan->content_rows = true;
     numbered = numbered && children_count;
     /* Retain assigned lines when implicit rows need content measurement. */
@@ -5229,22 +5237,34 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
 /* CSS Grid 5.2. For fixed tracks and measured auto columns,
  * both intrinsic sizes exclude alignment and cyclic gaps. Pass zero
  * free space for min-content, unlimited space for max-content.
- * Leave the existing available-width fallback for flexible and percentage
- * tracks until their intrinsic contributions can be measured. */
+ * Explicit percentage tracks and percentage bounds of minmax() act as
+ * auto in this pass only. Flexible tracks keep the available-width fallback. */
 static int grid_intrinsic_width(sb_layout *l, const sb_style *s, grid_axis *axis, bool maximum, int *width) {
     if (!axis->count) { *width = 0; return 0; }
+    grid_axis intrinsic = *axis;
+    int32_t tracks[SB_GRID_COLUMNS], minima[SB_GRID_COLUMNS];
     for (int i = 0; i < axis->count; ++i) {
         int track = i - axis->leading;
         if (track >= 0 && track < s->grid_count) {
-            if (s->grid_columns[track] >= 0 && s->grid_column_min[track] != SB_GRID_FIT) return 0;
+            int high = s->grid_columns[track], low = s->grid_column_min[track];
+            if (grid_cyclic_percentage(high, low)) {
+                if (low >= SB_GRID_PERCENT) {
+                    low = SB_GRID_AUTO;
+                    intrinsic.auto_floor = true;
+                }
+                if (high >= SB_GRID_PERCENT)
+                    high = !low || low == SB_GRID_AUTO ? SB_GRID_AUTO : SB_GRID_MAX_CONTENT;
+            } else if (high >= 0 && low != SB_GRID_FIT) return 0;
+            tracks[track] = high;
+            minima[track] = low;
         } else if (s->grid_auto_column_count &&
                    grid_pattern(track, s->grid_count, s->grid_auto_columns, s->grid_auto_column_count) >= 0)
             return 0;
     }
     int64_t gap = gap_exact(l, s->gap, s->gap_percent, 0);
-    if (grid_tracks(l, axis, s->grid_columns, s->grid_column_min, s->grid_count, maximum ? -1 : 0, gap,
+    if (grid_tracks(l, &intrinsic, tracks, minima, s->grid_count, maximum ? -1 : 0, gap,
                     SB_JUSTIFY_START, s->grid_auto_columns, s->grid_auto_column_count, NULL)) return -1;
-    *width = axis->extent;
+    *width = intrinsic.extent;
     return 0;
 }
 
