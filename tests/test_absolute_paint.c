@@ -5,9 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Absolute CSS lengths round to whole CSS pixels before zoom. The box has
- * 96x16 content, 1px padding and border, and a 3px gap. Its red and blue
- * items have 38x11 and 16x12 content; the green absolute link is 24x8. */
+/* Most absolute CSS lengths round before zoom. The flex gap retains its
+ * 2.5px value: it paints as 3px at 100% and 5px at 200%. The box has
+ * 96x16 content, 1px padding and border. Its red and blue items have 38x11
+ * and 16x12 content; the green absolute link is 24x8. */
 static const char geometry[] =
     "<style>body{margin:0;background:white}"
     ".outer{position:relative;width:100px}.box{display:flex;width:1in;height:1pc;padding:1pt;"
@@ -32,14 +33,18 @@ static void geometry_check(int zoom, int scale) {
     struct desk_canvas canvas;
     assert(!desk_canvas_init_scaled(&canvas, pixels, width, height, stride, scale));
     assert(!sb_srvrui_paint(view, &canvas, (struct desk_rect){0, 0, width, height}, 0));
+    int second_start = 48 * zoom - (zoom == 2);
+    int second_end = second_start + 16 * zoom;
     for (int y = 0; y < height * scale; ++y) for (int x = 0; x < stride; ++x) {
-        int dx = x / scale / zoom, dy = y / scale / zoom;
+        int logical_x = x / scale;
+        int dx = logical_x / zoom, dy = y / scale / zoom;
         uint32_t expected = 0xffffff;
         if (x >= width * scale) expected = 0xaaaaaaaa;
         else if (dx < 100 && dy < 20) {
             expected = (dx == 0 || dx == 99 || dy == 0 || dy == 19) ? 0x111111 : 0xeeeeee;
             if (dx >= 6 && dx < 44 && dy >= 3 && dy < 14) expected = 0xaa0000;
-            if (dx >= 48 && dx < 64 && dy >= 2 && dy < 14) expected = 0x0000aa;
+            if (logical_x >= second_start && logical_x < second_end && dy >= 2 && dy < 14)
+                expected = 0x0000aa;
             if (dx >= 9 && dx < 33 && dy >= 5 && dy < 13) expected = 0x008800;
         }
         assert(pixels[(size_t)y * stride + x] == expected);
@@ -52,6 +57,11 @@ static void geometry_check(int zoom, int scale) {
         assert(hit && !strcmp(sb_view_link_href(view, hit), href[i]));
     }
     assert(!sb_view_link_at(view, 3 * zoom, 3 * zoom));
+    assert(!sb_view_link_at(view, second_start - 1, 3 * zoom));
+    size_t second = sb_view_link_at(view, second_start, 3 * zoom);
+    assert(second && !strcmp(sb_view_link_href(view, second), "second"));
+    assert(sb_view_link_at(view, second_end - 1, 3 * zoom) == second);
+    assert(!sb_view_link_at(view, second_end, 3 * zoom));
     free(pixels);
     sb_view_destroy(view);
 }
