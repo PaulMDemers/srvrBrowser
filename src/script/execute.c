@@ -1,4 +1,5 @@
 #include "program.h"
+#include <math.h>
 #include <stdlib.h>
 
 bool js_raise(js_state *s, sb_script_status status, size_t offset, const char *message) {
@@ -64,6 +65,28 @@ static bool invoke(program *p, const instruction *code) {
 
     if (callee.function == JS_INTRINSIC_FUNCTION) {
         js_value result;
+        if (callee.method == JS_INTRINSIC_ARRAY) {
+            bool length_only = code->argc == 1 && caller->stack[base + 1].kind == SB_SCRIPT_NUMBER;
+            double length = length_only ? caller->stack[base + 1].number : 0;
+            if (length_only && (!isfinite(length) || length < 0 || length > UINT32_MAX || trunc(length) != length))
+                return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid array length");
+            /* Put the new object on the active operand stack before any
+             * further allocations can trigger collection. */
+            if (!js_new_array(p, code->offset, &caller->stack[base])) return false;
+            js_value array = caller->stack[base];
+            if (length_only) {
+                if (!js_array_literal_length(p, array, (uint32_t)length, code->offset)) return false;
+            } else {
+                for (size_t i = 0; i < code->argc; ++i) {
+                    if (i >= UINT32_MAX) return js_fail(&p->s, SB_SCRIPT_LIMIT, code->offset, "too many array elements");
+                    if (!js_step(&p->s, code->offset)) return false;
+                    js_value key = {.kind = SB_SCRIPT_NUMBER, .number = (double)i};
+                    if (!js_write_computed(p, code->offset, array, key, caller->stack[base + 1 + i])) return false;
+                }
+            }
+            while (caller->top > base + 1) js_release(p, caller->stack[--caller->top]);
+            return true;
+        }
         if (callee.method == JS_INTRINSIC_IS_ARRAY) {
             bool array = code->argc && js_is_array(caller->stack[base + 1]);
             result = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
