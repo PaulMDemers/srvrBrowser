@@ -625,6 +625,15 @@ static tile_axis tile_geometry(unsigned mode, int64_t origin, int64_t area, int6
         axis.phase = gradient_axis(position, (area - length) * scale, zoom, scale);
         return axis;
     }
+    if (mode == SB_TILE_REPEAT) {
+        /* Keep the fractional physical-pixel phase, but fold its integer
+         * part into the origin so integral positions retain the fast path. */
+        axis.phase = gradient_axis(position, (area - length) * scale, zoom, scale);
+        int64_t whole = (int64_t)floor(axis.phase);
+        axis.origin = origin * scale + whole;
+        axis.phase -= whole;
+        return axis;
+    }
     if (mode == SB_TILE_SPACE) {
         int64_t count = area / length;
         if (count >= 2) {
@@ -647,7 +656,10 @@ static double tile_extent(tile_axis axis) {
 /* Physical pixel centers relative to the tile. A negative result or a
  * sample beyond the tile is a gap. Keep round periods fractional. */
 static double tile_sample(tile_axis axis, int at) {
-    if (axis.mode == SB_TILE_REPEAT) return gradient_offset(at, axis.origin, axis.length) + 0.5;
+    if (axis.mode == SB_TILE_REPEAT) {
+        double offset = fmod(at - axis.origin - axis.phase + 0.5, axis.length);
+        return offset < 0 ? offset + axis.length : offset;
+    }
     double offset = at - axis.origin - axis.phase + 0.5;
     if (axis.mode == SB_TILE_ROUND) {
         offset = fmod(offset, axis.spacing);
@@ -752,7 +764,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     }
     int64_t at = gradient_offset(g->vertical ? r.y : r.x, g->vertical ? ay.origin : ax.origin, period);
     uint32_t *first = canvas->pixels + (size_t)r.y * canvas->stride + r.x;
-    if (projected || g->translucent || style->background_repeat) {
+    if (projected || g->translucent || style->background_repeat || ax.phase || ay.phase) {
         double start = tile_sample(ax, r.x);
         for (int y = 0; y < r.h; ++y) {
             double v = tile_sample(ay, r.y + y);
@@ -796,7 +808,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                     row[x] = g->repeating ? gradient_average(g, stops, powers, stops[g->count - 1] - stops[0], backdrop)
                                           : gradient_stop(g->colors[g->count - 1], backdrop);
                 else row[x] = gradient_color(g, stops, powers, t, backdrop);
-                if (++u >= w) u = 0.5;
+                if (++u >= w) u -= w;
             }
         }
     } else if (g->vertical) {
