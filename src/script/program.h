@@ -61,6 +61,9 @@ typedef struct frame {
     js_value *stack;
     cell *locals;
     js_value completion;
+    bool array_for_each, waiting_callback;
+    uint32_t iteration_index, iteration_length;
+    size_t iteration_offset;
 } frame;
 
 typedef struct {
@@ -77,7 +80,8 @@ typedef struct {
 enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2, JS_INTRINSIC_ARRAY_PUSH = 3, JS_INTRINSIC_ARRAY_POP = 4, JS_INTRINSIC_ARRAY_INCLUDES = 5, JS_INTRINSIC_ARRAY_INDEX_OF = 6, JS_INTRINSIC_ARRAY_SLICE = 7, JS_INTRINSIC_ARRAY_JOIN = 8, JS_INTRINSIC_ARRAY_FROM = 9, JS_INTRINSIC_ARRAY_AT = 10, JS_INTRINSIC_ARRAY_REVERSE = 11, JS_INTRINSIC_ARRAY_CONCAT = 12, JS_INTRINSIC_STRING_AT = 13, JS_INTRINSIC_STRING_CODE_POINT_AT = 14, JS_INTRINSIC_STRING_STARTS_WITH = 15, JS_INTRINSIC_STRING_ENDS_WITH = 16, JS_INTRINSIC_STRING_INCLUDES = 17, JS_INTRINSIC_STRING_INDEX_OF = 18, JS_INTRINSIC_STRING_LAST_INDEX_OF = 19, JS_INTRINSIC_STRING_SLICE = 20, JS_INTRINSIC_STRING_SUBSTRING = 21, JS_INTRINSIC_STRING_CHAR_AT = 22, JS_INTRINSIC_STRING_CHAR_CODE_AT = 23, JS_INTRINSIC_STRING_SPLIT = 24, JS_INTRINSIC_STRING_TRIM = 25, JS_INTRINSIC_STRING_TRIM_START = 26, JS_INTRINSIC_STRING_TRIM_END = 27, JS_INTRINSIC_STRING_REPLACE = 28, JS_INTRINSIC_STRING_REPLACE_ALL = 29, JS_INTRINSIC_STRING_PAD_START = 30, JS_INTRINSIC_STRING_PAD_END = 31, JS_INTRINSIC_STRING_CONCAT = 32, JS_INTRINSIC_ARRAY_FILL = 33, JS_INTRINSIC_ARRAY_LAST_INDEX_OF = 34, JS_INTRINSIC_STRING_REPEAT = 35, JS_INTRINSIC_ARRAY_TO_REVERSED = 36, JS_INTRINSIC_ARRAY_WITH = 37, JS_INTRINSIC_ARRAY_COPY_WITHIN = 38, JS_INTRINSIC_STRING_IS_WELL_FORMED = 39, JS_INTRINSIC_STRING_TO_WELL_FORMED = 40, JS_INTRINSIC_ARRAY_SHIFT = 41 };
 enum { JS_INTRINSIC_ARRAY_UNSHIFT = 42, JS_INTRINSIC_ARRAY_TO_SPLICED = 43, JS_INTRINSIC_ARRAY_SPLICE = 44,
        JS_INTRINSIC_ARRAY_FLAT = 45, JS_INTRINSIC_ARRAY_TO_SORTED = 46,
-       JS_INTRINSIC_ARRAY_SORT = 47, JS_INTRINSIC_STRING_SUBSTR = 48 };
+       JS_INTRINSIC_ARRAY_SORT = 47, JS_INTRINSIC_STRING_SUBSTR = 48,
+       JS_INTRINSIC_ARRAY_FOR_EACH = 49 };
 
 typedef struct program program;
 typedef struct js_host {
@@ -146,6 +150,9 @@ void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
 bool js_new_array(program *p, size_t offset, js_value *out);
 bool js_is_array(js_value value);
+uint32_t js_array_length(js_value value);
+bool js_array_own_index(program *p, js_value array, uint32_t index, size_t offset,
+                        bool *present, js_value *out);
 bool js_iteration_next(program *p, js_value source, uint32_t *index, size_t offset, bool *has, js_value *out);
 bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc, size_t offset, js_value *out);

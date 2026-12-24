@@ -45,6 +45,7 @@ bool js_new_array(program *p, size_t offset, js_value *out) {
 bool js_is_array(js_value value) {
     return value.kind == SB_SCRIPT_OBJECT && value.object && !value.object->host_id && value.object->array;
 }
+uint32_t js_array_length(js_value value) { return value.object->array_length; }
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset) {
     if (value.kind != SB_SCRIPT_OBJECT || !value.object || !value.object->array || length > UINT32_MAX)
         return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid array literal");
@@ -181,6 +182,22 @@ static bool stored_array_index(program *p, const property *field, uint32_t *inde
     for (size_t i = 0; i < field->length; ++i) units[i] = (unsigned char)key[i];
     return array_index(units, field->length, index);
 }
+/* The caller roots the array. Return a retained value only for a present
+ * own indexed slot; this distinguishes holes from explicit undefined. */
+bool js_array_own_index(program *p, js_value array, uint32_t at, size_t offset,
+                        bool *present, js_value *out) {
+    *present = false;
+    for (property *field = array.object->fields; field; field = field->next) {
+        uint32_t index;
+        if (!js_step(&p->s, offset)) return false;
+        if (stored_array_index(p, field, &index) && index == at) {
+            *present = true;
+            *out = js_retain(field->value);
+            break;
+        }
+    }
+    return true;
+}
 static bool set_array_length(program *p, js_object *object, js_value value, size_t offset) {
     double number;
     switch (value.kind) {
@@ -292,7 +309,7 @@ static unsigned array_method_key(const js_string *key) {
         {"shift", JS_INTRINSIC_ARRAY_SHIFT}, {"unshift", JS_INTRINSIC_ARRAY_UNSHIFT},
         {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}, {"splice", JS_INTRINSIC_ARRAY_SPLICE},
         {"flat", JS_INTRINSIC_ARRAY_FLAT}, {"toSorted", JS_INTRINSIC_ARRAY_TO_SORTED},
-        {"sort", JS_INTRINSIC_ARRAY_SORT}
+        {"sort", JS_INTRINSIC_ARRAY_SORT}, {"forEach", JS_INTRINSIC_ARRAY_FOR_EACH}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -1457,6 +1474,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "flat")) method = JS_INTRINSIC_ARRAY_FLAT;
         else if (js_matches(p, key->offset, key->name.length, "toSorted")) method = JS_INTRINSIC_ARRAY_TO_SORTED;
         else if (js_matches(p, key->offset, key->name.length, "sort")) method = JS_INTRINSIC_ARRAY_SORT;
+        else if (js_matches(p, key->offset, key->name.length, "forEach")) method = JS_INTRINSIC_ARRAY_FOR_EACH;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

@@ -65,6 +65,31 @@ static bool invoke(program *p, const instruction *code) {
 
     if (callee.function == JS_INTRINSIC_FUNCTION) {
         js_value result;
+        if (callee.method == JS_INTRINSIC_ARRAY_FOR_EACH) {
+            js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
+            if (!callee.object_receiver || !js_is_array(array))
+                return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid array receiver");
+            if (!code->argc || caller->stack[base + 1].kind != SB_SCRIPT_FUNCTION)
+                return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "callback is not callable");
+            if (code->argc > 1 && caller->stack[base + 2].kind != SB_SCRIPT_UNDEFINED)
+                return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported callback thisArg");
+            /* A tagged frame is both a GC root and a continuation; callbacks
+             * run in the main VM loop and unwind through ordinary frames. */
+            frame *f = js_reserve(p, 1, sizeof(*f), code->offset);
+            if (!f) return false;
+            *f = (frame){.caller = caller, .depth = caller->depth + 1,
+                         .frame_bytes = sizeof(*f), .array_for_each = true,
+                         .iteration_length = js_array_length(array), .iteration_offset = code->offset};
+            p->active = f;
+            f->stack = js_reserve(p, 6, sizeof(*f->stack), code->offset);
+            if (!f->stack) return false;
+            f->frame_bytes += 6 * sizeof(*f->stack);
+            f->stack[0] = array;
+            f->stack[1] = js_retain(caller->stack[base + 1]);
+            f->top = 2;
+            while (caller->top > base) js_release(p, caller->stack[--caller->top]);
+            return true;
+        }
         if (callee.method == JS_INTRINSIC_ARRAY) {
             bool length_only = code->argc == 1 && caller->stack[base + 1].kind == SB_SCRIPT_NUMBER;
             double length = length_only ? caller->stack[base + 1].number : 0;
@@ -233,8 +258,37 @@ static bool needs_conversion(js_value value) {
 }
 
 static bool execute(program *p) {
-    while (p->active->pc < p->count) {
+    while (p->active->array_for_each || p->active->pc < p->count) {
         frame *f = p->active;
+        if (f->array_for_each) {
+            size_t offset = f->iteration_offset;
+            if (!js_step(&p->s, offset)) return false;
+            if (f->waiting_callback) {
+                js_release(p, f->stack[--f->top]);
+                f->waiting_callback = false;
+            }
+            if (f->iteration_index == f->iteration_length) {
+                pop_frame(p);
+                p->active->stack[p->active->top++] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+                continue;
+            }
+            uint32_t index = f->iteration_index++;
+            bool present;
+            js_value value = {0};
+            if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
+            if (!present) continue;
+            /* Slots 0-1 keep the receiver and callback alive. Slots 2-5
+             * form an ordinary call: function, value, index, receiver. */
+            f->stack[2] = js_retain(f->stack[1]);
+            f->stack[3] = value;
+            f->stack[4] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
+            f->stack[5] = js_retain(f->stack[0]);
+            f->top = 6;
+            f->waiting_callback = true;
+            instruction call = {.op = CALL, .offset = offset, .argc = 3};
+            if (!invoke(p, &call)) return false;
+            continue;
+        }
         js_value *stack = f->stack;
         instruction *code = &p->code[f->pc++];
         if (!js_step(&p->s, code->offset)) return false;
