@@ -3224,10 +3224,10 @@ static bool grid_auto_unit(int start, int end, unsigned negative) {
     return !(negative & 3) && (start == 0 || start == -1) && (end == 0 || end == -1);
 }
 
-/* Grid 8.5, steps 1 and 4. For row flow, place unit items with both
- * axes definite before scanning auto-row items, which can have a definite
- * column. Explicit cells may overlap; an auto-row item skips occupied cells.
- * Keep the matrix bounded and leave other placement to existing paths. */
+/* Grid 8.5, steps 1, 2 and 4. For row flow, reserve definite cells,
+ * place row-locked items, then scan auto-row items. Explicit cells may
+ * overlap; automatic placement skips occupied cells. Keep the matrix
+ * bounded and leave other placement to existing paths. */
 static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
                             grid_range *columns, grid_range *rows, grid_cell **out) {
     enum { MIXED_COLUMNS = 8, MIXED_ROWS = 256 };
@@ -3238,7 +3238,7 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     grid_cell *cells = sb_alloc(&f->layout->arena, count * sizeof(*cells));
     if (!cells) return -1;
     grid_range x_extent = *columns, y_extent = *rows;
-    bool has_auto = false, has_fixed = false;
+    bool has_auto = false, has_fixed = false, has_row = false, has_column = false;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
         const sb_node *n = &f->doc->nodes[item_node(f, pos)];
@@ -3257,8 +3257,17 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
                                  grid->grid_count, &x) || x.first < 0 ||
                 x.limit != x.first + 1 || x.limit > MIXED_COLUMNS) return 0;
             *cell = (grid_cell){INT_MIN, x.first};
-            has_auto = true;
+            has_auto = has_column = true;
             if (x.limit > x_extent.limit) x_extent.limit = x.limit;
+            continue;
+        }
+        if (grid_auto_unit(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2)) {
+            if (!grid_line_range(s->grid_row_start, s->grid_row_end, s->grid_negative,
+                                 grid->grid_row_count, &y) || y.first < 0 ||
+                y.limit != y.first + 1 || y.limit > MIXED_ROWS) return 0;
+            *cell = (grid_cell){y.first, INT_MIN};
+            has_row = true;
+            if (y.limit > y_extent.limit) y_extent.limit = y.limit;
             continue;
         }
         if (!grid_ranges(grid, s, &x, &y) || x.first < 0 || y.first < 0 ||
@@ -3269,10 +3278,25 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         if (x.limit > x_extent.limit) x_extent.limit = x.limit;
         if (y.limit > y_extent.limit) y_extent.limit = y.limit;
     }
-    if (!has_auto || !has_fixed || !x_extent.limit) return 0;
-    unsigned char occupied[MIXED_ROWS] = {0};
+    if ((!has_auto && !has_row) || (!has_fixed && !(has_row && has_column)) || !x_extent.limit) return 0;
+    unsigned char occupied[MIXED_ROWS] = {0}, next[MIXED_ROWS] = {0};
     for (size_t i = 0; i < count; ++i)
-        if (cells[i].line != INT_MIN) occupied[cells[i].line] |= (unsigned char)(1u << cells[i].slot);
+        if (cells[i].line != INT_MIN && cells[i].slot != INT_MIN)
+            occupied[cells[i].line] |= (unsigned char)(1u << cells[i].slot);
+    /* Row-locked items are placed before the auto-row cursor, in
+     * order-modified document order. Add implicit columns as required. */
+    for (size_t i = 0; i < count; ++i) {
+        if (cells[i].line == INT_MIN || cells[i].slot != INT_MIN) continue;
+        int row = cells[i].line, col = grid->grid_dense ? 0 : next[row];
+        while (col < x_extent.limit && (occupied[row] & (1u << col))) ++col;
+        if (col == x_extent.limit) {
+            if (col >= MIXED_COLUMNS) return 0;
+            ++x_extent.limit;
+        }
+        cells[i].slot = col;
+        occupied[row] |= (unsigned char)(1u << col);
+        next[row] = (unsigned char)(col + 1);
+    }
     int row = 0, col = 0;
     for (size_t i = 0; i < count; ++i) {
         if (cells[i].line != INT_MIN) continue;

@@ -177,9 +177,86 @@ static void slot_skips_reserved(int dense) {
     sb_view_destroy(view);
 }
 
+/* Step 2 grows the implicit column range for row-locked items before
+ * the auto-row cursor runs across all four unit-placement kinds. */
+static void all_kinds(int dense) {
+    char html[1536];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px;"
+        "grid-auto-columns:10px;grid-auto-flow:%s;row-gap:2px;background:red}"
+        "#g>div{height:10px;background:blue}</style><div id=g>"
+        "<div id=a></div><div id=b style='grid-row:1'></div>"
+        "<div id=c style='grid-row:1;grid-column:1'></div><div id=d style='grid-row:1'></div>"
+        "<div id=e style='grid-column:3'></div><div id=f></div>"
+        "<div id=g2 style='grid-row:2;grid-column:2'></div>"
+        "<div id=h style='grid-column:1'></div><div id=i></div></div>",
+        dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int x[] = {0,10,0,20,20,0,10,0,10};
+    const int sparse[] = {12,0,0,0,12,24,12,36,36}, packed[] = {12,0,0,0,12,24,12,36,24};
+    const char *ids[] = {"a","b","c","d","e","f","g2","h","i"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->w == 30 * z);
+        for (int j = 0; j < 9; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int y = dense ? packed[j] : sparse[j];
+            if (box->x != x[j] * z || box->y != y * z)
+                fprintf(stderr,"all kinds %s dense %d z %d: %d,%d expected %d,%d\n",
+                        ids[j],dense,z,box->x,box->y,x[j] * z,y * z);
+            assert(box->x == x[j] * z && box->y == y * z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_locks_without_definite(int dense) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px;"
+        "grid-auto-flow:%s;row-gap:2px;background:red}#g>div{height:10px;background:blue}</style>"
+        "<div id=g><div id=a style='grid-row:1'></div><div id=b style='grid-column:2'></div>"
+        "<div id=c></div></div>", dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"a")->x == 0 && fill(view,"a")->y == 0);
+        assert(fill(view,"b")->x == 10 * z && fill(view,"b")->y == 0);
+        assert(fill(view,"c")->x == 0 && fill(view,"c")->y == 12 * z);
+    }
+    sb_view_destroy(view);
+}
+
+static void eight_columns(void) {
+    const char html[] =
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px;"
+        "grid-auto-columns:10px;row-gap:2px;background:red}#g>div{height:10px;background:blue}</style>"
+        "<div id=g><div id=auto></div><div id=fixed style='grid-row:1;grid-column:1'></div>"
+        "<div style='grid-row:1'></div><div style='grid-row:1'></div><div style='grid-row:1'></div>"
+        "<div style='grid-row:1'></div><div style='grid-row:1'></div><div style='grid-row:1'></div>"
+        "<div id=last style='grid-row:1'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->w == 80 * z && fill(view,"last")->x == 70 * z && fill(view,"last")->y == 0);
+        assert(fill(view,"auto")->x == 0 && fill(view,"auto")->y == 12 * z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    eight_columns();
+    mixed_locks_without_definite(0);
+    mixed_locks_without_definite(1);
+    all_kinds(0);
+    all_kinds(1);
     slot_skips_reserved(0);
     slot_skips_reserved(1);
     slot_and_definite(0);
