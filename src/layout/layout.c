@@ -3808,9 +3808,11 @@ static int measure_column_item(flow *f, const sb_node *container, size_t node,
         const sb_node *n = &f->doc->nodes[node];
         if (s->ratio_width && !s->width && s->height > 0 && !n->first &&
             strcmp(n->tag, "img") && !sb_control_node(n) &&
-            s->min_width > 0 && s->min_width < SB_WIDTH_CH) {
+            (s->min_width >= 0 || s->min_width == INT_MIN) && s->min_width < SB_WIDTH_CH) {
             bounds cross;
             int transferred;
+            /* For border-box ratios, zero cross content still includes its
+             * padding and borders when transferred to the main axis. */
             if (width_bounds(f->layout, s, f->width, horizontal, &cross) ||
                 aspect_transfer(f->layout, s, true, cross.min, horizontal, edge, &transferred)) return -1;
             if (limits.min < transferred) limits.min = transferred;
