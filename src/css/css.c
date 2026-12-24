@@ -160,6 +160,7 @@ enum {
     PADDING_SHORTHAND,
     PADDING_INLINE_SHORTHAND, PADDING_BLOCK_SHORTHAND,
     INSET_SHORTHAND,
+    INSET_INLINE_SHORTHAND, INSET_BLOCK_SHORTHAND,
     BORDER_SHORTHAND,
     BORDER_TOP, BORDER_RIGHT, BORDER_BOTTOM, BORDER_LEFT,
     BORDER_WIDTH_ALL, BORDER_STYLE_ALL, BORDER_COLOR_ALL,
@@ -1597,6 +1598,12 @@ static int property(const char *s) {
                  {"float", FLOAT},
                  {"clear", CLEAR},
                  {"inset", INSET_SHORTHAND},
+                 {"inset-inline", INSET_INLINE_SHORTHAND},
+                 {"inset-block", INSET_BLOCK_SHORTHAND},
+                 {"inset-inline-start", INSET_LEFT},
+                 {"inset-inline-end", INSET_RIGHT},
+                 {"inset-block-start", INSET_TOP},
+                 {"inset-block-end", INSET_BOTTOM},
                  {"top", INSET_TOP},
                  {"right", INSET_RIGHT},
                  {"bottom", INSET_BOTTOM},
@@ -2024,9 +2031,11 @@ static bool logical_edges(int shorthand, int *start, int *end, uint8_t *axis) {
     switch (shorthand) {
     case MARGIN_INLINE_SHORTHAND: case MARGIN_BLOCK_SHORTHAND: first = MARGIN_TOP; break;
     case PADDING_INLINE_SHORTHAND: case PADDING_BLOCK_SHORTHAND: first = PADDING_TOP; break;
+    case INSET_INLINE_SHORTHAND: case INSET_BLOCK_SHORTHAND: first = INSET_TOP; break;
     default: return false;
     }
-    bool in_line = shorthand == MARGIN_INLINE_SHORTHAND || shorthand == PADDING_INLINE_SHORTHAND;
+    bool in_line = shorthand == MARGIN_INLINE_SHORTHAND || shorthand == PADDING_INLINE_SHORTHAND ||
+                   shorthand == INSET_INLINE_SHORTHAND;
     *start = first + (in_line ? 3 : 0);
     *end = first + (in_line ? 1 : 2);
     *axis = in_line ? PENDING_LOGICAL_INLINE : PENDING_LOGICAL_BLOCK;
@@ -3165,7 +3174,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         if (set_pending(a, &first, properties[i], imp, v, true)) { *failed = 1; break; }
                 }
             } else if ((p == MARGIN_INLINE_SHORTHAND || p == MARGIN_BLOCK_SHORTHAND ||
-                        p == PADDING_INLINE_SHORTHAND || p == PADDING_BLOCK_SHORTHAND) && contains_var(v)) {
+                        p == PADDING_INLINE_SHORTHAND || p == PADDING_BLOCK_SHORTHAND ||
+                        p == INSET_INLINE_SHORTHAND || p == INSET_BLOCK_SHORTHAND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 int start, end;
                 uint8_t axis;
@@ -3223,6 +3233,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
             else if ((p == MARGIN_SHORTHAND || p == MARGIN_INLINE_SHORTHAND ||
                  p == MARGIN_BLOCK_SHORTHAND || p == PADDING_SHORTHAND ||
                  p == PADDING_INLINE_SHORTHAND || p == PADDING_BLOCK_SHORTHAND || p == INSET_SHORTHAND ||
+                 p == INSET_INLINE_SHORTHAND || p == INSET_BLOCK_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
                  p == FLEX_FLOW || p == FLEX_SHORTHAND ||
                  p == OBJECT_POSITION ||
@@ -5059,7 +5070,8 @@ static int pending_spacing_value(int property, char *text, uint8_t shorthand, in
     if (!count) return 0;
     if (shorthand == PENDING_LOGICAL_INLINE || shorthand == PENDING_LOGICAL_BLOCK) {
         if (!logical_edge_values(property, tokens, count, values)) return 0;
-        int first = property >= MARGIN_TOP && property <= MARGIN_LEFT ? MARGIN_TOP : PADDING_TOP;
+        int first = property >= MARGIN_TOP && property <= MARGIN_LEFT ? MARGIN_TOP :
+                    inset_property(property) ? INSET_TOP : PADDING_TOP;
         int start = first + (shorthand == PENDING_LOGICAL_INLINE ? 3 : 0);
         *out = values[property == start ? 0 : 1];
         return 1;
