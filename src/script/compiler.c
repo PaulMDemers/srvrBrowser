@@ -67,6 +67,19 @@ static bool property_name(program *p) {
            !js_matches(p, p->current.offset, p->current.length, "__proto__");
 }
 
+/* After a dot ECMAScript accepts IdentifierName, including keywords. Keep
+ * restricted prototype access and identifier declarations unchanged. */
+static bool dot_property_name(program *p) {
+    switch (p->current.kind) {
+        case JS_NAME: return !js_matches(p, p->current.offset, p->current.length, "__proto__");
+        case JS_RESERVED: case JS_LET: case JS_CONST: case JS_TRUE: case JS_FALSE: case JS_NULL:
+        case JS_IF: case JS_ELSE: case JS_WHILE: case JS_FOR: case JS_DO: case JS_BREAK:
+        case JS_CONTINUE: case JS_FUNCTION: case JS_RETURN: case JS_TRY: case JS_CATCH:
+        case JS_THROW: case JS_TYPEOF: case JS_VOID: return true;
+        default: return false;
+    }
+}
+
 static bool object_literal(program *p, size_t depth) {
     if (!emit(p, (instruction){.op = NEW_OBJECT, .offset = p->current.offset}) || !next(p))
         return false;
@@ -313,7 +326,7 @@ static bool expression(program *p, int minimum, size_t depth) {
             if (!emit(p, (instruction){.op = READ_COMPUTED, .offset = offset, .token = p->current.kind})) return false;
         } else {
             if (!next(p)) return false;
-            if (!property_name(p)) return syntax(p, "expected supported property name");
+            if (!dot_property_name(p)) return syntax(p, "expected supported property name");
             js_token key = p->current;
             if (!next(p)) return false;
             if (minimum == PREC_ASSIGN &&

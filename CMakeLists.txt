@@ -42,7 +42,7 @@ if(SB_SCRIPT_ONLY OR BUILD_TESTING)
         target_link_libraries(test_units PRIVATE srvr_browser_script)
         add_executable(test_script tests/test_script.c)
         target_link_libraries(test_script PRIVATE srvr_browser_script)
-        set(standalone_tests script_range script_array script_array_methods script_array_search
+        set(standalone_tests script_identifier_name script_range script_array script_array_methods script_array_search
             script_array_constructor script_array_slice script_array_join
             script_array_from_string script_array_at script_array_reverse script_array_to_reversed
             script_array_concat script_array_fill script_array_last_index

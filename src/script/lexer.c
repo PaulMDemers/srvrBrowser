@@ -350,7 +350,7 @@ bool js_next(js_state *s, js_token *out) {
         else if (word_is(word, n, "throw")) out->kind = JS_THROW;
         else if (word_is(word, n, "typeof")) out->kind = JS_TYPEOF;
         else if (word_is(word, n, "void")) out->kind = JS_VOID;
-        else if (reserved(word, n)) return js_fail(s, SB_SCRIPT_SYNTAX, start, "reserved word");
+        else if (reserved(word, n)) out->kind = JS_RESERVED;
         else out->kind = JS_NAME;
     } else if (digit(c) || (c == '.' && p < length && digit((unsigned char)source[p]))) {
         bool floating;
