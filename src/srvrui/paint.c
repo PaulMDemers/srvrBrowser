@@ -464,7 +464,16 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     for (int i = 0; i < g->count; ++i) {
         int pos = g->positions[i];
         if (pos == INT16_MIN) continue;
-        int64_t stop = pos < 0 ? period * (-1 - pos) : scale * pos * (zoom ? zoom : 100);
+        int64_t stop;
+        if (pos <= -SB_CALC_BASE) {
+            /* Resolve against the full gradient line, never the dirty tile. */
+            int64_t exact = sb_signed_calc_exact(pos, length, zoom) * scale;
+            stop = (exact + (exact < 0 ? -50 : 50)) / 100;
+        } else if (pos < 0) stop = period * (-1 - pos);
+        else {
+            if (pos >= SB_GRADIENT_NEGATIVE) pos = SB_GRADIENT_NEGATIVE - pos;
+            stop = scale * pos * (zoom ? zoom : 100);
+        }
         stops[i] = i && stop < stops[previous] ? stops[previous] : stop;
         int steps = i - previous;
         for (int j = 1; j < steps; ++j)

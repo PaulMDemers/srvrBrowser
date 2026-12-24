@@ -226,10 +226,7 @@ static int constrained(int value, bounds limits) {
  * component needs zoom. Preserve both terms until final edge snapping. */
 static int64_t signed_length_exact(const sb_layout *l, int value, int basis) {
     if (value > -SB_CALC_BASE) return (int64_t)basis * value;
-    int encoded = -(value + SB_CALC_BASE);
-    int percent = encoded / (2 * SB_SIGNED_CALC_PX) - SB_CALC_PERCENT;
-    int px = encoded % (2 * SB_SIGNED_CALC_PX) - SB_SIGNED_CALC_PX;
-    return (int64_t)basis * percent + (int64_t)px * (l->zoom ? l->zoom : 100) * 100;
+    return sb_signed_calc_exact(value, basis, l->zoom);
 }
 /* The percentage basis is already zoomed. Round the physical edge,
  * so a half pixel moves toward the greater coordinate even for right

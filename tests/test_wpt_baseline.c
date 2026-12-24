@@ -161,7 +161,21 @@ static void calc_indent(const pair *p, const uint32_t *ref, int height) {
     }
     assert(lines == 7);
 }
+/* Sample beyond each final stop and bracket the 90px hard edge. */
+static void calc_gradient(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height > 105);
+    const uint32_t last[] = {0x0000ff, 0x00ff00, 0x00ff00, 0xffff00, 0x008000};
+    for (int i = 0; i < 5; ++i) {
+        int x = 55 + 105 * i;
+        assert(ref[104 * WIDTH + x] == last[i]);
+        assert(ref[105 * WIDTH + x] == 0xffffff);
+    }
+    assert(ref[94 * WIDTH + 55] == 0x00ff00 && ref[95 * WIDTH + 55] == 0x0000ff);
+}
 static const pair cases[] = {
+    {"css/css-values/calc-background-linear-gradient-1.html", "css/css-values/calc-background-linear-gradient-1-ref.html",
+     PASS, NULL, calc_gradient, 0, 0, 0, 0},
     {"css/css-values/calc-text-indent-1.html", "css/css-values/calc-text-indent-1-ref.html",
      PASS, NULL, calc_indent, 0, 0, 0, 0},
     {"css/css-values/calc-margin-block-1.html", "css/css-values/calc-margin-block-1-ref.html",

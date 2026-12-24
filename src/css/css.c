@@ -1518,7 +1518,10 @@ static int gradient_value(const char *s, sb_gradient *out) {
             gradient.colors[gradient.count] = (uint32_t)color;
             if (!*position)
                 gradient.positions[gradient.count] = INT16_MIN;
-            else {
+            else if ((*position == 'c' || *position == 'C') && calc_size(position, CALC_SIGNED, &raw)) {
+                gradient.positions[gradient.count] =
+                    raw < 0 && !signed_calc(raw) ? SB_GRADIENT_NEGATIVE - raw : raw;
+            } else {
                 if (!length_value(position, 1, &raw)) return 0;
                 if (raw < 0) {
                     int percentage = raw == INT_MIN ? 0 : -raw;

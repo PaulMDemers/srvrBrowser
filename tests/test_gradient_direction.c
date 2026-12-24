@@ -43,7 +43,39 @@ static void repeating(void) {
         assert(pixels[10 * 20 + x] == ((19 - x) % 10 < 5 ? 0xff0000 : 0x0000ff));
     sb_view_destroy(view);
 }
+static void calculated_stops(void) {
+    const char html[] = "<style>body{margin:0}.g{--cut:calc(50% - 2px);height:6px;"
+        "background:linear-gradient(to right,red calc(-5px),red var(--cut),blue var(--cut),"
+        "blue calc(150% - 1px))}</style><div class=g></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1));
+    const int widths[] = {21, 32};
+    for (int z = 1; z <= 2; ++z) for (int scale = 1; scale <= 2; ++scale) {
+        assert(!sb_view_set_zoom(v, z * 100));
+        for (int i = 0; i < 2; ++i) {
+            int width = widths[i] * z, h = 6 * z, stride = width * scale + 1;
+            assert(!sb_view_layout(v, width));
+            uint32_t pixels[129 * 24] = {0};
+            struct desk_canvas canvas;
+            assert(!desk_canvas_init_scaled(&canvas, pixels, width, h, stride, scale));
+            struct desk_rect frame = {0, 0, width, h};
+            canvas.clip = (struct desk_rect){0, 0, width / 2, h};
+            assert(!sb_srvrui_paint(v, &canvas, frame, 0));
+            canvas.clip = (struct desk_rect){width / 2, 0, width - width / 2, h};
+            assert(!sb_srvrui_paint(v, &canvas, frame, 0));
+            for (int y = 0; y < h * scale; ++y) {
+                for (int x = 0; x < width * scale; ++x) {
+                    uint32_t color = 2 * x + 1 < (width - 4 * z) * scale ? 0xff0000 : 0x0000ff;
+                    assert(pixels[y * stride + x] == color);
+                }
+                assert(!pixels[y * stride + width * scale]);
+            }
+        }
+    }
+    sb_view_destroy(v);
+}
 int main(void) {
+    calculated_stops();
     for (int scale = 1; scale <= 2; ++scale) {
         direction("linear-gradient(to right,red,blue)", 0, 0, 0, scale);
         direction("linear-gradient(to left,red,blue)", 0, 1, 0, scale);

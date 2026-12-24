@@ -29,10 +29,12 @@ typedef enum {
 } sb_item_align;
 enum { SB_GRID_COLUMNS = 8, SB_GRID_ZERO = INT_MIN, SB_GRID_AUTO = INT_MIN + 1,
        SB_GRID_MIN_CONTENT = INT_MIN + 2, SB_GRID_FRACTION = -32768, SB_GRID_SCALE = 64000, SB_GRID_PERCENT = 0x40000000 };
-enum { SB_GRADIENT_STOPS = 12 };
+enum { SB_GRADIENT_STOPS = 12, SB_GRADIENT_NEGATIVE = 32768 };
 typedef struct {
     uint32_t colors[SB_GRADIENT_STOPS];
-    int16_t positions[SB_GRADIENT_STOPS]; /* CSS px, -1 minus the percentage, or INT16_MIN if omitted. */
+    /* Nonnegative px, SB_GRADIENT_NEGATIVE plus the magnitude for negative px,
+     * -1 minus the percentage, INT16_MIN for omitted, or a signed calc tag. */
+    int32_t positions[SB_GRADIENT_STOPS];
     uint8_t count;
     bool vertical, repeating, reverse;
 } sb_gradient;
@@ -45,6 +47,14 @@ enum { SB_WIDTH_CH = 0x40000000 };
 enum { SB_CALC_BASE = 0x100000, SB_CALC_PERCENT = 100000, SB_CALC_PX = 4096, SB_SIGNED_CALC_PX = 1024 };
 _Static_assert(SB_CALC_BASE + (2 * SB_CALC_PERCENT + 1) * (2 * SB_CALC_PX) < INT_MAX - 1,
                "mixed size must fit in a signed int");
+/* Mixed signed values retain their percentage until layout or paint.
+ * The result is in ten-thousandths of a pixel at the supplied scale. */
+static inline int64_t sb_signed_calc_exact(int value, int64_t basis, int zoom) {
+    int encoded = -(value + SB_CALC_BASE);
+    int percent = encoded / (2 * SB_SIGNED_CALC_PX) - SB_CALC_PERCENT;
+    int px = encoded % (2 * SB_SIGNED_CALC_PX) - SB_SIGNED_CALC_PX;
+    return basis * percent + (int64_t)px * (zoom ? zoom : 100) * 100;
+}
 /* Flex factors are nonnegative fixed-point values with four decimals. */
 enum { SB_FLEX_ONE = 10000 };
 typedef struct {
@@ -93,14 +103,16 @@ typedef struct {
     uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
     uint8_t border_transparency, inset_percent, grid_negative; /* line bits: row start/end, column start/end */
     int8_t object_x, object_y; /* percentage points from the default 50% */
-    bool invisible; /* Inherited visibility:hidden preserves the box. */
-    bool flex_row, grid, flow_root, fit_content_width, max_content_width, min_content_width;
-    bool flex_column, flex_reverse, flex_wrap, wrap_reverse, grid_column_flow, grid_dense;
-    bool gap_percent, row_gap_percent, text_indent_percent, text_indent_calc;
-    bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
-    bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
-    bool border_box, overflow_wrap, clip_overflow, visible_overflow, z_index_set;
-    bool overflow_clip_only; /* overflow:clip is non-scrollable, unlike hidden. */
+    /* Keep per-node flags compact. Gradient positions retain full
+     * calculated lengths without growing the common style record. */
+    bool invisible : 1; /* Inherited visibility:hidden preserves the box. */
+    bool flex_row : 1, grid : 1, flow_root : 1, fit_content_width : 1, max_content_width : 1, min_content_width : 1;
+    bool flex_column : 1, flex_reverse : 1, flex_wrap : 1, wrap_reverse : 1, grid_column_flow : 1, grid_dense : 1;
+    bool gap_percent : 1, row_gap_percent : 1, text_indent_percent : 1, text_indent_calc : 1;
+    bool has_background : 1, background_current : 1; /* Keep currentColor unresolved for inheritance. */
+    bool pre : 1, nowrap : 1, pre_line : 1; /* Mutually exclusive. All clear means normal. */
+    bool border_box : 1, overflow_wrap : 1, clip_overflow : 1, visible_overflow : 1, z_index_set : 1;
+    bool overflow_clip_only : 1; /* overflow:clip is non-scrollable, unlike hidden. */
 } sb_style;
 
 static inline bool sb_paints_background(const sb_style *style) {
