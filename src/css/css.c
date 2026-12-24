@@ -224,6 +224,9 @@ static void comments(char *s) {
             if (s[i] == quote)
                 quote = 0;
             i++;
+        } else if (s[i] == '\\' && s[i + 1] && s[i + 1] != '\n' &&
+                   s[i + 1] != '\r' && s[i + 1] != '\f') {
+            i += 2;
         } else if (s[i] == '\'' || s[i] == '"') {
             quote = s[i++];
         } else if (s[i] == '/' && s[i + 1] == '*') {
@@ -240,7 +243,7 @@ static void comments(char *s) {
     }
 }
 /* Find a delimiter outside strings and nested parentheses/brackets. */
-static char *delimiter(char *s, const char *ends) {
+static char *delimiter_mode(char *s, const char *ends, int selector_escapes) {
     int par = 0, bracket = 0, brace = 0;
     char q = 0;
     for (; *s; s++) {
@@ -249,6 +252,10 @@ static char *delimiter(char *s, const char *ends) {
                 s++;
             else if (*s == q)
                 q = 0;
+            continue;
+        }
+        if (selector_escapes && *s == '\\' && s[1] && s[1] != '\n' && s[1] != '\r' && s[1] != '\f') {
+            ++s;
             continue;
         }
         if (*s == '\'' || *s == '"') {
@@ -271,6 +278,9 @@ static char *delimiter(char *s, const char *ends) {
             brace--;
     }
     return s;
+}
+static char *delimiter(char *s, const char *ends) {
+    return delimiter_mode(s, ends, 0);
 }
 static int hex(char c) {
     if (c >= '0' && c <= '9')
@@ -2193,6 +2203,57 @@ static relation_kind combinator(char c) {
     return c == '>' ? REL_CHILD : c == '+' ? REL_ADJACENT :
            c == '~' ? REL_SUBSEQUENT : REL_DESCENDANT;
 }
+/* Consume class and ID identifiers without modifying the shared stylesheet.
+ * Hex escapes decode to UTF-8, with CSS replacement for invalid code points. */
+static int selector_name(sb_arena *arena, const char *s, size_t len, size_t *cursor,
+                         const char **name, size_t *length) {
+    size_t i = *cursor, start = i, used = 0;
+    if (i == len || (!(s[i] == '\\') && (unsigned char)s[i] < 0x80 &&
+        !ident_start(s + i, len - i))) return 0;
+    size_t end = i;
+    bool escaped = false;
+    while (end < len) {
+        if (ident(s[end]) || (unsigned char)s[end] >= 0x80) { ++end; continue; }
+        if (s[end] != '\\') break;
+        escaped = true;
+        if (++end == len || s[end] == '\n' || s[end] == '\r' || s[end] == '\f') return 0;
+        if (hex(s[end]) < 0) { ++end; continue; }
+        int digits = 0;
+        while (end < len && digits < 6 && hex(s[end]) >= 0) { ++end; ++digits; }
+        if (end < len && ws(s[end])) {
+            if (s[end++] == '\r' && end < len && s[end] == '\n') ++end;
+        }
+    }
+    if (!escaped) {
+        *cursor = end; *name = s + start; *length = end - start;
+        return 1;
+    }
+    if (end - i > (SIZE_MAX - 1) / 3) return -2;
+    char *out = sb_alloc(arena, (end - i) * 3 + 1);
+    if (!out) return -2;
+    while (i < len) {
+        if (ident(s[i]) || (unsigned char)s[i] >= 0x80) { out[used++] = s[i++]; continue; }
+        if (s[i] != '\\') break;
+        if (++i == len || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return 0;
+        int h = hex(s[i]);
+        if (h < 0) { out[used++] = s[i++]; continue; }
+        unsigned cp = 0; int digits = 0;
+        while (i < len && digits < 6 && (h = hex(s[i])) >= 0) {
+            cp = cp * 16 + (unsigned)h; ++i; ++digits;
+        }
+        if (i < len && ws(s[i])) {
+            if (s[i++] == '\r' && i < len && s[i] == '\n') ++i;
+        }
+        if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = 0xfffd;
+        if (cp < 0x80) out[used++] = (char)cp;
+        else if (cp < 0x800) { out[used++] = (char)(0xc0 | (cp >> 6)); out[used++] = (char)(0x80 | (cp & 63)); }
+        else if (cp < 0x10000) { out[used++] = (char)(0xe0 | (cp >> 12)); out[used++] = (char)(0x80 | ((cp >> 6) & 63)); out[used++] = (char)(0x80 | (cp & 63)); }
+        else { out[used++] = (char)(0xf0 | (cp >> 18)); out[used++] = (char)(0x80 | ((cp >> 12) & 63)); out[used++] = (char)(0x80 | ((cp >> 6) & 63)); out[used++] = (char)(0x80 | (cp & 63)); }
+    }
+    if (i == start) return 0;
+    out[used] = 0; *cursor = i; *name = out; *length = used;
+    return 1;
+}
 static int parse_selector(sb_arena *, char *, size_t, selector *, int, int *, bool);
 
 /* Parse each branch independently. Only ordinary syntax failures can be
@@ -2210,7 +2271,7 @@ static int parse_selector_list(sb_arena *arena, char *s, size_t len, size_t *cur
     int best = 0;
     for (int count = 0; ; ++count) {
         if (count == SELECTOR_LIST) return -1;
-        char *end = delimiter(start, ",)");
+        char *end = delimiter_mode(start, ",)", 1);
         if (end >= s + len) return 0;
         relation_kind anchor = REL_DESCENDANT;
         if (relative) {
@@ -2292,10 +2353,15 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
             size_t start = i;
             sb_css_anb formula = {0};
             int functional = 0;
-            if (!ident_start(s + i, len - i))
-                return 0;
-            while (i < len && ident(s[i]))
-                ++i;
+            const char *decoded = NULL;
+            size_t decoded_length = 0;
+            if (prefix == ':') {
+                if (!ident_start(s + i, len - i)) return 0;
+                while (i < len && ident(s[i])) ++i;
+            } else {
+                int parsed = selector_name(arena, s, len, &i, &decoded, &decoded_length);
+                if (parsed <= 0) return parsed;
+            }
             if (prefix == ':') {
                 static const struct { const char *name; unsigned char kind; } pseudos[] = {
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED},
@@ -2355,6 +2421,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
             term *t = &out->terms[out->term_count++];
             t->kind = kind;
             if (functional) t->formula = formula;
+            else if (decoded) { t->name = decoded; t->length = decoded_length; }
             else { t->name = s + start; t->length = i - start; }
             if (kind == TERM_ID)
                 ++ids;
@@ -2477,7 +2544,8 @@ static char *prelude_end(char *s) {
         if (quote) {
             if (*s == '\\' && s[1]) ++s;
             else if (*s == quote) quote = 0;
-        } else if (*s == '\'' || *s == '"') quote = *s;
+        } else if (*s == '\\' && s[1] && s[1] != '\n' && s[1] != '\r' && s[1] != '\f') ++s;
+        else if (*s == '\'' || *s == '"') quote = *s;
         else if (*s == '{' || *s == ';' || *s == '}') return s;
     }
     return s;
@@ -2487,7 +2555,7 @@ static int parse_group(sb_arena *a, char *prelude, selector selectors[SELECTOR_L
     int selector_count = 0, valid = 1;
     char *start = prelude;
     for (;;) {
-        char *end = delimiter(start, ",");
+        char *end = delimiter_mode(start, ",", 1);
         if (selector_count == SELECTOR_LIST)
             return sb_fail(a->view, "CSS selector limit exceeded");
         int remaining = SELECTOR_TERMS;
@@ -2540,7 +2608,8 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         close = delimiter(open + 1, "}");
         if (!*close)
             break;
-        char *prelude = trim(s);
+        char *prelude = s;
+        while (ws(*prelude)) ++prelude;
         if (*prelude == '@') {
             const char *rest = prelude + 1;
             if (css_word(&rest, "media")) {
