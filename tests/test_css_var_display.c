@@ -8,7 +8,8 @@
 
 static size_t index_of(sb_view *view, const char *id) {
     for (size_t i = 0; i < view->doc.count; ++i)
-        if (!strcmp(view->doc.nodes[i].id, id)) return i;
+        if (!strcmp(view->doc.nodes[i].id, id))
+            return i;
     assert(!"missing node");
     return 0;
 }
@@ -16,8 +17,8 @@ static size_t index_of(sb_view *view, const char *id) {
 static void display(sb_view *view, const char *id, sb_display expected, int grid, int flex) {
     const sb_style *style = &view->doc.nodes[index_of(view, id)].style;
     if (style->display != expected || style->grid != grid || style->flex_row != flex)
-        fprintf(stderr, "%s: display=%d grid=%d flex=%d expected=%d/%d/%d\n",
-                id, style->display, style->grid, style->flex_row, expected, grid, flex);
+        fprintf(stderr, "%s: display=%d grid=%d flex=%d expected=%d/%d/%d\n", id, style->display, style->grid,
+                style->flex_row, expected, grid, flex);
     assert(style->display == expected);
     assert(style->grid == grid && style->flex_row == flex);
 }
@@ -42,8 +43,10 @@ static void check_frame(sb_view *view, int mode, int zoom, int density) {
             assert(pixels[(size_t)y * stride + x] == (a || b ? 0x008000 : 0xffffff));
             if (density == 1) {
                 size_t hit = sb_view_link_at(view, x, y);
-                if (a || b) assert(hit && !strcmp(sb_view_link_href(view, hit), a ? "#a" : "#b"));
-                else assert(!hit);
+                if (a || b)
+                    assert(hit && !strcmp(sb_view_link_href(view, hit), a ? "#a" : "#b"));
+                else
+                    assert(!hit);
             }
         }
     }
@@ -51,7 +54,8 @@ static void check_frame(sb_view *view, int mode, int zoom, int density) {
 }
 
 int main(void) {
-    const char html[] = "<style>body{--d:grid}#invalid{display:block;display:var(--missing)}"
+    const char html[] =
+        "<style>body{--d:grid}#invalid{display:block;display:var(--missing)}"
         "#initial{display:block;display:var(--missing,initial)}"
         "#unset{display:block;display:var(--missing,unset)}"
         "#bad{--v:red;display:block;display:var(--v)}"
@@ -76,7 +80,8 @@ int main(void) {
     display(view, "inheritGrid", SB_BLOCK, 1, 0);
     sb_view_destroy(view);
 
-    const char page[] = "<style>body{margin:0;background:white}.box{--d:grid;display:var(--d);"
+    const char page[] =
+        "<style>body{margin:0;background:white}.box{--d:grid;display:var(--d);"
         "grid-template-columns:20px 20px;column-gap:10px;row-gap:10px;flex-direction:column;width:60px}"
         ".flex{--d:flex}.block{--d:block}.none{--d:none}"
         ".box a{display:block;width:20px;height:10px;background:green}</style>"
@@ -86,7 +91,8 @@ int main(void) {
     size_t box = index_of(view, "box");
     const char *classes[] = {"box", "box flex", "box block", "box none", "box"};
     for (int step = 0; step < 5; ++step) {
-        if (step) assert(!sb_document_update(view, box, classes[step], NULL));
+        if (step)
+            assert(!sb_document_update(view, box, classes[step], NULL));
         int mode = step == 4 ? 0 : step;
         for (int zoom = 100; zoom <= 200; zoom += 100)
             for (int density = 1; density <= 2; ++density)

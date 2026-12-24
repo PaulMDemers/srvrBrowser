@@ -8,7 +8,8 @@
 
 static size_t index_of(sb_view *view, const char *id) {
     for (size_t i = 0; i < view->doc.count; ++i)
-        if (!strcmp(view->doc.nodes[i].id, id)) return i;
+        if (!strcmp(view->doc.nodes[i].id, id))
+            return i;
     assert(!"missing node");
     return 0;
 }
@@ -16,8 +17,8 @@ static size_t index_of(sb_view *view, const char *id) {
 static void style(sb_view *view, const char *id, sb_position position, int invisible) {
     const sb_style *actual = &view->doc.nodes[index_of(view, id)].style;
     if (actual->position != position || actual->invisible != invisible)
-        fprintf(stderr, "%s: position=%d invisible=%d expected=%d/%d\n",
-                id, actual->position, actual->invisible, position, invisible);
+        fprintf(stderr, "%s: position=%d invisible=%d expected=%d/%d\n", id, actual->position,
+                actual->invisible, position, invisible);
     assert(actual->position == position && actual->invisible == invisible);
 }
 
@@ -39,8 +40,10 @@ static void check_frame(sb_view *view, int mode, int zoom, int density) {
             assert(pixels[(size_t)y * stride + x] == (inside ? 0x008000 : 0xffffff));
             if (density == 1) {
                 size_t hit = sb_view_link_at(view, x, y);
-                if (inside) assert(hit && !strcmp(sb_view_link_href(view, hit), "#item"));
-                else assert(!hit);
+                if (inside)
+                    assert(hit && !strcmp(sb_view_link_href(view, hit), "#item"));
+                else
+                    assert(!hit);
             }
         }
     }
@@ -48,7 +51,8 @@ static void check_frame(sb_view *view, int mode, int zoom, int density) {
 }
 
 int main(void) {
-    const char html[] = "<style>#invalidPos{position:relative;position:var(--missing)}"
+    const char html[] =
+        "<style>#invalidPos{position:relative;position:var(--missing)}"
         "#parent{visibility:hidden;position:relative}"
         "#invalidVis{visibility:visible;visibility:var(--missing)}"
         "#inheritPos{position:var(--missing,inherit)}#override{visibility:var(--missing,visible)}"
@@ -76,7 +80,8 @@ int main(void) {
     style(view, "unsetVis", SB_STATIC, 1);
     sb_view_destroy(view);
 
-    const char page[] = "<style>body{margin:0;background:white}.parent{position:relative;width:80px;height:60px}"
+    const char page[] =
+        "<style>body{margin:0;background:white}.parent{position:relative;width:80px;height:60px}"
         ".item{--p:static;--v:visible;position:var(--p);visibility:var(--v);top:10px;left:20px;width:10px;height:10px}"
         ".relative{--p:relative}.absolute{--p:absolute}.hidden{--v:hidden}"
         ".item a{display:block;width:10px;height:10px;background:green}</style>"
@@ -86,7 +91,8 @@ int main(void) {
     size_t item = index_of(view, "item");
     const char *classes[] = {"item", "item relative", "item absolute", "item absolute hidden", "item"};
     for (int step = 0; step < 5; ++step) {
-        if (step) assert(!sb_document_update(view, item, classes[step], NULL));
+        if (step)
+            assert(!sb_document_update(view, item, classes[step], NULL));
         int mode = step == 4 ? 0 : step;
         for (int zoom = 100; zoom <= 200; zoom += 100)
             for (int density = 1; density <= 2; ++density)
@@ -94,12 +100,14 @@ int main(void) {
     }
     sb_view_destroy(view);
 
-    const char override_page[] = "<style>body{margin:0;background:white}.parent{visibility:hidden}"
+    const char override_page[] =
+        "<style>body{margin:0;background:white}.parent{visibility:hidden}"
         ".item{--v:visible;visibility:var(--v);width:10px;height:10px}.hidden{--v:hidden}"
         ".item a{display:block;width:10px;height:10px;background:green}</style>"
         "<div class=parent><div id=item class=item><a href='#item'></a></div></div>";
     view = sb_srvrui_create(NULL);
-    assert(view && !sb_view_load_html(view, override_page, strlen(override_page)) && !sb_view_layout(view, 80));
+    assert(view && !sb_view_load_html(view, override_page, strlen(override_page)) &&
+           !sb_view_layout(view, 80));
     item = index_of(view, "item");
     for (int zoom = 100; zoom <= 200; zoom += 100)
         for (int density = 1; density <= 2; ++density)
