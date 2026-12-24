@@ -326,8 +326,10 @@ static int height_bounds(sb_layout *l, const sb_style *s, int basis, int edges, 
         if (resolved_height(l, s, s->max_height, basis, edges, &out->max)) return -1;
         if (s->border_box) out->max = content_limit(out->max, edges);
     }
-    if (has_height(s->min_height, basis)) {
-        if (resolved_height(l, s, s->min_height, basis, edges, &out->min)) return -1;
+    /* A cyclic percentage in a minimum contributes zero, retaining the
+     * absolute part of a calculated minimum in an auto-height container. */
+    if (s->min_height) {
+        if (resolved_height(l, s, s->min_height, basis < 0 ? 0 : basis, edges, &out->min)) return -1;
         if (s->border_box) out->min = content_limit(out->min, edges);
     }
     return 0;

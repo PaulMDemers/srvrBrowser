@@ -75,7 +75,43 @@ struct pair {
 #define WPT_ZINDEX(number) \
     {"css/CSS2/zindex/z-index-" number ".xht", "css/CSS2/reference/ref-filled-green-100px-square.xht", \
      PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
+/* Require the seven nonempty paragraph bands and the twelve single-pixel
+ * height probes. Font-dependent line heights may differ across hosts. */
+static void calc_width_bands(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    int bands = 0, previous = 0;
+    for (int y = 0; y < height; ++y) {
+        int right = 0;
+        for (int x = 0; x < WIDTH; ++x)
+            if (ref[y * WIDTH + x] == 0x008000) right = x + 1;
+        if (right && !previous) ++bands;
+        if (right) assert(right == (bands == 7 ? 250 : 247));
+        previous = right;
+    }
+    assert(bands == 7);
+}
+static void calc_height_bars(const pair *p, const uint32_t *ref, int height) {
+    const int fixed[] = {50, 50, 75, 45, 40, 30};
+    const int minimum[] = {50, 10, 25, 10, 40, 40};
+    for (int x = 0; x < 12; ++x) {
+        int bottom = x < 6 ? fixed[x] : x == 6 ? 50 : 10;
+        if (x >= 6 && strstr(p->test, "min-height")) bottom = minimum[x - 6];
+        if (x > 6 && strstr(p->test, "max-height")) bottom = 300;
+        for (int y = 0; y < height; ++y)
+            assert(ref[y * WIDTH + x] == (y < bottom ? 0x0000ff : 0xffffff));
+    }
+}
 static const pair cases[] = {
+    {"css/css-values/calc-width-block-1.html", "css/css-values/calc-width-block-1-ref.html",
+     PASS, NULL, calc_width_bands, 0, 0, 0, 0},
+    {"css/css-values/calc-min-width-block-1.html", "css/css-values/calc-width-block-1-ref.html",
+     PASS, NULL, calc_width_bands, 0, 0, 0, 0},
+    {"css/css-values/calc-max-width-block-1.html", "css/css-values/calc-width-block-1-ref.html",
+     PASS, NULL, calc_width_bands, 0, 0, 0, 0},
+    {"css/css-values/calc-height-block-1.html", "css/css-values/calc-height-block-1-ref.html",
+     PASS, NULL, calc_height_bars, 0, 0, 0, 0},
+    {"css/css-values/calc-min-height-block-1.html", "css/css-values/calc-min-height-block-1-ref.html",
+     PASS, NULL, calc_height_bars, 0, 0, 0, 0},
     {"css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html",
      "css/css-grid/reference/grid-support-grid-auto-columns-rows-002-ref.html",
      PASS, NULL, grid_implicit_pattern, 0, 0, 0, 0},
