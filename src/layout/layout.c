@@ -2483,7 +2483,7 @@ static int grid_track_value(int track, const int32_t *tracks, int count, const i
 static int64_t growth_room(const grid_axis *axis, const int64_t *room, int count, int i) {
     int track = i - axis->leading;
     if (track >= 0 && track < count && room[track]) return room[track];
-    /* Only auto tracks have nonzero content contributions. */
+    /* Only auto tracks have room between their measured minimum and maximum. */
     if (!axis->contributions) return 0;
     bounds c = axis->contributions[i];
     return (int64_t)(c.max - c.min) * GRID_UNITS;
@@ -2561,8 +2561,12 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
     for (int i = 0; i < count; ++i) {
         if (tracks[i] == SB_GRID_AUTO) continue;
         bool flex = flexible_track(tracks[i]);
-        if (flex && measured && (!minima[i] || minima[i] == SB_GRID_MIN_CONTENT ||
-                                 (basis < 0 && minima[i] >= SB_GRID_PERCENT)))
+        if (flex && minima[i] == SB_GRID_MIN_CONTENT) {
+            /* Column contributions include leading implicit tracks. Measured
+             * row heights, in contrast, are indexed by explicit track. */
+            int minimum = measured ? measured[i] : axis->contributions[axis->leading + i].min;
+            sizes[i] = (int64_t)minimum * GRID_UNITS;
+        } else if (flex && measured && (!minima[i] || (basis < 0 && minima[i] >= SB_GRID_PERCENT)))
             sizes[i] = (int64_t)measured[i] * GRID_UNITS;
         else sizes[i] = grid_length(l, flex ? minima[i] : tracks[i], basis);
         if (flex) {
@@ -3353,16 +3357,17 @@ static int grid_placed_children(flow *f, const sb_node *container, const grid_ax
     return 1;
 }
 
-/* An auto column takes the largest outer contribution in that column.
+/* Auto columns and min-content floors take the largest outer contribution.
  * Measure simple content with the same intrinsic sizing used by blocks.
  * Percentages on the item cannot depend on the track being measured. */
 static int grid_column_bases(flow *f, const sb_node *container, size_t rows, grid_axis *axis,
                              bool numbered, const grid_cell *cells) {
     const sb_style *s = &container->style;
-    bool automatic = axis->count > s->grid_count && !s->grid_auto_column_count;
+    bool needs_bases = axis->count > s->grid_count && !s->grid_auto_column_count;
     for (int i = 0; i < s->grid_count; ++i)
-        if (s->grid_columns[i] == SB_GRID_AUTO) automatic = true;
-    if (!automatic) return 0;
+        if (s->grid_columns[i] == SB_GRID_AUTO || s->grid_column_min[i] == SB_GRID_MIN_CONTENT)
+            needs_bases = true;
+    if (!needs_bases) return 0;
     size_t ordinal = 0;
     flow intrinsic = *f;
     intrinsic.width = 0;
@@ -3384,15 +3389,18 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
             col = s->grid_column_flow ? ordinal / rows : ordinal % (size_t)axis->count;
             ++ordinal;
         }
-        if (grid_track_value((int)col - axis->leading, s->grid_columns, s->grid_count,
-                             s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
+        int track = (int)col - axis->leading;
+        bool content_min = track >= 0 && track < s->grid_count && s->grid_column_min[track] == SB_GRID_MIN_CONTENT;
+        if (!content_min && grid_track_value(track, s->grid_columns, s->grid_count,
+                                       s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
         int extra, base, preferred, minimum, maximum;
         if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, &preferred) ||
             nonnegative_size(f->layout, (int64_t)base + extra, &minimum) ||
             nonnegative_size(f->layout, (int64_t)preferred + extra, &maximum)) return -1;
         bounds *c = &axis->contributions[col];
         if (minimum > c->min) c->min = minimum;
-        if (maximum > c->max) c->max = maximum;
+        /* Flexible tracks grow during fr allocation, after auto growth. */
+        if (!content_min && maximum > c->max) c->max = maximum;
         if (c->max < c->min) c->max = c->min;
     }
     return 0;

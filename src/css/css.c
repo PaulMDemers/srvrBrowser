@@ -1667,7 +1667,7 @@ static int grid_fixed_track(const char **cursor, int32_t *out) {
     return 1;
 }
 /* Fractional fr weights, negative fixed pixel lengths and tagged percentages. */
-static int grid_track(const char **cursor, int32_t *out, int32_t *minimum, bool row) {
+static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
     const char *start = *cursor, *p = start, *end;
     *minimum = 0;
     if (css_word(&p, "auto") && (!*p || ws(*p) || *p == ')')) {
@@ -1679,7 +1679,7 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum, bool 
     if (css_word(&p, "minmax") && *p == '(') {
         ++p;
         while (ws(*p)) ++p;
-        if (row && css_word(&p, "min-content")) *minimum = SB_GRID_MIN_CONTENT;
+        if (css_word(&p, "min-content")) *minimum = SB_GRID_MIN_CONTENT;
         else if (!grid_fixed_track(&p, minimum)) return 0;
         while (ws(*p)) ++p;
         if (*p++ != ',') return 0;
@@ -1711,7 +1711,7 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum, bool 
     *cursor = p;
     return 1;
 }
-static int grid_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *out_count, bool row) {
+static int grid_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *out_count) {
     memset(tracks, 0, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
     int32_t *minima = tracks + SB_GRID_COLUMNS;
     int count = 0;
@@ -1743,7 +1743,7 @@ static int grid_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int
                     ++p;
                 for (;;) {
                     if (group_count == SB_GRID_COLUMNS ||
-                        !grid_track(&p, &group[group_count], &group_min[group_count], row))
+                        !grid_track(&p, &group[group_count], &group_min[group_count]))
                         return 0;
                     ++group_count;
                     if (*p == ')')
@@ -1765,7 +1765,7 @@ static int grid_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int
                     }
             } else {
                 if (count == SB_GRID_COLUMNS ||
-                    !grid_track(&p, &tracks[count], &minima[count], row))
+                    !grid_track(&p, &tracks[count], &minima[count]))
                     return 0;
                 ++count;
             }
@@ -1786,7 +1786,7 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
     if (eq_ascii(text, "inherit")) { memset(tracks, 0, sizeof(tracks)); count = -1; }
     else if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) {
         memset(tracks, 0, sizeof(tracks)); count = 0;
-    } else if (!grid_parse(text, tracks, &count, prop == GRID_ROWS)) return 0;
+    } else if (!grid_parse(text, tracks, &count)) return 0;
     return set_declaration(a, first, prop, count, imp, tracks);
 }
 /* Fixed implicit tracks preserve the distinction between zero px and 0%. */
@@ -1877,8 +1877,8 @@ static int grid_shorthand(sb_arena *a, decl **first, char *text, int imp, bool r
         if (!*slash) return 0;
         *slash++ = 0;
         char *left = trim(text), *right = trim(slash);
-        bool left_ok = grid_parse(left, rows, &row_count, true);
-        bool right_ok = grid_parse(right, columns, &column_count, false);
+        bool left_ok = grid_parse(left, rows, &row_count);
+        bool right_ok = grid_parse(right, columns, &column_count);
         if (!left_ok || !right_ok) {
             if (!reset_auto || left_ok == right_ok) return 0;
             int dense;

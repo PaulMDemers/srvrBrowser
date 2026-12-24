@@ -226,6 +226,33 @@ static void value_cases(void) {
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK); sb_view_destroy(view);
 }
 
+static void forwarded_class_cases(void) {
+    const char html[] = "<div id=a class='  a a 🌙  '></div><div id=b></div>";
+    const char script[] =
+        "let a=document.getElementById('a');let b=document.getElementById('b');let list=a.classList;let saved=list.toString();"
+        "function initial(){return saved==='  a a 🌙  ' && b.classList.toString()==='' && !b.hasAttribute('class');}"
+        "function detached(){let f=list.toString;try{f();}catch(e){return e.name==='TypeError';}return false;}"
+        "function change(){a.classList=' foo foo bar ';return list===a.classList && list.toString()===' foo foo bar ' && "
+        "a.className===' foo foo bar ' && list.length===2 && a.matches('.foo');}"
+        "function persisted(){return list.toString()===' foo foo bar ' && saved==='  a a 🌙  ' && a.matches('.foo');}"
+        "function tokens(){list.add('next');return list.toString()==='foo bar next';}"
+        "function empty(){a.classList='';return list.toString()==='' && a.hasAttribute('class');}"
+        "function pending(){a.classList='pending';return list.toString()==='pending';}"
+        "function bad(){b.classList='other';}"
+        "function rollback(){return list.toString()===' foo foo bar ' && !b.hasAttribute('class');}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_realm *realm = NULL; sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "initial", SB_SCRIPT_OK, 1); call(realm, "detached", SB_SCRIPT_OK, 1);
+    call(realm, "change", SB_SCRIPT_OK, 1); assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "persisted", SB_SCRIPT_OK, 1); call(realm, "tokens", SB_SCRIPT_OK, 1);
+    call(realm, "empty", SB_SCRIPT_OK, 1); call(realm, "pending", SB_SCRIPT_OK, 1);
+    call(realm, "bad", SB_SCRIPT_TYPE, 0); call(realm, "rollback", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK); sb_view_destroy(view);
+}
+
 int main(void) {
     const char html[] = "<div id=a class='  Alpha Alpha beta&#9;'>A</div><div id=b>B</div>";
     const char script[] =
@@ -294,5 +321,6 @@ int main(void) {
     length_budget();
     item_cases();
     value_cases();
+    forwarded_class_cases();
     return 0;
 }

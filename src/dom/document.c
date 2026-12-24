@@ -161,6 +161,14 @@ static bool string_result(program *p, const char *attribute, size_t index,
 #define CLASSLIST_BASE (SIZE_MAX / 2)
 
 static bool class_length(program *p, size_t index, size_t offset, js_value *out);
+static bool class_value(program *p, size_t index, size_t offset, js_value *out) {
+    if (index >= document(p)->count || !document(p)->nodes[index].tag)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
+    const sb_node *node = &document(p)->nodes[index];
+    const dom_binding *dom = binding_for(p);
+    const char *classes = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    return string_result(p, classes, index, offset, out);
+}
 
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
@@ -170,14 +178,8 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= CLASSLIST_BASE && id != SIZE_MAX) {
         if (id - CLASSLIST_BASE >= document(p)->count)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
-        if (js_matches(p, offset, length, "value")) {
-            size_t index = id - CLASSLIST_BASE;
-            const sb_node *node = &document(p)->nodes[index];
-            if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
-            const dom_binding *dom = binding_for(p);
-            const char *classes = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
-            return string_result(p, classes, index, offset, out);
-        }
+        if (js_matches(p, offset, length, "value"))
+            return class_value(p, id - CLASSLIST_BASE, offset, out);
         if (js_matches(p, offset, length, "length"))
             return class_length(p, id - CLASSLIST_BASE, offset, out);
         if (js_matches(p, offset, length, "add")) method = DOM_CLASS_ADD;
@@ -186,6 +188,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         else if (js_matches(p, offset, length, "toggle")) method = DOM_CLASS_TOGGLE;
         else if (js_matches(p, offset, length, "replace")) method = DOM_CLASS_REPLACE;
         else if (js_matches(p, offset, length, "item")) method = DOM_CLASS_ITEM;
+        else if (js_matches(p, offset, length, "toString")) method = DOM_CLASS_STRING;
         if (!method) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported classList property");
         *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = method,
                           .receiver = key->token == JS_LPAREN ? id : 0};
@@ -308,7 +311,8 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     size_t index = list ? id - CLASSLIST_BASE : id - 2;
     if (!document(p)->nodes[index].tag)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "invalid element update");
-    bool classes = list ? js_matches(p, offset, length, "value") : js_matches(p, offset, length, "className");
+    bool classes = list ? js_matches(p, offset, length, "value") :
+                   (js_matches(p, offset, length, "className") || js_matches(p, offset, length, "classList"));
     bool text = !list && js_matches(p, offset, length, "textContent");
     if (!classes && !text)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element write");
@@ -784,6 +788,12 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
 
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
+    if (callee.method == DOM_CLASS_STRING) {
+        if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
+            callee.receiver - CLASSLIST_BASE >= document(p)->count)
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
+        return class_value(p, callee.receiver - CLASSLIST_BASE, offset, out);
+    }
     if (callee.method == DOM_CLASS_ITEM)
         return class_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CLASS_ADD || callee.method == DOM_CLASS_REMOVE ||
