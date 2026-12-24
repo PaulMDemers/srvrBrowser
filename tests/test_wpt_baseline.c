@@ -188,7 +188,38 @@ static void horizontal_stops(const pair *p, const uint32_t *ref, int height) {
             assert(ref[y * WIDTH + x] == (y == 100 || x == 100 ? 0xffffff :
                                            x < 50 ? 0x0000ff : 0x008000));
 }
+/* Two black bars under a line of text. Find the bottom of the second
+ * bar to avoid depending on font metrics for the text. */
+static void border_width_bars(const pair *p, const uint32_t *ref, int height) {
+    int bottom = height;
+    while (bottom && ref[(bottom - 1) * WIDTH] == 0xffffff) --bottom;
+    int top = bottom - 2 * p->height - 5;
+    assert(top > 0);
+    for (int y = top - 1; y < height; ++y) {
+        int bar = (y >= top && y < top + p->height) ||
+                  (y >= bottom - p->height && y < bottom);
+        for (int x = 0; x < WIDTH; ++x)
+            assert(ref[y * WIDTH + x] == (bar && x < p->width ? 0 : 0xffffff));
+    }
+}
+#define BLUE_BORDER(name, width) \
+    {"css/CSS2/borders/border-" name ".xht", "css/CSS2/borders/border-" name "-ref.xht", \
+     PASS, NULL, solid_blocks, 0x0000ff, 0x0000ff, width, 96}
+#define BORDER_WIDTH(number, width) \
+    {"css/CSS2/borders/border-left-width-" number ".xht", \
+     "css/CSS2/borders/border-left-width-" number "-ref.xht", \
+     PASS, NULL, border_width_bars, 0, 0, width, 96}
 static const pair cases[] = {
+    BLUE_BORDER("left-003", 5),
+    BLUE_BORDER("right-003", 5),
+    BLUE_BORDER("top-005", 96),
+    BLUE_BORDER("right-005", 96),
+    BLUE_BORDER("bottom-005", 96),
+    BLUE_BORDER("left-005", 96),
+    BORDER_WIDTH("003", 1),
+    BORDER_WIDTH("006", 96),
+    BORDER_WIDTH("025", 16),
+    BORDER_WIDTH("061", 480),
     {"css/css-images/multiple-position-color-stop-linear.html",
      "css/css-images/reference/100x100-blue-green.html",
      PASS, NULL, horizontal_stops, 0, 0, 0, 0},
