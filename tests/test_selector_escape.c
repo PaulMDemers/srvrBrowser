@@ -38,20 +38,23 @@ int main(void) {
         ".q\\\"x{height:22px}/* \" */.plain{height:21px}"
         ".brace\\{x{max-width:12px}.-\\31 23{min-height:13px}"
         ".-é{max-height:14px}[data\\2d code='a\\3a b']{max-height:19px}"
-        "d\\69 v[data-code]{min-height:25px}#a\\,b:\\65 mpty[data-code]{height:26px}</style>"
+        "d\\69 v#type-target{min-height:25px}#type-target:\\65 mpty{height:26px}</style>"
         "<div class='card card:wide'><div data-code='a:b' title='a,b' data-x='abCaBC' data-quote='a\"b' --x=ok id='a,b' class='bar 123 plain emoji😀 q\"x brace{x -123 -é --x'></div></div>"
-        "<div id='tail�' class='bad�'></div>";
+        "<div id='tail�' class='bad�'></div><div id='type-target'></div>";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
-    sb_node *node = NULL;
-    for (size_t i = 0; i < view->doc.count; ++i)
+    sb_node *node = NULL, *target = NULL;
+    for (size_t i = 0; i < view->doc.count; ++i) {
         if (!strcmp(view->doc.nodes[i].id, "a,b")) node = &view->doc.nodes[i];
+        if (!strcmp(view->doc.nodes[i].id, "type-target")) target = &view->doc.nodes[i];
+    }
 
-    assert(node && node->style.width == 208 && node->style.height == 26 &&
+    assert(node && node->style.width == 208 && node->style.height == 21 &&
            node->style.padding[0] == 7 && node->style.border == 3 &&
            node->style.margin[0] == 5 && node->style.min_width == 9 &&
-           node->style.max_width == 12 && node->style.min_height == 25 &&
+           node->style.max_width == 12 && node->style.min_height == 13 &&
            node->style.max_height == 19);
+    assert(target && target->style.min_height == 25 && target->style.height == 26);
     const char script[] =
         "let n=document.getElementById('a,b');"
         "function checks(){return document.querySelector('.card\\\\:wide .bar')===n && "
