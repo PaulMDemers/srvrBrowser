@@ -332,7 +332,13 @@ static void padded_columns(const pair *p, const uint32_t *reference, int height)
     }
 }
 
+#define SUPPORTS(number) \
+    {"css/css-conditional/at-supports-" number ".html", "css/css-conditional/at-supports-001-ref.html", \
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
+
 static const pair cases[] = {
+    SUPPORTS("001"), SUPPORTS("002"), SUPPORTS("003"), SUPPORTS("007"),
+    SUPPORTS("010"), SUPPORTS("016"), SUPPORTS("038"), SUPPORTS("039"),
     {"css/css-grid/layout-algorithm/grid-max-content-tracks-items-with-paddings-001.html",
      "css/css-grid/layout-algorithm/grid-max-content-tracks-items-with-paddings-001-ref.html",
      PASS, NULL, padded_columns, 0x800080, 0x0000ff, 100, 100},

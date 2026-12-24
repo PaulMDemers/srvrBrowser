@@ -4165,6 +4165,126 @@ static int media_matches(char *text, int width, int zoom) {
         start = end + 1;
     }
 }
+
+/* Probe one declaration through the same parser used by ordinary rules.
+ * The temporary arena keeps feature-query declarations out of the cascade. */
+static int supports_declaration(sb_arena *arena, const char *begin, const char *end, bool *out) {
+    sb_view *view = arena->view;
+    sb_style_budget *budget = view->style_budget;
+    size_t length = (size_t)(end - begin);
+    if (budget)
+        for (size_t i = 0; i < length; i += 64)
+            if (style_charge(view, budget)) return -1;
+    sb_arena scratch = {.view = view};
+    char *text = sb_copy(&scratch, begin, length);
+    if (!text) return -1;
+    char *semicolon = delimiter_mode(text, ";", 1);
+    char *colon = delimiter_mode(text, ":", 1);
+    if (*semicolon || !*colon) {
+        *out = false;
+        sb_release(&scratch);
+        return 1;
+    }
+    int failed = 0;
+    decl *parsed = declarations(&scratch, text, &failed);
+    if (failed) {
+        sb_release(&scratch);
+        return -1;
+    }
+    *out = parsed != NULL;
+    /* The current overflow parser accepts auto/scroll for viewport clipping,
+     * but the engine has no nested scrolling behavior. Do not advertise
+     * those values as a usable feature until that behavior exists. */
+    if (parsed && parsed->prop == OVERFLOW && !parsed->has_pending) {
+        char *value_text = trim(colon + 1);
+        if (eq_ascii(value_text, "auto") || eq_ascii(value_text, "scroll")) *out = false;
+    }
+    sb_release(&scratch);
+    return 1;
+}
+static int supports_condition(sb_arena *arena, const char **cursor, int depth, bool *out);
+static int supports_operand(sb_arena *arena, const char **cursor, int depth, bool *out) {
+    if (depth > MEDIA_CONDITION_DEPTH) return sb_fail(arena->view, "CSS supports condition depth limit exceeded");
+    if (arena->view->style_budget && style_charge(arena->view, arena->view->style_budget)) return -1;
+    const char *p = *cursor, *next;
+    if (*p == '(') {
+        next = p + 1;
+        bool nested;
+        int status = supports_condition(arena, &next, depth + 1, &nested);
+        if (status < 0) return status;
+        media_space(&next);
+        if (status && *next == ')') {
+            *out = nested;
+            *cursor = next + 1;
+            return 1;
+        }
+        next = p;
+        status = media_general_end(&next);
+        if (status < 0) return sb_fail(arena->view, "CSS supports condition depth limit exceeded");
+        if (!status) return 0;
+        status = supports_declaration(arena, p + 1, next - 1, out);
+        if (status < 0) return status;
+        *cursor = next;
+        return 1;
+    }
+    if (!media_function_start(p)) return 0;
+    while (ident(*p)) ++p;
+    next = p;
+    int status = media_general_end(&next);
+    if (status < 0) return sb_fail(arena->view, "CSS supports condition depth limit exceeded");
+    if (!status) return 0;
+    if (arena->view->style_budget)
+        for (size_t i = 0, length = (size_t)(next - p); i < length; i += 64)
+            if (style_charge(arena->view, arena->view->style_budget)) return -1;
+    *out = false; /* Unimplemented general-enclosed functions are unsupported. */
+    *cursor = next;
+    return 1;
+}
+static int supports_condition(sb_arena *arena, const char **cursor, int depth, bool *out) {
+    if (depth > MEDIA_CONDITION_DEPTH) return sb_fail(arena->view, "CSS supports condition depth limit exceeded");
+    const char *p = *cursor;
+    media_space(&p);
+    const char *probe = p;
+    if (css_word(&probe, "not") && *probe != '(') {
+        media_space(&probe);
+        bool value;
+        int status = supports_operand(arena, &probe, depth, &value);
+        if (status <= 0) return status;
+        media_space(&probe);
+        *out = !value;
+        *cursor = probe;
+        return 1;
+    }
+    bool value;
+    int status = supports_operand(arena, &p, depth, &value);
+    if (status <= 0) return status;
+    int previous = 0;
+    for (;;) {
+        media_space(&p);
+        probe = p;
+        int operation = css_word(&probe, "and") ? 1 : css_word(&probe, "or") ? 2 : 0;
+        if (!operation) break;
+        if ((previous && previous != operation) || *probe == '(') return 0;
+        media_space(&probe);
+        bool right;
+        status = supports_operand(arena, &probe, depth, &right);
+        if (status <= 0) return status;
+        value = operation == 1 ? value && right : value || right;
+        previous = operation;
+        p = probe;
+    }
+    *out = value;
+    *cursor = p;
+    return 1;
+}
+static int supports_matches(sb_arena *arena, const char *text, bool *matched) {
+    bool value = false;
+    int status = supports_condition(arena, &text, 0, &value);
+    if (status < 0) return -1;
+    media_space(&text);
+    *matched = status && !*text && value;
+    return 0;
+}
 /* Braces cannot appear unquoted in a selector prelude. Do not let an
  * unmatched bracket or parenthesis swallow later stylesheet rules. */
 static char *prelude_end(char *s) {
@@ -4184,9 +4304,9 @@ static char *prelude_end(char *s) {
     }
     return s;
 }
-/* Unlike selectors, media conditions can contain nested simple blocks in
- * general-enclosed terms. Keep those braces inside the media prelude. */
-static bool media_prelude(const char *s) {
+/* Unlike selectors, conditional rules can contain nested simple blocks in
+ * general-enclosed terms. Keep those braces inside the condition prelude. */
+static bool conditional_prelude(const char *s) {
     for (;;) {
         while (ws(*s)) ++s;
         if (s[0] != '/' || s[1] != '*') break;
@@ -4196,9 +4316,10 @@ static bool media_prelude(const char *s) {
         s += 2;
     }
     if (*s++ != '@') return false;
-    return css_word(&s, "media");
+    const char *probe = s;
+    return css_word(&probe, "media") || css_word(&s, "supports");
 }
-static char *media_prelude_end(char *s) {
+static char *conditional_prelude_end(char *s) {
     int parens = 0, brackets = 0, braces = 0;
     char quote = 0;
     for (; *s; ++s) {
@@ -4260,7 +4381,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
     int depth = 0, active = 1;
     if (!s) return -1;
     for (;;) {
-        char *open = media_prelude(s) ? media_prelude_end(s) : prelude_end(s);
+        char *open = conditional_prelude(s) ? conditional_prelude_end(s) : prelude_end(s);
         char *close;
         int failed = 0;
         rule *r;
@@ -4290,11 +4411,16 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         if (*prelude == '@') {
             comments(prelude);
             const char *rest = prelude + 1;
-            if (css_word(&rest, "media")) {
-                doc->has_media = 1;
-                int condition = media_matches((char *)rest, width, zoom);
+            bool media = css_word(&rest, "media"), supports = false, condition = false;
+            if (!media) supports = css_word(&rest, "supports");
+            if (media || supports) {
+                if (media) {
+                    doc->has_media = 1;
+                    condition = media_matches((char *)rest, width, zoom);
+                } else if (active && supports_matches(a, rest, &condition)) return -1;
                 if (depth == MEDIA_DEPTH)
-                    return sb_fail(doc->arena.view, "CSS media depth limit exceeded");
+                    return sb_fail(doc->arena.view, media ? "CSS media depth limit exceeded" :
+                                   "CSS supports depth limit exceeded");
                 *close = 0;
                 stack[depth].next = close + 1;
                 stack[depth].active = active;
