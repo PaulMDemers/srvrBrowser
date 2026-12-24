@@ -173,6 +173,10 @@ int main(void) {
                       "saved[0].className='item '+p[0];saved[1].className='item '+p[1];",
         "let p=Array(2);p.fill('initial');"
         "saved[0].className='item '+p[0];saved[1].className='item '+p[1];");
+    run("array toReversed", "let n=['wide','item'].toReversed().join(' ');"
+                            "saved[0].className=n;saved[1].className=n;",
+        "let n=['initial','item'].toReversed().join(' ');"
+        "saved[0].className=n;saved[1].className=n;");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"
