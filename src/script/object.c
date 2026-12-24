@@ -303,18 +303,24 @@ static js_value array_method_value(unsigned method, js_value base, bool bind) {
     return value;
 }
 
-static unsigned string_method_key(const js_string *key) {
+static unsigned string_method_key(const program *p, size_t offset, size_t source_length, const js_string *key) {
     static const struct { const char *name; unsigned method; } names[] = {
         {"at", JS_INTRINSIC_STRING_AT}, {"codePointAt", JS_INTRINSIC_STRING_CODE_POINT_AT},
         {"startsWith", JS_INTRINSIC_STRING_STARTS_WITH}, {"endsWith", JS_INTRINSIC_STRING_ENDS_WITH},
         {"includes", JS_INTRINSIC_STRING_INCLUDES}, {"indexOf", JS_INTRINSIC_STRING_INDEX_OF},
-        {"lastIndexOf", JS_INTRINSIC_STRING_LAST_INDEX_OF}
+        {"lastIndexOf", JS_INTRINSIC_STRING_LAST_INDEX_OF}, {"slice", JS_INTRINSIC_STRING_SLICE},
+        {"substring", JS_INTRINSIC_STRING_SUBSTRING}, {"charAt", JS_INTRINSIC_STRING_CHAR_AT},
+        {"charCodeAt", JS_INTRINSIC_STRING_CHAR_CODE_AT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
-        size_t length = strlen(names[n].name), i = 0;
-        if (key->length != length) continue;
-        while (i < length && key->units[i] == (unsigned char)names[n].name[i]) ++i;
-        if (i == length) return names[n].method;
+        if (!key) {
+            if (js_matches(p, offset, source_length, names[n].name)) return names[n].method;
+        } else {
+            size_t length = strlen(names[n].name), i = 0;
+            if (key->length != length) continue;
+            while (i < length && key->units[i] == (unsigned char)names[n].name[i]) ++i;
+            if (i == length) return names[n].method;
+        }
     }
     return 0;
 }
@@ -333,7 +339,7 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bo
     js_value converted;
     if (base.kind == SB_SCRIPT_STRING) {
         if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
-        unsigned method = string_method_key(converted.string);
+        unsigned method = string_method_key(p, 0, 0, converted.string);
         js_release(p, converted);
         if (!method) return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
         *out = string_method_value(method, base, bind_method);
@@ -815,13 +821,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
                 *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)base.string->length};
                 return true;
             }
-            unsigned method = js_matches(p, at, length, "at") ? JS_INTRINSIC_STRING_AT :
-                              js_matches(p, at, length, "codePointAt") ? JS_INTRINSIC_STRING_CODE_POINT_AT :
-                              js_matches(p, at, length, "startsWith") ? JS_INTRINSIC_STRING_STARTS_WITH :
-                              js_matches(p, at, length, "endsWith") ? JS_INTRINSIC_STRING_ENDS_WITH :
-                              js_matches(p, at, length, "includes") ? JS_INTRINSIC_STRING_INCLUDES :
-                              js_matches(p, at, length, "indexOf") ? JS_INTRINSIC_STRING_INDEX_OF :
-                              js_matches(p, at, length, "lastIndexOf") ? JS_INTRINSIC_STRING_LAST_INDEX_OF : 0;
+            unsigned method = string_method_key(p, at, length, NULL);
             if (method) {
                 *out = string_method_value(method, base, key->token == JS_LPAREN);
                 return true;

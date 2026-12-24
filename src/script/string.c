@@ -100,6 +100,64 @@ done:
     return ok;
 }
 
+static bool string_extract_index(program *p, js_value value, size_t offset, double *index) {
+    switch (value.kind) {
+        case SB_SCRIPT_NUMBER: *index = value.number; break;
+        case SB_SCRIPT_BOOLEAN: *index = value.number != 0; break;
+        case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: *index = 0; break;
+        case SB_SCRIPT_STRING:
+            if (!js_string_number(p, value.string, offset, index)) return false;
+            break;
+        default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+    }
+    if (isnan(*index)) *index = 0;
+    else if (isfinite(*index)) *index = trunc(*index);
+    return true;
+}
+
+/* Extract by UTF-16 code unit, charging copying in blocks and freeing partial results on failure. */
+static bool string_extract(program *p, js_value callee, const js_value *args, size_t argc,
+                           size_t offset, js_value *out) {
+    const js_string *text = callee.string;
+    bool slice = callee.method == JS_INTRINSIC_STRING_SLICE;
+    bool range = slice || callee.method == JS_INTRINSIC_STRING_SUBSTRING;
+    double first = 0, last = (double)text->length;
+    if (argc && !string_extract_index(p, args[0], offset, &first)) return false;
+    if (range && argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED &&
+        !string_extract_index(p, args[1], offset, &last)) return false;
+    if (!range) {
+        bool valid = first >= 0 && first < (double)text->length;
+        if (callee.method == JS_INTRINSIC_STRING_CHAR_CODE_AT) {
+            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = valid ? text->units[(size_t)first] : NAN};
+            return true;
+        }
+        size_t count = valid ? 1 : 0;
+        js_string *result = js_create_string(p, count, offset);
+        if (!result) return false;
+        if (valid) result->units[0] = text->units[(size_t)first];
+        *out = (js_value){.kind = SB_SCRIPT_STRING, .string = result};
+        return true;
+    }
+    if (slice && first < 0) first += (double)text->length;
+    if (slice && last < 0) last += (double)text->length;
+    if (first < 0) first = 0;
+    else if (first > (double)text->length) first = (double)text->length;
+    if (last < 0) last = 0;
+    else if (last > (double)text->length) last = (double)text->length;
+    if (!slice && first > last) { double temp = first; first = last; last = temp; }
+    size_t start = (size_t)first, end = (size_t)last;
+    size_t length = end > start ? end - start : 0;
+    js_string *result = js_create_string(p, length, offset);
+    if (!result) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = result};
+    for (size_t i = 0; i < length; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { js_release(p, value); return false; }
+        result->units[i] = text->units[start + i];
+    }
+    *out = value;
+    return true;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -112,6 +170,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
         callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF)
         return string_search(p, callee, args, argc, offset, out);
+    if (callee.method >= JS_INTRINSIC_STRING_SLICE && callee.method <= JS_INTRINSIC_STRING_CHAR_CODE_AT)
+        return string_extract(p, callee, args, argc, offset, out);
     double index = 0;
     if (argc) {
         switch (args[0].kind) {
