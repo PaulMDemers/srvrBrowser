@@ -478,14 +478,14 @@ The [An+B parser](../src/css/positions.c) accepts `odd`, `even`, signed integers
 
 ### Pinned reftest baseline
 
-[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 205 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 211 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
 
 ```sh
 ./build/test_wpt_baseline third_party/wpt
 ctest --test-dir build -R wpt_baseline -V
 ```
 
-The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **205 passes, 0 failures and 0 skips**.
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **211 passes, 0 failures and 0 skips**.
 
 | Test | Result | Observation |
 | --- | --- | --- |
@@ -2480,7 +2480,7 @@ The [mixed placement tests](../tests/test_grid_mixed_placement.c) check [row flo
 
 A local Chrome 159 comparison used 200 grids each for definite plus automatic items, additional column locks, additional row locks, both kinds of locks, definite two-column spans and automatic two-column spans. The first group already matched. The remaining groups had 199, 200, 200, 200 and 200 mismatches before the corresponding placement changes. All 1,200 grids matched afterward. This corpus uses uniform 12px columns, 10px rows and integer gaps.
 
-Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 205 static reference pairs and do not execute upstream scripts.
+Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 211 static reference pairs and do not execute upstream scripts.
 
 - The [column adapter](../tests/test_wpt_grid_spans.c) reads an eight-grid excerpt, supplies the applicable support styles and uses deterministic text metrics. It checks 28 annotated child sizes at each of two zooms. Mixed fixed and automatic column sizing reduced the mismatch count from 20 to zero.
 - The [growth adapter](../tests/test_wpt_grid_growth.c) checks the [original page](../third_party/wpt/css/css-grid/layout-algorithm/grid-spanning-items-unspanned-track-growth-limit-001.html) at 100% and 200% zoom. A second layout adds empty probes that reveal the inner edges at 100px and 225px. With the second item starting at 50px and the grid ending at 350px, both axes give tracks of 50px, 50px, 125px and 125px. A local control changing 300px to 299px produced 19 mismatches.
@@ -2497,6 +2497,6 @@ The [cycle tests](../tests/test_css_var_cycles.c) follow the [substitution algor
 
 ### Calculated widths
 
-The [width tests](../tests/test_calc_width.c) cover [calc()](https://www.w3.org/TR/css-values-4/#calc-func) for width, min-width and max-width. One or two signed percentage or whole-pixel terms can use addition or subtraction with whitespace around the operator. The engine keeps the percentage until it knows the containing block, applies the zoomed pixel offset and clamps the result at zero before snapping the edges. Mixed expressions retain hundredths of a percent up to ±1,000% and an offset from −4,096px through 4,095px. Nested arithmetic, multiplication, division and other units remain open.
+The [width tests](../tests/test_calc_width.c) cover [calc()](https://www.w3.org/TR/css-values-4/#calc-func) for width, min-width and max-width. The [math tests](../tests/test_calc_math.c) cover nested sums, parentheses, multiplication by a scalar and division by a nonzero scalar. Addition and subtraction require whitespace around the operator. The engine keeps the percentage until it knows the containing block, applies the zoomed pixel offset and clamps the result at zero before snapping the edges. Mixed expressions retain hundredths of a percent up to ±1,000% and an offset from −4,096px through 4,095px. The parser limits nesting to 32 levels and 64 numeric terms. It rounds final absolute coefficients to whole CSS pixels. Font-relative and viewport units within calculations remain open.
 
 The local Chrome 159 comparison checked 160 cases apiece for width, minimum width, maximum width, right-aligned absolute boxes and a pixel term supplied by a variable. The number of mismatched painted spans fell from 772 to zero across 800 cases. The regression also checks flex and grid children, box sizing, invalid syntax, and repaint after a class and viewport change at two zooms and backing densities.

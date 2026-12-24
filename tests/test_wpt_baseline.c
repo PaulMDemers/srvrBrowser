@@ -102,6 +102,8 @@ static void calc_height_bars(const pair *p, const uint32_t *ref, int height) {
     }
 }
 static const pair cases[] = {
+    {"css/css-values/calc-max-height-block-1.html", "css/css-values/calc-max-height-block-1-ref.html",
+     PASS, NULL, calc_height_bars, 0, 0, 0, 0},
     {"css/css-values/calc-width-block-1.html", "css/css-values/calc-width-block-1-ref.html",
      PASS, NULL, calc_width_bands, 0, 0, 0, 0},
     {"css/css-values/calc-min-width-block-1.html", "css/css-values/calc-width-block-1-ref.html",

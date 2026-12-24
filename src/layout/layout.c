@@ -4324,8 +4324,12 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     f.clip = clip;
     /* Keep the structural box for positioning and stacking even when
      * its children paint outside. Inline flow still clips by default. */
+    /* The viewport bounds painting at the document root. A short body
+     * containing floats must not clip their visible descendants. */
+    bool document_box = !node || (!doc->nodes[node].parent && doc->nodes[node].tag &&
+                                  !strcmp(doc->nodes[node].tag, "body"));
     l->commands[clip].overflow_visible = !style->clip_overflow &&
-        (style->visible_overflow || style->flex_row || style->grid);
+        (document_box || style->visible_overflow || style->flex_row || style->grid);
     l->commands[clip].clip_inset = style->clip_overflow ? border : border + padding[0];
     if (add(l, box_x, border, &f.padding_x) || add(l, box_y, border, &f.padding_y) ||
         add(l, inner_width, padding_width, &f.padding_width)) return -1;
