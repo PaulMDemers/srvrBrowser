@@ -237,11 +237,15 @@ static void direct_images(int mode) {
 }
 
 static void direct_flexing(int mode) {
-    const int widths[]={300,90,90,300,90,90,300,90,90,300,90};
-    const int image_widths[]={100,30,64,100,64,30,80,40,30,90,20};
+    const int widths[]={300,90,90,300,90,90,300,90,90,300,90,120,120,300,120,90,300,120,120,300,120,300};
+    const int image_widths[]={100,30,64,100,64,30,80,40,30,90,20,64,40,100,40,40,100,64,40,90,40,100};
     const char *rules[]={"flex-grow:1", "min-width:0", "", "flex:1", "flex:1",
                          "flex:1;min-width:0", "flex-grow:1;max-width:80px", "min-width:40px",
-                         "overflow:hidden", "flex:1", "min-width:0;max-width:20px"};
+                         "overflow:hidden", "flex:1", "min-width:0;max-width:20px",
+                         "width:80px", "width:80px;min-width:0", "width:80px;flex-grow:1",
+                         "width:40px", "width:40px", "width:80px;flex:1", "width:80px;flex:1",
+                         "width:80px;flex:1;min-width:0", "width:80px;flex-grow:1;max-width:90px",
+                         "width:80px;overflow:hidden", "width:0;flex-grow:1"};
     int gap=mode==9 ? 15 : 0;
     char html[900];
     int len=snprintf(html,sizeof html,
@@ -287,10 +291,11 @@ static void direct_flexing(int mode) {
 }
 
 static void direct_definite_stretch(int mode) {
-    const int widths[]={300,300,300,300,600,600,300,300,300,300};
-    const int image_widths[]={160,100,160,100,200,190,120,100,100,200};
+    const int widths[]={300,300,300,300,600,600,300,300,300,300,300,300};
+    const int image_widths[]={160,100,160,100,200,190,120,100,100,200,80,100};
     const char *rules[]={"", "min-width:0", "flex:1", "flex:1;min-width:0", "flex-grow:1", "flex:1",
-                         "max-width:120px", "min-width:40px", "overflow:hidden", "width:200px;flex-shrink:0"};
+                         "max-width:120px", "min-width:40px", "overflow:hidden", "width:200px;flex-shrink:0",
+                         "width:80px", "width:80px;flex:1;min-width:0"};
     int gap=mode==5 ? 15 : 0;
     char html[900];
     int len=snprintf(html,sizeof html,
@@ -371,11 +376,14 @@ static void direct_definite_edges(void) {
     sb_view_destroy(view);
 }
 
-static void direct_flex_edges(void) {
-    const char *html="<style>body{margin:0}#g{display:flex;width:300px;align-items:flex-start}"
-        "img{flex:1;min-width:0;padding:5px;border:2px solid;margin:3px}</style>"
+static void direct_flex_edges(int mode) {
+    char html[700];
+    int len=snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:flex;width:300px;align-items:flex-start}"
+        "img{%s;min-width:0;padding:5px;border:2px solid;margin:3px}</style>"
         "<a id=g href=gallery><img id=ia src=tile.bmp><img id=ib src=tile.bmp>"
-        "<img id=ic src=tile.bmp></a>";
+        "<img id=ic src=tile.bmp></a>",mode ? "width:100px;box-sizing:border-box" : "flex:1");
+    assert(len>0 && (size_t)len<sizeof html);
     const char *ids[]={"ia","ib","ic"};
     sb_view *view=load_site(html,0,3);
     for (int z=1; z<=2; ++z) {
@@ -469,8 +477,8 @@ static void direct_automatic_minimum(void) {
 static void direct_mixed_and_fallback(void) {
     const char *styles[] = {
         "#g{align-items:center;width:200px}div{width:20px;height:50px;background:red}",
-        "#g{align-items:flex-start}img{flex-grow:1;width:80px}",
-        "#g{align-items:flex-start}img{width:80px}",
+        "#g{align-items:flex-start}img{flex-grow:1;width:50%}",
+        "#g{align-items:flex-start}img{width:80px;height:40px}",
         "#g{align-items:flex-start}img{width:50%;flex-shrink:0}",
         "#g{height:80px;align-items:stretch}",
         "img{max-height:50px;flex-shrink:0}"
@@ -516,9 +524,10 @@ int main(void) {
     direct_definite_center(0);
     direct_definite_center(1);
     direct_definite_edges();
-    for (int mode=0; mode<10; ++mode) direct_definite_stretch(mode);
-    for (int mode=0; mode<11; ++mode) direct_flexing(mode);
-    direct_flex_edges();
+    for (int mode=0; mode<12; ++mode) direct_definite_stretch(mode);
+    for (int mode=0; mode<22; ++mode) direct_flexing(mode);
+    direct_flex_edges(0);
+    direct_flex_edges(1);
     direct_stretch_edges();
     for (int mode=0; mode<4; ++mode) direct_stretch(mode);
     direct_automatic_minimum();

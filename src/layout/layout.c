@@ -2710,8 +2710,8 @@ static bool fixed_flex_image(const flow *f, const sb_node *n, const sb_style *co
         (!s->clip_overflow || s->overflow_clip_only));
 }
 
-/* Natural-ratio images with auto width and height can consume a flexed
- * content width. Keep cross-size constraints and other basis encodings on
+/* Natural-ratio images with auto height can consume a flexed content
+ * width. Keep cross-size constraints and other basis encodings on
  * the fixed-image or ordinary fallback path. */
 static bool flexible_flex_image(const flow *f, const sb_node *n, const sb_style *container) {
     const sb_style *s = &n->style;
@@ -2720,7 +2720,8 @@ static bool flexible_flex_image(const flow *f, const sb_node *n, const sb_style 
         n->image_width > 0 && n->image_height > 0 && s->position == SB_STATIC &&
         !s->float_side && !s->clear_side && s->flex >= 0 &&
         (!s->flex_basis || s->flex_basis == INT_MIN || s->flex_basis == INT_MIN + 1) &&
-        !s->width && !s->height && !s->min_height && !s->max_height &&
+        (s->width >= 0 || s->width == INT_MIN) && s->width < SB_WIDTH_CH &&
+        !s->height && !s->min_height && !s->max_height &&
         (s->min_width >= 0 || s->min_width == INT_MIN) && s->min_width < SB_WIDTH_CH &&
         (s->max_width >= 0 || s->max_width == INT_MIN) && s->max_width < SB_WIDTH_CH &&
         !s->fit_content_width && !s->min_content_width && !s->max_content_width &&
@@ -2789,10 +2790,16 @@ static int flex_children(flow *f, size_t node) {
                     if (flex_image_cross_size(f, &n->style, &cross) ||
                         ratio_size(f->layout, cross, n->image_width, n->image_height, &natural)) return -1;
                 }
+                int specified = natural;
+                if (n->style.width) {
+                    if (resolved_width(f->layout, &n->style, n->style.width, f->width, edge, &specified)) return -1;
+                    if (n->style.border_box) specified = content_limit(specified, edge);
+                    if (natural > specified) natural = specified;
+                }
                 if (width_bounds(f->layout, &n->style, f->width, edge, &item->limits)) return -1;
                 if (!n->style.min_width && (!n->style.clip_overflow || n->style.overflow_clip_only))
                     item->limits.min = natural < item->limits.max ? natural : item->limits.max;
-                item->raw = n->style.flex_basis ? 0 : natural;
+                item->raw = n->style.flex_basis ? 0 : specified;
                 item->base = constrained(item->raw, item->limits);
             } else {
                 item->raw = item->base;
