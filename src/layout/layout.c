@@ -3459,15 +3459,19 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
             !s->ratio_width || s->width || s->height <= 0 || s->min_height != INT_MIN ||
             s->max_height || s->border || s->margin_percent || s->clip_overflow ||
             s->padding[0] || s->padding[1] || s->padding[2] || s->padding[3] ||
-            s->margin[0] || s->margin[1] || s->margin[2] || s->margin[3] ||
+            s->margin[0] < 0 || s->margin[1] < 0 || s->margin[2] < 0 || s->margin[3] < 0 ||
+            s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
+            s->margin[2] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
             (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
             (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
             (s->flex_basis < 0 && s->flex_basis != INT_MIN && s->flex_basis != INT_MIN + 1) ||
             s->flex_basis >= SB_WIDTH_CH) return 0;
         int main = !s->flex_basis ? sb_scaled(f->layout, s->height) :
                    s->flex_basis < 0 ? 0 : sb_scaled(f->layout, s->flex_basis);
-        int extra, lo, hi;
-        if (flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi) ||
+        int extra, lo, hi, margins[4];
+        if (box_margins(f->layout, s, 0, margins) ||
+            nonnegative_size(f->layout, (int64_t)main + margins[0] + margins[2], &main) ||
+            flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi) ||
             nonnegative_size(f->layout, (int64_t)lo + extra, &lo) ||
             nonnegative_size(f->layout, (int64_t)hi + extra, &hi)) return -1;
         if (lo > minimum) minimum = lo;
