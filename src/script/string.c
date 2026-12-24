@@ -272,6 +272,112 @@ static bool string_trim(program *p, js_value callee, size_t offset, js_value *ou
     return true;
 }
 
+typedef struct {
+    program *p;
+    size_t offset, length;
+    uint16_t *output; /* Null during the measuring pass. */
+} replace_writer;
+
+static bool replace_emit(replace_writer *writer, const uint16_t *units, size_t length) {
+    size_t max_units = (SIZE_MAX - sizeof(js_string)) / sizeof(uint16_t);
+    if (length > max_units - writer->length)
+        return js_fail(&writer->p->s, SB_SCRIPT_LIMIT, writer->offset, "string too long");
+    for (size_t i = 0; i < length; i += TEXT_BLOCK) {
+        if (!js_step(&writer->p->s, writer->offset)) return false;
+        size_t block = length - i < TEXT_BLOCK ? length - i : TEXT_BLOCK;
+        if (writer->output) memcpy(writer->output + writer->length + i, units + i, block * sizeof(uint16_t));
+    }
+    writer->length += length;
+    return true;
+}
+
+static bool replace_substitution(replace_writer *writer, const js_string *text,
+                                 const js_string *replacement, size_t at, size_t match_length) {
+    size_t start = 0, i = 0, next_step = 0;
+    while (i < replacement->length) {
+        /* A substitution consumes two units, so exact block boundaries can
+         * be skipped. Charge based on progress instead of i modulo 64. */
+        if (i >= next_step) {
+            if (!js_step(&writer->p->s, writer->offset)) return false;
+            next_step = i + TEXT_BLOCK;
+        }
+        if (replacement->units[i] != '$' || i + 1 == replacement->length) { ++i; continue; }
+        uint16_t next = replacement->units[i + 1];
+        if (next != '$' && next != '&' && next != '`' && next != '\'') { ++i; continue; }
+        if (!replace_emit(writer, replacement->units + start, i - start)) return false;
+        if (next == '$') {
+            if (!replace_emit(writer, replacement->units + i, 1)) return false;
+        } else if (next == '&') {
+            if (!replace_emit(writer, text->units + at, match_length)) return false;
+        } else if (next == '`') {
+            if (!replace_emit(writer, text->units, at)) return false;
+        } else {
+            size_t suffix = at + match_length;
+            if (!replace_emit(writer, text->units + suffix, text->length - suffix)) return false;
+        }
+        i += 2;
+        start = i;
+    }
+    return replace_emit(writer, replacement->units + start, replacement->length - start);
+}
+
+/* The measuring and copying passes use the same bounded UTF-16 scan. */
+static bool replace_pass(replace_writer *writer, const js_string *text, const js_string *search,
+                         const js_string *replacement, bool all, bool *found) {
+    size_t at = 0, copied = 0, n = search->length;
+    *found = false;
+    while (at <= text->length && n <= text->length - at) {
+        if (!js_step(&writer->p->s, writer->offset)) return false;
+        size_t i = 0;
+        while (i < n) {
+            if (!(i % TEXT_BLOCK) && !js_step(&writer->p->s, writer->offset)) return false;
+            if (text->units[at + i] != search->units[i]) break;
+            ++i;
+        }
+        if (i != n) { ++at; continue; }
+        *found = true;
+        if (!replace_emit(writer, text->units + copied, at - copied) ||
+            !replace_substitution(writer, text, replacement, at, n)) return false;
+        copied = at + n;
+        if (!all) break;
+        if (n) at = copied;
+        else if (at < text->length) ++at;
+        else break;
+    }
+    return replace_emit(writer, text->units + copied, text->length - copied);
+}
+
+static bool string_replace(program *p, js_value callee, const js_value *args, size_t argc,
+                           size_t offset, js_value *out) {
+    js_value search = {.kind = SB_SCRIPT_UNDEFINED}, replacement = {.kind = SB_SCRIPT_UNDEFINED};
+    js_value first = argc ? args[0] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    js_value second = argc > 1 ? args[1] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    if (!js_property_key(p, first, offset, &search)) return false;
+    if (!js_property_key(p, second, offset, &replacement)) { js_release(p, search); return false; }
+    bool found = false, ok;
+    bool all = callee.method == JS_INTRINSIC_STRING_REPLACE_ALL;
+    replace_writer writer = {.p = p, .offset = offset};
+    ok = replace_pass(&writer, callee.string, search.string, replacement.string, all, &found);
+    if (ok && !found) {
+        *out = js_retain((js_value){.kind = SB_SCRIPT_STRING, .string = callee.string});
+    } else if (ok) {
+        size_t length = writer.length;
+        js_string *result = js_create_string(p, length, offset);
+        if (!result) ok = false;
+        else {
+            js_value value = {.kind = SB_SCRIPT_STRING, .string = result};
+            writer.output = result->units;
+            writer.length = 0;
+            ok = replace_pass(&writer, callee.string, search.string, replacement.string, all, &found);
+            if (ok) *out = value;
+            else js_release(p, value);
+        }
+    }
+    js_release(p, replacement);
+    js_release(p, search);
+    return ok;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -284,6 +390,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
         callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF)
         return string_search(p, callee, args, argc, offset, out);
+    if (callee.method == JS_INTRINSIC_STRING_REPLACE || callee.method == JS_INTRINSIC_STRING_REPLACE_ALL)
+        return string_replace(p, callee, args, argc, offset, out);
     if (callee.method >= JS_INTRINSIC_STRING_TRIM && callee.method <= JS_INTRINSIC_STRING_TRIM_END)
         return string_trim(p, callee, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_SPLIT)

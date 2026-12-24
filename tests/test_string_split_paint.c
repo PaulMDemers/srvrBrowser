@@ -126,5 +126,13 @@ int main(void) {
         "let p='item initial'.split(' ');saved[0].className=p[0]+' '+p[1];saved[1].className=p[0]+' '+p[1];");
     run("trim", "let n='  item wide  '.trim();saved[0].className=n;saved[1].className=n;",
         "let n='  item initial  '.trim();saved[0].className=n;saved[1].className=n;");
+    run("replace", "saved[0].className=saved[0].className.replace('initial','wide');"
+                   "saved[1].className=saved[1].className.replaceAll('initial','wide');",
+        "saved[0].className=saved[0].className.replace('wide','initial');"
+        "saved[1].className=saved[1].className.replaceAll('wide','initial');");
+    run("string index", "let s='wi';let n='item '+s[0]+s['1']+'de';"
+                        "saved[0].className=n;saved[1].className=n;",
+        "let s='initial';let n='item '+s[0]+s.slice(1,s['length']);"
+        "saved[0].className=n;saved[1].className=n;");
     return 0;
 }

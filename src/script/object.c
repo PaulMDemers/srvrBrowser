@@ -313,7 +313,8 @@ static unsigned string_method_key(const program *p, size_t offset, size_t source
         {"charCodeAt", JS_INTRINSIC_STRING_CHAR_CODE_AT}, {"split", JS_INTRINSIC_STRING_SPLIT},
         {"trim", JS_INTRINSIC_STRING_TRIM}, {"trimStart", JS_INTRINSIC_STRING_TRIM_START},
         {"trimEnd", JS_INTRINSIC_STRING_TRIM_END}, {"trimLeft", JS_INTRINSIC_STRING_TRIM_START},
-        {"trimRight", JS_INTRINSIC_STRING_TRIM_END}
+        {"trimRight", JS_INTRINSIC_STRING_TRIM_END}, {"replace", JS_INTRINSIC_STRING_REPLACE},
+        {"replaceAll", JS_INTRINSIC_STRING_REPLACE_ALL}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         if (!key) {
@@ -341,11 +342,52 @@ static js_value string_method_value(unsigned method, js_value base, bool bind) {
 bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bool bind_method, js_value *out) {
     js_value converted;
     if (base.kind == SB_SCRIPT_STRING) {
+        /* A finite, nonnegative integer smaller than the string length is a
+         * canonical index; all other numeric keys cannot name a string unit. */
+        if (key.kind == SB_SCRIPT_NUMBER) {
+            double number = key.number;
+            *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+            if (isfinite(number) && number >= 0 && trunc(number) == number &&
+                number < (double)base.string->length) {
+                js_string *unit = js_create_string(p, 1, offset);
+                if (!unit) return false;
+                unit->units[0] = base.string->units[(size_t)number];
+                *out = (js_value){.kind = SB_SCRIPT_STRING, .string = unit};
+            }
+            return true;
+        }
         if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
-        unsigned method = string_method_key(p, 0, 0, converted.string);
+        const js_string *str = converted.string;
+        if (array_length_key(str)) {
+            js_release(p, converted);
+            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)base.string->length};
+            return true;
+        }
+        unsigned method = string_method_key(p, 0, 0, str);
+        if (method) {
+            js_release(p, converted);
+            *out = string_method_value(method, base, bind_method);
+            return true;
+        }
+        bool valid = str->length && (str->length == 1 || str->units[0] != '0');
+        size_t index = 0;
+        for (size_t i = 0; valid && i < str->length; ++i) {
+            if (!js_step(&p->s, offset)) { js_release(p, converted); return false; }
+            uint16_t c = str->units[i];
+            if (c < '0' || c > '9' || index > (SIZE_MAX - (c - '0')) / 10) valid = false;
+            else {
+                index = index * 10 + (c - '0');
+                if (index >= base.string->length) valid = false;
+            }
+        }
         js_release(p, converted);
-        if (!method) return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
-        *out = string_method_value(method, base, bind_method);
+        *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        if (valid) {
+            js_string *unit = js_create_string(p, 1, offset);
+            if (!unit) return false;
+            unit->units[0] = base.string->units[index];
+            *out = (js_value){.kind = SB_SCRIPT_STRING, .string = unit};
+        }
         return true;
     }
     if (base.kind == SB_SCRIPT_OBJECT && base.object->host_id && p->host.read_index) {

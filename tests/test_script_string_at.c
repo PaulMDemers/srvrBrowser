@@ -66,9 +66,7 @@ int main(void) {
     assert(sb_script_run(stress, strlen(stress), &options, &result) == SB_SCRIPT_OK &&
            result.kind == SB_SCRIPT_BOOLEAN && result.number == 1);
     sb_script_result_dispose(&result);
-    const char *unsupported = "'abc'[0];";
-    assert(sb_script_run(unsupported, strlen(unsupported), NULL, &result) == SB_SCRIPT_TYPE);
-    sb_script_result_dispose(&result);
+    check("'abc'[0]==='a' && 'abc'[3]===undefined;");
     cleanup();
     puts("string at and codePointAt passed");
     return 0;
