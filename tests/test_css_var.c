@@ -68,7 +68,7 @@ int main(void) {
     color(view,"repeated",0x010101); color(view,"overlap",0x800080);
     color(view,"badSyntax",0x0000ff); color(view,"badCustom",0xff0000);
     color(view,"notVar",0x0000ff);
-    color(view,"fallbackCycle",0x800080); color(view,"siblingChild1",0x0000ff);
+    color(view,"fallbackCycle",0xff0000); color(view,"siblingChild1",0x0000ff);
     color(view,"siblingChild2",0xff0000); color(view,"reset",0x008000);
     size_t mutate = 0;
     for (size_t i = 0; i < view->doc.count; ++i)

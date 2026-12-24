@@ -3271,7 +3271,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
  * scratch arena. Color, background-color, size and spacing longhands support substitution. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
-    int important, specificity;
+    int important, specificity, resolving;
     size_t order;
     bool cyclic;
     struct custom_value *next;
@@ -3281,6 +3281,8 @@ typedef struct {
     sb_view *view;
     sb_style_budget *budget;
     custom_value *head, *parent;
+    custom_value *stack[CUSTOM_DEPTH];
+    int stack_depth;
     bool failed;
 } custom_context;
 static custom_value *custom_find(custom_context *ctx, custom_value *entry, const char *name, size_t len) {
@@ -3382,6 +3384,12 @@ static int custom_expand(custom_context *, const char *, const char *, char *, s
 static int custom_resolve(custom_context *ctx, custom_value *entry, int depth) {
     if (entry->computed || entry->cyclic) return 1;
     if (depth >= CUSTOM_DEPTH) return sb_fail(ctx->view, "CSS variable depth limit exceeded");
+    if (entry->resolving) {
+        int first = ctx->stack_depth - 1;
+        while (first >= 0 && ctx->stack[first] != entry) --first;
+        for (int i = first; i >= 0 && i < ctx->stack_depth; ++i) ctx->stack[i]->cyclic = true;
+        return 1;
+    }
     if (eq_ascii(entry->raw, "initial")) { entry->cyclic = true; return 1; }
     if (eq_ascii(entry->raw, "inherit") || eq_ascii(entry->raw, "unset")) {
         custom_value *parent = custom_find(ctx, ctx->parent, entry->name, strlen(entry->name));
@@ -3390,10 +3398,13 @@ static int custom_resolve(custom_context *ctx, custom_value *entry, int depth) {
         else entry->cyclic = true;
         return 1;
     }
+    if (ctx->stack_depth == CUSTOM_DEPTH) return sb_fail(ctx->view, "CSS variable depth limit exceeded");
+    entry->resolving = 1; ctx->stack[ctx->stack_depth++] = entry;
     char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
     int ok = custom_expand(ctx, entry->raw, entry->raw + strlen(entry->raw), buffer, &used, depth + 1);
+    --ctx->stack_depth; entry->resolving = 0;
     if (ok < 0) return -1;
-    if (!ok) { entry->cyclic = true; return 1; }
+    if (!ok || entry->cyclic) { entry->cyclic = true; return 1; }
     entry->computed = sb_copy(ctx->arena, buffer, used);
     return entry->computed ? 1 : -1;
 }
@@ -3421,6 +3432,7 @@ static int custom_expand(custom_context *ctx, const char *start, const char *end
         custom_value *entry = custom_find(ctx, ctx->head, name, len);
         if (ctx->failed) return -1;
         if (entry && custom_resolve(ctx, entry, depth + 1) < 0) return -1;
+        if (ctx->stack_depth && ctx->stack[ctx->stack_depth - 1]->cyclic) return 0;
         if (entry && entry->computed) {
             if (!custom_append(out, used, entry->computed, strlen(entry->computed))) return 0;
         } else if (fallback) {
@@ -3433,40 +3445,8 @@ static int custom_expand(custom_context *ctx, const char *start, const char *end
     return custom_append(out, used, chunk, (size_t)(end - chunk));
 }
 static int custom_compute(custom_context *ctx) {
-    custom_value *local[CUSTOM_LIMIT]; uint64_t edges[CUSTOM_LIMIT] = {0};
-    int count = 0;
-    for (custom_value *p = ctx->head; p != ctx->parent; p = p->next) local[count++] = p;
-    for (int i = 0; i < count; ++i) {
-        const char *start = local[i]->raw, *end = start + strlen(start); char quote = 0;
-        for (const char *p = start; p < end; ++p) {
-            if (ctx->budget && !((size_t)(p - start) % 64) && style_charge(ctx->view, ctx->budget)) return -1;
-            if (*p == '\\' && p + 1 < end) { ++p; continue; }
-            if (quote) { if (*p == quote) quote = 0; continue; }
-            if (*p == '\'' || *p == '"') { quote = *p; continue; }
-            if (!custom_var_at(start, p, end)) continue;
-            const char *name, *fallback, *close; size_t len;
-            int parsed = custom_call(ctx->view, p, end, &name, &len, &fallback, &close);
-            if (parsed < 0) return -1;
-            if (!parsed) { local[i]->cyclic = true; break; }
-            for (int j = 0; j < count; ++j) {
-                if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
-                if (strlen(local[j]->name) == len && !memcmp(local[j]->name, name, len)) {
-                    edges[i] |= UINT64_C(1) << j; break;
-                }
-            }
-            /* Also scan var() calls inside fallbacks, even if not selected. */
-        }
-    }
-    /* Transitive closure identifies every member of intersecting cycles. */
-    for (int k = 0; k < count; ++k)
-        for (int i = 0; i < count; ++i) {
-            if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
-            if (edges[i] & (UINT64_C(1) << k)) edges[i] |= edges[k];
-        }
-    for (int i = 0; i < count; ++i)
-        if (edges[i] & (UINT64_C(1) << i)) local[i]->cyclic = true;
-    for (int i = 0; i < count; ++i)
-        if (custom_resolve(ctx, local[i], 0) < 0) return -1;
+    for (custom_value *entry = ctx->head; entry != ctx->parent; entry = entry->next)
+        if (custom_resolve(ctx, entry, 0) < 0) return -1;
     return 0;
 }
 static int pending_spacing_value(int property, char *text, int *out) {
