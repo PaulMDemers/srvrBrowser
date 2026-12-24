@@ -14,7 +14,7 @@ typedef struct { const char *name, *value; } custom_decl;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
-    bool order_inherit, grid_negative, pending_shorthand;
+    bool order_inherit, grid_negative, has_pending, pending_shorthand;
     z_kind z_kind;
     sb_gradient *gradient;
     union { int32_t *tracks; const char *pending; custom_decl *custom; };
@@ -982,7 +982,7 @@ static int value(int prop, const char *s, int *out) {
     if (prop == DECORATION_LINE) return decoration_line_value(s, out);
     if (prop == DECORATION_COLOR) return value(COLOR, s, out);
     if (prop == BACKGROUND_CLIP) {
-        if (eq_ascii(s, "border-box")) *out = SB_BACKGROUND_BORDER;
+        if (eq_ascii(s, "border-box") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) *out = SB_BACKGROUND_BORDER;
         else if (eq_ascii(s, "padding-box")) *out = SB_BACKGROUND_PADDING;
         else if (eq_ascii(s, "content-box")) *out = SB_BACKGROUND_CONTENT;
         else if (eq_ascii(s, "inherit")) *out = -1;
@@ -1474,7 +1474,7 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->value = n;
     (*slot)->important = imp;
     (*slot)->color_kind = kind;
-    if (pending_property(p)) { (*slot)->pending = NULL; (*slot)->pending_shorthand = false; }
+    if (pending_property(p)) { (*slot)->pending = NULL; (*slot)->has_pending = false; (*slot)->pending_shorthand = false; }
     if (tracks) {
         if (!(*slot)->tracks) {
             (*slot)->tracks = sb_alloc(a, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
@@ -1492,7 +1492,7 @@ static int set_pending(sb_arena *a, decl **first, int p, int imp, const char *ra
     if (set_declaration(a, first, p, 0, imp, NULL)) return -1;
     decl *d = *first;
     while (d && d->prop != p) d = d->next;
-    if (d && d->important <= imp) { d->pending = raw; d->pending_shorthand = shorthand_value; }
+    if (d && d->important <= imp) { d->pending = raw; d->has_pending = true; d->pending_shorthand = shorthand_value; }
     return 0;
 }
 static int set_color_declaration(sb_arena *a, decl **first, int p, int n, int imp,
@@ -1536,13 +1536,17 @@ static int set_image_declaration(sb_arena *a, decl **first, int inherit, int imp
     d->gradient = copy;
     return 0;
 }
+static int parse_image_value(const char *v, sb_gradient *gradient, bool *inherit, bool *has_image) {
+    *inherit = false; *has_image = false;
+    if (eq_ascii(v, "inherit")) { *inherit = true; return 1; }
+    if (eq_ascii(v, "none") || eq_ascii(v, "initial") || eq_ascii(v, "unset")) return 1;
+    if (!gradient_value(v, gradient)) return 0;
+    *has_image = true; return 1;
+}
 static int image_declaration(sb_arena *a, decl **first, const char *v, int imp) {
-    sb_gradient gradient;
-    if (eq_ascii(v, "inherit")) return set_image_declaration(a, first, 1, imp, NULL);
-    if (eq_ascii(v, "none") || eq_ascii(v, "initial") || eq_ascii(v, "unset"))
-        return set_image_declaration(a, first, 0, imp, NULL);
-    if (!gradient_value(v, &gradient)) return 0;
-    return set_image_declaration(a, first, 0, imp, &gradient);
+    sb_gradient gradient; bool inherit, has_image;
+    if (!parse_image_value(v, &gradient, &inherit, &has_image)) return 0;
+    return set_image_declaration(a, first, inherit, imp, has_image ? &gradient : NULL);
 }
 typedef struct {
     int color, clip;
@@ -2216,7 +2220,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     for (int i = 0; i < components; ++i)
                         if (set_pending(a, &first, first_property + i, imp, v, true)) { *failed = 1; break; }
                 }
-            } else if (pending_property(p) && p != BACKGROUND_IMAGE && p != BACKGROUND_CLIP && contains_var(v)) {
+            } else if (pending_property(p) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
@@ -3574,7 +3578,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->order = o;
         r->color_kind = d->color_kind;
         int resolved_value = d->value;
-        if (pending_property(d->prop) && d->pending) {
+        if (d->has_pending) {
             char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
             int expanded = custom_expand(custom, d->pending, d->pending + strlen(d->pending), buffer, &used, 0);
             if (expanded < 0) return -1;
@@ -3617,6 +3621,17 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     s->background_transparency = (uint8_t)((uint32_t)color >> 24);
                     s->has_background = s->background_transparency != 255;
                 }
+            } else if (d->prop == BACKGROUND_IMAGE) {
+                sb_gradient gradient; bool inherit = false, has_image = false;
+                if (expanded) (void)parse_image_value(text, &gradient, &inherit, &has_image);
+                if (inherit && parent) s->gradient = parent->gradient;
+                else if (has_image) s->gradient = gradient;
+                else memset(&s->gradient, 0, sizeof s->gradient);
+            } else if (d->prop == BACKGROUND_CLIP) {
+                if (!expanded || !value(BACKGROUND_CLIP, text, &resolved_value))
+                    resolved_value = SB_BACKGROUND_BORDER;
+                s->background_clip = resolved_value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
+                                                        : (sb_background_clip)resolved_value;
             } else if (typography_property(d->prop)) {
                 if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset"))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
@@ -4108,7 +4123,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     bool uses_custom = false;
     for (r = rules; r && !uses_custom; r = r->next)
         for (decl *d = r->decls; d; d = d->next)
-            if (d->prop == -1 || (pending_property(d->prop) && d->pending)) {
+            if (d->prop == -1 || d->has_pending) {
                 uses_custom = true; break;
             }
     for (i = 0; i < doc->count && !uses_custom; ++i)
