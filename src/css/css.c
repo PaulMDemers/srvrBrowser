@@ -2770,6 +2770,7 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
         ++p;
         while (ws(*p)) ++p;
         if (css_word(&p, "min-content")) *minimum = SB_GRID_MIN_CONTENT;
+        else if (css_word(&p, "max-content")) *minimum = SB_GRID_MAX_CONTENT;
         else if (!grid_fixed_track(&p, minimum)) return 0;
         while (ws(*p)) ++p;
         if (*p++ != ',') return 0;

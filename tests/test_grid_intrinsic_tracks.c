@@ -62,11 +62,38 @@ static void rows(sb_view *v) {
     }
 }
 
+/* The first item is 30px on one line, or 15px when it breaks.
+ * Its maximum contribution must floor both a fixed and a flexible cap. */
+static void minmax(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:35px;height:70px;"
+        "grid-template-columns:minmax(var(--floor,max-content),1fr) 15px;"
+        "grid-template-columns:minmax(max-contentX,1fr) 4px;"
+        "grid-template-rows:minmax(MAX-content,10px) 1fr}"
+        "#g.tight{--floor:min-content}"
+        "#g.fixed{grid-template-columns:minmax(max-content,10px) 15px}"
+        "#g>div{background:blue}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b><div style='height:35px'></div></div>"
+        "<div id=c></div></div>";
+    const char *classes[] = {"", "tight", "fixed", ""};
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    for (int pass = 0; pass < 4; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), classes[pass], NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *a = fill(v, "a"), *b = fill(v, "b"), *c = fill(v, "c");
+            assert(a->w == (pass == 1 ? 20 : 30) * z && b->x == a->w && b->w == 15 * z);
+            assert(a->h == 35 * z && c->y == a->h && c->h == 35 * z);
+        }
+    }
+}
+
 int main(void) {
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v);
     columns(v);
     rows(v);
+    minmax(v);
     sb_view_destroy(v);
     puts("intrinsic column and row tracks passed");
     return 0;

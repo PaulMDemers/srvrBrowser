@@ -4052,8 +4052,8 @@ static bool grid_mixed_flex_track(int value) {
 
 /* The contribution and flex passes handle content, fixed and percentage minima. */
 static bool grid_mixed_flex_minimum(int value) {
-    return !value || value == SB_GRID_ZERO || value == SB_GRID_MIN_CONTENT ||
-           (value < 0 && value > SB_GRID_MIN_CONTENT) || value >= SB_GRID_PERCENT;
+    return !value || value == SB_GRID_ZERO || grid_intrinsic_minimum(value) ||
+           (value < 0 && value > SB_GRID_MAX_CONTENT) || value >= SB_GRID_PERCENT;
 }
 
 /* Deferred stretching cannot resize positioned descendant layers. */
@@ -4260,7 +4260,7 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     bool content_minimum = false;
     for (int i = 0; i < grid->grid_count; ++i)
         if (grid_mixed_flex_track(grid->grid_columns[i]) &&
-            grid->grid_column_min[i] == SB_GRID_MIN_CONTENT) content_minimum = true;
+            grid_intrinsic_minimum(grid->grid_column_min[i])) content_minimum = true;
     int largest_auto_span = 1;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
