@@ -67,6 +67,42 @@ static void fractional(sb_view *v, const char *container, const char *style, int
     }
 }
 
+/* The definite row supplies both aspect ratios. Contributions follow
+ * order-modified placement and must not leak to the flexible sibling. */
+static void adjacent_columns(sb_view *view) {
+    const char html[] =
+        "<style>body{margin:0}#grid{display:grid;width:292px;grid-template-rows:112px;"
+        "grid-template-columns:max-content min-content 1fr;gap:8px}"
+        "#first>div{height:100%;aspect-ratio:1;background:red}"
+        "#second>div{height:50%;aspect-ratio:1;background:green}"
+        "#grid.swap #second{order:-1}#tail{background:blue}"
+        "#grid.lead{grid-template-columns:40px 132px 1fr;justify-items:center}"
+        "#grid.lead #tail{order:-1;width:40px}</style>"
+        "<div id=grid><div id=first><div></div></div><div style='display:none'></div>"
+        "<div id=second><div></div></div><div id=tail></div></div>";
+    assert(!sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    size_t grid = 1;
+    while (grid < view->doc.count && (!view->doc.nodes[grid].id || strcmp(view->doc.nodes[grid].id, "grid"))) ++grid;
+    assert(grid < view->doc.count);
+    const char *classes[] = {"", "swap", "lead", ""};
+    for (int pass = 0; pass < 4; ++pass) {
+        if (pass) assert(!sb_document_update(view, grid, classes[pass], NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(view, z * 100));
+            const sb_command *a = fill(view, 0xff0000), *b = fill(view, 0x008000), *tail = fill(view, 0x0000ff);
+            if (pass == 2) {
+                assert(tail->x == 0 && tail->w == 40 * z);
+                assert(a->x == 58 * z && a->w == 112 * z);
+                assert(b->x == 212 * z && b->w == 56 * z);
+                continue;
+            }
+            assert(a->w == 112 * z && a->h == a->w && a->x == (pass == 1 ? 64 : 0) * z);
+            assert(b->w == 56 * z && b->h == b->w && b->x == (pass == 1 ? 0 : 120) * z);
+            assert(tail->x == 184 * z && tail->w == 108 * z);
+        }
+    }
+}
+
 int main(void) {
     sb_view *view = sb_srvrui_create(NULL);
     assert(view);
@@ -82,6 +118,7 @@ int main(void) {
     fractional(view, "", "box-sizing:border-box;padding:1px;aspect-ratio:auto 2", 23, 25);
     fractional(view, "", "max-height:10px", 20, 20);
     fractional(view, "", "max-height:10px;min-height:15px", 30, 30);
+    adjacent_columns(view);
     sb_view_destroy(view);
     puts("630 grid ratio geometries matched at both zooms");
     return 0;
