@@ -1880,6 +1880,14 @@ static int object_position_part(const char *part, int *value) {
     *value = sb_object_length(0, false);
     return OBJECT_LENGTH;
 }
+static int edge_offset(int edge, int offset) {
+    if (sb_object_is_length(offset)) {
+        int pixels = sb_object_length_pixels(offset);
+        return sb_object_length(edge < 0 ? pixels : -pixels, edge > 0);
+    }
+    return edge < 0 ? offset : -offset;
+}
+
 static int object_position_values(char *tokens[], int count, int values[2]) {
     int parts[4], kinds[4];
     if (count != 1 && count != 2 && count != 4) return 0;
@@ -1895,13 +1903,8 @@ static int object_position_values(char *tokens[], int count, int values[2]) {
             (kinds[3] != OBJECT_PERCENT && kinds[3] != OBJECT_LENGTH && kinds[3] != OBJECT_CALC) ||
             !((kinds[0] == OBJECT_HORIZONTAL && kinds[2] == OBJECT_VERTICAL) ||
               (kinds[0] == OBJECT_VERTICAL && kinds[2] == OBJECT_HORIZONTAL))) return 0;
-        for (int i = 0; i < 4; i += 2) {
-            int axis = kinds[i] == OBJECT_VERTICAL;
-            if (kinds[i + 1] == OBJECT_LENGTH) {
-                int pixels = sb_object_length_pixels(parts[i + 1]);
-                values[axis] = sb_object_length(parts[i] < 0 ? pixels : -pixels, parts[i] > 0);
-            } else values[axis] = parts[i] < 0 ? parts[i + 1] : -parts[i + 1];
-        }
+        for (int i = 0; i < 4; i += 2)
+            values[kinds[i] == OBJECT_VERTICAL] = edge_offset(parts[i], parts[i+1]);
         return 1;
     }
     if (kinds[0] != OBJECT_PERCENT && kinds[1] != OBJECT_PERCENT &&
@@ -1916,6 +1919,24 @@ static int object_position_values(char *tokens[], int count, int values[2]) {
     return 1;
 }
 /* Keep functions such as rgb() together while splitting at whitespace. */
+/* CSS Backgrounds additionally accepts three components. One edge has
+ * an offset, and the other axis is a bare edge or center. */
+static int background_position_values(char *tokens[], int count, int values[2]) {
+    if (count != 3) return object_position_values(tokens, count, values);
+    int parts[3], kinds[3];
+    for (int i = 0; i < 3; ++i)
+        if (!(kinds[i] = object_position_part(tokens[i], &parts[i]))) return 0;
+    int edge = kinds[1] >= OBJECT_PERCENT ? 0 : 1;
+    int other = edge ? 0 : 2;
+    if ((kinds[edge] != OBJECT_HORIZONTAL && kinds[edge] != OBJECT_VERTICAL) ||
+        kinds[edge+1] < OBJECT_PERCENT || kinds[other] > OBJECT_CENTER ||
+        kinds[other] == kinds[edge]) return 0;
+    int axis = kinds[edge] == OBJECT_VERTICAL;
+    values[axis] = edge_offset(parts[edge], parts[edge+1]);
+    values[1-axis] = parts[other];
+    return 1;
+}
+
 static int shorthand_tokens(char *v, char **tokens, int capacity) {
     int count = 0;
     while (*v) {
@@ -1962,7 +1983,7 @@ static int tile_value(int p, char *text, int32_t pair[2]) {
     char *parts[4];
     int count = shorthand_tokens(text, parts, 4);
     if (p == BACKGROUND_POSITION)
-        return object_position_values(parts, count, pair) ? TILE_PAIR : -1;
+        return background_position_values(parts, count, pair) ? TILE_PAIR : -1;
     return tile_size(parts, count, pair);
 }
 
@@ -2068,7 +2089,7 @@ static int parse_background_value(const char *v, background_value *out) {
             if (out->position_kind) return 0;
             int start = i;
             while (i+1 < count && object_position_part(parts[i+1], &parsed)) ++i;
-            if (!object_position_values(parts+start, i-start+1, out->position)) return 0;
+            if (!background_position_values(parts+start, i-start+1, out->position)) return 0;
             out->position_kind = TILE_PAIR;
             if (i+1 < count && !strcmp(parts[i+1], "/")) {
                 i += 2;

@@ -111,6 +111,15 @@ static void boxes(void) {
 
 int main(void) {
     boxes();
+    check("background-size:8px;background-position:right 2px top",8,14,0,0);
+    check("background-size:8px;background-position:center right 25%",8,12,0,0);
+    check("background-size:8px;background-position:bottom 1px center",8,8,0,0);
+    check("background-size:8px;background-position:var(--pos,top right calc(25% - 1px))",8,13,0,0);
+    check("background-size:8px;background-position:bottom left -3px",8,-3,0,0);
+    check("background-size:8px;background-position:2px top;background-position:left 3px right;"
+          "background-position:center 3px top;background-position:2px right 3px;"
+          "background-position:right 3px 4px",8,2,0,0);
+    check("background:top right 2px/8px " BANDS,8,14,0,0);
     check("background:" BANDS " right 2px top 0 / 8px repeat-x",8,14,0,0);
     check("background:var(--offset,2px) top/var(--w,8px) " BANDS " repeat",8,2,0,1);
     check("background:rgb(0 0 0 / 25%) center/8px auto " BANDS,8,8,0,0);
