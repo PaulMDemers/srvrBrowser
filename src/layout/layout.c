@@ -82,7 +82,7 @@ struct flow {
     bool first_line;
     size_t block;
     int strut_ascent, strut_descent, last_baseline;
-    bool has_baseline, first_item_baseline, item_from_bottom;
+    bool has_baseline, first_item_baseline, last_item_baseline, item_from_bottom, ratio_height;
     size_t item_clip;
     int item_offset;
     fragment *line, *line_last, *word, *word_last;
@@ -667,7 +667,7 @@ static int flush_line(flow *f, bool force, bool last) {
         }
         if (paint_fragment(f, p, f->y, anchor, offset)) return -1;
     }
-    if (f->doc->nodes[f->block].style.display == SB_INLINE_BLOCK ||
+    if (f->doc->nodes[f->block].style.display == SB_INLINE_BLOCK || f->last_item_baseline ||
         (f->first_item_baseline && !f->has_baseline)) {
         if (signed_coordinate(f->layout, (int64_t)f->y + baseline, &f->last_baseline)) return -1;
         f->has_baseline = true;
@@ -1288,8 +1288,19 @@ static int marker(flow *f, size_t node) {
 }
 static int ratio_size(sb_layout *l, int value, int numerator, int denominator, int *out) {
     int64_t result = ((int64_t)value * numerator + denominator / 2) / denominator;
-    if (result > INT_MAX) return error(l, "image dimensions overflow");
+    if (result > INT_MAX) return error(l, "ratio dimensions overflow");
     *out = (int)result;
+    return 0;
+}
+/* CSS Sizing 4 §4.1. Transfer the specified box, returning a content
+ * size. The combined auto-and-ratio form always uses the content box. */
+static int aspect_transfer(sb_layout *l, const sb_style *s, bool to_height,
+                           int source, int source_edges, int dest_edges, int *out) {
+    bool border = s->border_box && !s->ratio_auto;
+    int width = s->ratio_width, height = s->ratio_height;
+    if (border && add(l, source, source_edges, &source)) return -1;
+    if (ratio_size(l, source, to_height ? height : width, to_height ? width : height, out)) return -1;
+    if (border) *out = content_limit(*out, dest_edges);
     return 0;
 }
 static int atomic_dimensions(sb_layout *l, const sb_node *n, int available, int height_basis,
@@ -1598,7 +1609,8 @@ static int inline_text_box(flow *f, size_t node) {
     int margin[4], bottom, width = -1;
     block_geometry box;
     if (flush_word(f) || box_margins(l, s, f->width, margin)) return -1;
-    if (!s->width && !s->grid && fit_auto_width(f, node, f->width, f->width, &width)) return -1;
+    if (!s->width && !s->grid && !(s->ratio_width && has_height(s->height, f->child_height)) &&
+        fit_auto_width(f, node, f->width, f->width, &width)) return -1;
     size_t first = l->count;
     if (block(l, f->doc, node, 0, f->width, 0, &bottom, NULL, 0, f->width,
               f->child_height, width, -1, &box, NULL, f)) return -1;
@@ -1726,7 +1738,7 @@ static int children(flow *f, size_t node) {
                 f->pending_space = false;
             }
         } else if (n->style.display == SB_INLINE_BLOCK &&
-                   (n->first || n->style.flex_row || n->style.grid)) {
+                   (n->first || n->style.flex_row || n->style.grid || n->style.ratio_width)) {
             reset_break_state(f);
             if (inline_text_box(f, i)) return -1;
             reset_break_state(f);
@@ -2195,6 +2207,14 @@ enum { CONTENT_BASIS = -2 };
 static int resolve_content_height(flow *f, const sb_style *style, int natural, int *out) {
     if (f->child_height >= 0) {
         *out = f->child_height;
+        /* Non-scrollable auto minima can grow beyond the preferred ratio.
+         * Retain the ratio height as the percentage basis of descendants. */
+        if (f->ratio_height && !style->min_height && (!style->clip_overflow || style->overflow_clip_only) &&
+            natural > *out) {
+            bounds limits;
+            if (height_bounds(f->layout, style, f->height_basis, f->vertical_edges, &limits)) return -1;
+            *out = constrained(natural, limits);
+        }
         return 0;
     }
     sb_layout *l = f->layout;
@@ -3582,6 +3602,10 @@ static int layout_grid_item(flow *f, const sb_style *style, size_t i, grid_span 
     int margins[4];
     if (box_margins(f->layout, &n->style, column.size, margins)) return -1;
     sb_item_align align = item_alignment(style, &n->style);
+    /* Grid's normal block-axis alignment preserves preferred ratios. */
+    if (align == SB_ITEM_STRETCH && n->style.ratio_width &&
+        !(n->style.align_self == SB_ITEM_AUTO ? style->stretch_items : n->style.stretch_self))
+        align = SB_ITEM_START;
     bool auto_top = n->style.margin[0] == SB_MARGIN_AUTO, auto_bottom = n->style.margin[2] == SB_MARGIN_AUTO;
     if (track_height >= 0 && !n->style.height && align == SB_ITEM_STRETCH && !auto_top && !auto_bottom) {
         int edge, horizontal, padding[4];
@@ -4951,6 +4975,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (parent && !parent->item_clip) {
         const sb_style *outer = &doc->nodes[parent->block].style;
         f.first_item_baseline = outer->display == SB_INLINE_BLOCK && (outer->flex_row || outer->grid);
+        f.last_item_baseline = outer->display == SB_INLINE_BLOCK && !outer->flex_row && !outer->grid;
     }
     /* Preserve existing formatting-context handling for floats, flex and grid;
      * propagation across their item placement needs separate verification. */
@@ -5011,6 +5036,8 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     } else if (style->width) {
         if (resolved_width(l, style, style->width, percentage_basis, horizontal, &specified)) return -1;
         inner_width = style->border_box ? (specified > horizontal ? specified - horizontal : 0) : specified;
+    } else if (style->ratio_width && f.child_height >= 0 && !intrinsic_width(style)) {
+        if (aspect_transfer(l, style, false, f.child_height, vertical, horizontal, &inner_width)) return -1;
     } else {
         int64_t remaining = (int64_t)width - ml - mr - (int64_t)horizontal;
         if (nonnegative_size(l, remaining, &inner_width)) return -1;
@@ -5019,6 +5046,12 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
         bounds limits;
         if (width_bounds(l, style, percentage_basis, horizontal, &limits)) return -1;
         inner_width = constrained(inner_width, limits);
+        if (style->ratio_width && f.child_height < 0 && forced_content_height == -1) {
+            int preferred;
+            if (aspect_transfer(l, style, true, inner_width, horizontal, vertical, &preferred) ||
+                resolve_content_height(&f, style, preferred, &f.child_height)) return -1;
+            f.ratio_height = true;
+        }
     }
     if (add(l, inner_width, horizontal, &outer_width)) return -1;
     if (nonnegative_size(l, (int64_t)width - ml - mr - outer_width, &extra)) return -1;
@@ -5244,6 +5277,10 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     /* The first item can still move and stretch during packing. Track
      * its baseline relative to its clip, synthesizing at the border end
      * if it has no line box (Flexbox §8.5, Grid §11). */
+    if (f.last_item_baseline && f.has_baseline) {
+        if (signed_coordinate(l, (int64_t)f.last_baseline + dy, &parent->last_baseline)) return -1;
+        parent->has_baseline = true;
+    }
     if (f.first_item_baseline) {
         parent->item_clip = clip;
         parent->item_from_bottom = !f.has_baseline;

@@ -141,6 +141,7 @@ typedef struct {
     uint16_t width_font, min_width_font; /* Original font basis for inherited ch lengths. */
     /* 0 auto/none, INT_MIN zero px, positive px, -(1 + hundredths of a percent). */
     int height, min_height, max_height;
+    uint16_t ratio_width, ratio_height; /* Reduced aspect-ratio, zero for auto. */
     int margin[4]; /* top, right, bottom, left, with SB_MARGIN_AUTO for auto */
     int border; /* Maximum width. Also the uniform width for host-constructed styles. */
     uint32_t border_color; /* Top edge RGB, or the uniform color. */
@@ -151,14 +152,18 @@ typedef struct {
     uint8_t inset_mask; /* One bit per side, clear for auto. */
     int inset[4]; /* top, right, bottom, left in signed CSS px or hundredths of a percent */
     int z_index;
-    uint8_t grid_count, grid_row_count, grid_auto_row_count, grid_auto_column_count;
-    uint8_t margin_percent; /* Bit per side. Percentages use the containing inline size. */
+    /* Each list is bounded by SB_GRID_COLUMNS (8). Keep four-bit counts
+     * and side masks together so ratios do not enlarge every node. */
+    uint8_t grid_count : 4, grid_row_count : 4, grid_auto_row_count : 4, grid_auto_column_count : 4;
+    uint8_t margin_percent : 4, inset_percent : 4; /* Bit per side. */
     uint8_t decoration_line, decorations; /* Own lines and those propagated through this box. */
     uint8_t background_transparency; /* 255 - alpha; zero keeps solid fills opaque. */
-    uint8_t border_transparency, inset_percent, grid_negative; /* line bits: row start/end, column start/end */
+    uint8_t border_transparency, grid_negative; /* line bits: row start/end, column start/end */
     int32_t object_x, object_y; /* Hundredths of a percentage point from 50%. */
     /* Keep per-node flags compact. Gradient positions retain full
      * calculated lengths without growing the common style record. */
+    bool stretch_items : 1, stretch_self : 1; /* Explicit stretch differs from normal for grid ratios. */
+    bool ratio_auto : 1; /* auto with a fallback ratio uses content-box dimensions. */
     bool invisible : 1; /* Inherited visibility:hidden preserves the box. */
     bool flex_row : 1, grid : 1, flow_root : 1, fit_content_width : 1, max_content_width : 1, min_content_width : 1;
     bool flex_column : 1, flex_reverse : 1, flex_wrap : 1, wrap_reverse : 1, grid_column_flow : 1, grid_dense : 1;

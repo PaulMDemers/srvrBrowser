@@ -1,0 +1,126 @@
+#include "core/internal.h"
+#include <srvr_browser/srvrui.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static size_t node(sb_view *v, const char *id) {
+    for (size_t i = 1; i < v->doc.count; ++i)
+        if (!strcmp(v->doc.nodes[i].id, id)) return i;
+    assert(!"missing element");
+    return 0;
+}
+static void dimensions(sb_view *v, const char *id, int w, int h, int zoom) {
+    size_t target = node(v,id);
+    for (size_t i = 0; i < v->layout.count; ++i) {
+        const sb_command *c = &v->layout.commands[i];
+        if (c->op != SB_FILL || c->node != target) continue;
+        if (c->w != w*zoom || c->h != h*zoom)
+            fprintf(stderr,"%s: got %d x %d, expected %d x %d\n",id,c->w,c->h,w*zoom,h*zoom);
+        assert(c->w == w*zoom && c->h == h*zoom);
+        return;
+    }
+    assert(!"missing fill");
+}
+static void sizing(void) {
+    const char page[] =
+        "<style>body{margin:0}div{width:60px;aspect-ratio:1.5;background:red}"
+        "#border,#auto{border:2px solid black;padding:2px;box-sizing:border-box;aspect-ratio:2}"
+        "#auto{aspect-ratio:2 auto}#rev{height:20px;width:auto;aspect-ratio:auto 5/2}"
+        "#both{height:10px}#cap{max-width:30px}#min{min-height:48px}"
+        "#max{max-height:20px}#big,#clip,#zero{aspect-ratio:6/1}"
+        "i{display:block;height:24px}#clip{overflow:hidden}#zero{min-height:0}"
+        "#bad{aspect-ratio:0/1;aspect-ratio:1/0;aspect-ratio:2/;aspect-ratio:-3}"
+        "#badvar{aspect-ratio:var(--absent)}#parent{aspect-ratio:3/1}"
+        "#child{width:30px;aspect-ratio:inherit}"
+        "#decimal{aspect-ratio:1.25 / .5;aspect-ratio:1 / 2 / 3;aspect-ratio:2auto}"
+        "#reset{aspect-ratio:unset}#initial{aspect-ratio:initial}</style>"
+        "<div id=border></div><div id=auto></div><div id=rev></div><div id=both></div>"
+        "<div id=cap></div><div id=min></div><div id=max></div><div id=big><i></i></div>"
+        "<div id=clip><i></i></div><div id=zero><i></i></div><div id=bad></div>"
+        "<div id=badvar></div><div id=parent><div id=child></div></div><div id=decimal></div>"
+        "<div id=reset></div><div id=initial></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,page,strlen(page)));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,80*z));
+        dimensions(v,"border",60,30,z);
+        dimensions(v,"auto",60,34,z);
+        dimensions(v,"rev",50,20,z);
+        dimensions(v,"both",60,10,z);
+        dimensions(v,"cap",30,20,z);
+        dimensions(v,"min",60,48,z);
+        dimensions(v,"max",60,20,z);
+        dimensions(v,"big",60,24,z);
+        dimensions(v,"clip",60,10,z);
+        dimensions(v,"zero",60,10,z);
+        dimensions(v,"parent",60,20,z);
+        dimensions(v,"child",30,10,z);
+        dimensions(v,"decimal",60,24,z);
+        assert(!v->doc.nodes[node(v,"reset")].style.ratio_width);
+        assert(!v->doc.nodes[node(v,"initial")].style.ratio_width);
+        assert(!v->doc.nodes[node(v,"bad")].style.ratio_width);
+        assert(!v->doc.nodes[node(v,"badvar")].style.ratio_width);
+    }
+    sb_view_destroy(v);
+}
+
+static void containers(void) {
+    const char page[] =
+        "<style>body{margin:0;line-height:0}a{display:block;background:red;aspect-ratio:2;width:32px}"
+        "#grid{display:grid;grid-template-columns:40px 40px;grid-auto-rows:32px}"
+        "#flex{display:flex;align-items:start}#flex a{flex:1 0 40px;aspect-ratio:5/4}"
+        ".stretch{align-self:stretch}.all{align-items:stretch}#normal{align-self:normal}"
+        "#ib{display:inline-block;vertical-align:top}i{display:block;height:24px}</style>"
+        "<div id=grid><a id=normal></a><a id=stretch class=stretch></a><a id=default></a></div>"
+        "<div id=flex><a id=item></a><a></a></div><a id=ib><i></i></a>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,page,strlen(page)) && !sb_view_layout(v,80));
+    for (int k = 0; k < 3; ++k) {
+        if (k) assert(!sb_document_update(v,node(v,"grid"),k == 1 ? "all" : "",NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,80*z));
+            dimensions(v,"normal",32,16,z);
+            dimensions(v,"stretch",32,32,z);
+            dimensions(v,"default",32,k == 1 ? 32 : 16,z);
+            dimensions(v,"item",40,32,z);
+            dimensions(v,"ib",32,24,z);
+        }
+    }
+    sb_view_destroy(v);
+}
+
+static void paint(void) {
+    const char page[] =
+        "<style>body{margin:0;background:yellow}a{display:block;width:80%;aspect-ratio:var(--r,2);"
+        "background:red}i{display:block;height:50%;background:blue}.wide{--r:4 / 1}</style>"
+        "<a id=a href=go><i></i></a>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,page,strlen(page)) && !sb_view_layout(v,80));
+    size_t link = node(v,"a");
+    for (int state = 0; state < 3; ++state) {
+        if (state) assert(!sb_document_update(v,link,state == 1 ? "wide" : "",NULL));
+        int height = state == 1 ? 16 : 32;
+        for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+            int scale = z*d, stride = 80*scale+1;
+            uint32_t pixels[321*160] = {0};
+            struct desk_canvas canvas;
+            assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,80*z));
+            assert(!desk_canvas_init_scaled(&canvas,pixels,80*z,40*z,stride,d));
+            assert(!sb_srvrui_paint(v,&canvas,(struct desk_rect){0,0,80*z,40*z},0));
+            for (int y = 0; y < 40*scale; ++y) for (int x = 0; x < 80*scale; ++x) {
+                int hit = x < 64*scale && y < height*scale;
+                uint32_t expected = !hit ? 0xffff00 : y < height*scale/2 ? 0x0000ff : 0xff0000;
+                assert(pixels[y*stride+x] == expected);
+                assert(sb_view_link_at(v,x/d,y/d) == (hit ? link : 0));
+            }
+        }
+    }
+    sb_view_destroy(v);
+}
+int main(void) {
+    sizing();
+    containers();
+    paint();
+    puts("aspect ratio layout and reflow passed");
+}

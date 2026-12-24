@@ -145,7 +145,7 @@ enum {
     MARGIN_RIGHT,
     MARGIN_BOTTOM,
     MARGIN_LEFT,
-    BOX_SIZING,
+    BOX_SIZING, ASPECT_RATIO,
     /* Each group is ordered top, right, bottom, left. */
     BORDER, BORDER_RIGHT_WIDTH, BORDER_BOTTOM_WIDTH, BORDER_LEFT_WIDTH,
     BORDER_STYLE, BORDER_RIGHT_STYLE, BORDER_BOTTOM_STYLE, BORDER_LEFT_STYLE,
@@ -178,7 +178,7 @@ static bool spacing_property(int p) {
 }
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
 static bool text_style_property(int p) { return p == WHITESPACE || p == OVERFLOW_WRAP || p == TEXT_ALIGN || p == TEXT_ALIGN_LAST || p == VERTICAL_ALIGN; }
-static bool box_style_property(int p) { return p == FLOAT || p == CLEAR || p == BOX_SIZING || p == OVERFLOW; }
+static bool box_style_property(int p) { return p == FLOAT || p == CLEAR || p == BOX_SIZING || p == ASPECT_RATIO || p == OVERFLOW; }
 static bool object_style_property(int p) { return p == OBJECT_FIT || p == OBJECT_X || p == OBJECT_Y; }
 static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
 static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN; }
@@ -203,6 +203,7 @@ static bool pending_property(int p) {
 }
 enum { DISPLAY_FLEX = 4, DISPLAY_GRID = 5, DISPLAY_FLOW_ROOT = 6,
        DISPLAY_INLINE_FLEX = 7, DISPLAY_INLINE_GRID = 8, DISPLAY_INHERIT = 9 };
+enum { EXPLICIT_STRETCH = SB_ITEM_FLEX_END + 1 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
 enum { ALIGN_INHERIT = 3 };
 enum { SIZE_INHERIT = INT_MAX };
@@ -515,6 +516,43 @@ static int flex_factor_end(const char *s, const char **end, int *out) {
     *end = s;
     return 1;
 }
+/* Retain both parts of a reduced ratio in the declaration integer.
+ * A negative pair also carries auto. Zero is auto, -1 means inherit. */
+static int aspect_value(const char *s, int *out) {
+    if (eq_ascii(s, "inherit")) { *out = -1; return 1; }
+    if (eq_ascii(s, "auto") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) {
+        *out = 0;
+        return 1;
+    }
+    bool automatic = css_word(&s, "auto");
+    if (automatic && !ws(*s)) return 0;
+    while (ws(*s)) ++s;
+    int width, height = SB_FLEX_ONE;
+    if (!flex_factor_end(s, &s, &width)) return 0;
+    const char *end = s;
+    while (ws(*s)) ++s;
+    if (*s == '/') {
+        ++s;
+        while (ws(*s)) ++s;
+        if (!flex_factor_end(s, &s, &height)) return 0;
+        end = s;
+        while (ws(*s)) ++s;
+    }
+    if (*s) {
+        if (automatic || s == end || !eq_ascii(s, "auto")) return 0;
+        automatic = true;
+    }
+    if (!width || !height) { *out = 0; return 1; }
+    int a = width, b = height;
+    while (b) { int next = a % b; a = b; b = next; }
+    width /= a;
+    height /= a;
+    if (width > 32767 || height > 65535) return 0;
+    int pair = (width << 16) | height;
+    *out = automatic ? -pair : pair;
+    return 1;
+}
+
 /* Reduce arithmetic to a number or a length plus a percentage. The
  * percentage remains unresolved until layout. Round only the final
  * coefficients to the engine's whole px and hundredths of a percent. */
@@ -1112,7 +1150,8 @@ static int value(int prop, const char *s, int *out) {
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset"))
             *out = self ? SB_ITEM_AUTO : SB_ITEM_STRETCH;
         else if (eq_ascii(s, "inherit")) *out = -1;
-        else if (eq_ascii(s, "normal") || eq_ascii(s, "stretch")) *out = SB_ITEM_STRETCH;
+        else if (eq_ascii(s, "normal")) *out = SB_ITEM_STRETCH;
+        else if (eq_ascii(s, "stretch")) *out = justify ? SB_ITEM_STRETCH : EXPLICIT_STRETCH;
         else if (eq_ascii(s, "flex-start")) *out = SB_ITEM_FLEX_START;
         else if (eq_ascii(s, "flex-end")) *out = SB_ITEM_FLEX_END;
         else if (eq_ascii(s, "start") || eq_ascii(s, "self-start") ||
@@ -1287,6 +1326,7 @@ static int value(int prop, const char *s, int *out) {
             return 0;
         return 1;
     }
+    if (prop == ASPECT_RATIO) return aspect_value(s, out);
     if (prop == BOX_SIZING) {
         if (eq_ascii(s, "border-box"))
             *out = 1;
@@ -1547,7 +1587,7 @@ static int property(const char *s) {
                  {"margin-right", MARGIN_RIGHT},
                  {"margin-bottom", MARGIN_BOTTOM},
                  {"margin-left", MARGIN_LEFT},
-                 {"box-sizing", BOX_SIZING},
+                 {"box-sizing", BOX_SIZING}, {"aspect-ratio", ASPECT_RATIO},
                  {"border", BORDER_SHORTHAND},
                  {"border-width", BORDER_WIDTH_ALL},
                  {"border-style", BORDER_STYLE_ALL},
@@ -5120,10 +5160,16 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                                   : (sb_justify)resolved_value;
             break;
         case ALIGN_ITEMS:
+            s->stretch_items = resolved_value < 0 ? parent && parent->stretch_items :
+                                resolved_value == EXPLICIT_STRETCH;
+            if (resolved_value == EXPLICIT_STRETCH) resolved_value = SB_ITEM_STRETCH;
             s->align_items = resolved_value < 0 ? (parent ? parent->align_items : SB_ITEM_STRETCH)
                                                 : (sb_item_align)resolved_value;
             break;
         case ALIGN_SELF:
+            s->stretch_self = resolved_value < 0 ? parent && parent->stretch_self :
+                                resolved_value == EXPLICIT_STRETCH;
+            if (resolved_value == EXPLICIT_STRETCH) resolved_value = SB_ITEM_STRETCH;
             s->align_self = resolved_value < 0 ? (parent ? parent->align_self : SB_ITEM_AUTO)
                                                : (sb_item_align)resolved_value;
             break;
@@ -5288,6 +5334,18 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             }
             break;
         }
+        case ASPECT_RATIO:
+            if (resolved_value == -1) {
+                s->ratio_width = parent ? parent->ratio_width : 0;
+                s->ratio_height = parent ? parent->ratio_height : 0;
+                s->ratio_auto = parent && parent->ratio_auto;
+            } else {
+                s->ratio_auto = resolved_value < 0;
+                int pair = s->ratio_auto ? -resolved_value : resolved_value;
+                s->ratio_width = (uint16_t)(pair >> 16);
+                s->ratio_height = (uint16_t)pair;
+            }
+            break;
         case BOX_SIZING:
             s->border_box = resolved_value < 0 ? (parent && parent->border_box) : resolved_value != 0;
             break;
@@ -5531,7 +5589,11 @@ static int check_inline_contents(sb_document *doc, size_t root, sb_style_budget 
             box->style.display = SB_BLOCK;
             break;
         }
-        if (c->display != SB_INLINE || c->position != SB_STATIC || sb_control_node(n) ||
+        /* A definite width also permits direct static blocks. The last
+         * descendant line then supplies the outer baseline. */
+        bool block = s->width && n->parent == root && c->display == SB_BLOCK &&
+                     !c->grid && !c->flex_row && !c->float_side && !c->z_index_set;
+        if ((!block && c->display != SB_INLINE) || c->position != SB_STATIC || sb_control_node(n) ||
             !strcmp(n->tag, "img") || !strcmp(n->tag, "wbr") ||
             (!s->width && (!strcmp(n->tag, "br") || c->font_size != s->font_size ||
              s->pre || s->pre_line || c->pre || c->pre_line || s->nowrap != c->nowrap))) {
