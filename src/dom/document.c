@@ -198,6 +198,7 @@ static bool string_result(program *p, const char *attribute, size_t index,
 
 #define CHILDREN_BASE (SIZE_MAX / 4)
 #define CLASSLIST_BASE (SIZE_MAX / 2)
+#define DOCUMENT_CHILDREN_ID (CLASSLIST_BASE - 1)
 
 typedef struct {
     unsigned kind;
@@ -258,6 +259,28 @@ static bool element_traversal(program *p, size_t index, size_t offset,
     return true;
 }
 
+/* Document is represented outside the element array; its only element child
+ * in the supported HTML/XHTML documents is node zero. */
+static bool collection_valid(program *p, size_t id) {
+    if (id == DOCUMENT_CHILDREN_ID) return true;
+    return id >= CHILDREN_BASE && id < DOCUMENT_CHILDREN_ID &&
+           id - CHILDREN_BASE < document(p)->count && document(p)->nodes[id - CHILDREN_BASE].tag;
+}
+static bool collection_read(program *p, size_t id, size_t offset, element_walk mode,
+                            uint32_t index, js_value *out) {
+    if (!collection_valid(p, id))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection receiver");
+    if (id != DOCUMENT_CHILDREN_ID)
+        return element_traversal(p, id - CHILDREN_BASE, offset, mode, index, out);
+    if (mode == ELEMENT_COUNT) {
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = 1};
+        return true;
+    }
+    if (index == 0) return js_host_object(p, 2, offset, out);
+    *out = (js_value){.kind = SB_SCRIPT_NULL};
+    return true;
+}
+
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
     if (payload) {
@@ -279,13 +302,13 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     size_t offset = key->offset, length = key->name.length;
     unsigned method = 0;
     if (id >= CHILDREN_BASE && id < CLASSLIST_BASE) {
-        size_t index = id - CHILDREN_BASE;
-        if (index >= document(p)->count || !document(p)->nodes[index].tag)
+        if (!collection_valid(p, id))
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection");
         if (js_matches(p, offset, length, "length"))
-            return element_traversal(p, index, offset, ELEMENT_COUNT, 0, out);
-        if (js_matches(p, offset, length, "item")) {
-            *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = DOM_CHILDREN_ITEM,
+            return collection_read(p, id, offset, ELEMENT_COUNT, 0, out);
+        if (js_matches(p, offset, length, "item") || js_matches(p, offset, length, "namedItem")) {
+            unsigned method = js_matches(p, offset, length, "item") ? DOM_CHILDREN_ITEM : DOM_CHILDREN_NAMED_ITEM;
+            *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = method,
                               .receiver = key->token == JS_LPAREN ? id : 0};
             return true;
         }
@@ -310,8 +333,18 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
                           .receiver = key->token == JS_LPAREN ? id : 0};
         return true;
     }
-    if (id == 1 && js_matches(p, offset, length, "documentElement"))
-        return js_host_object(p, 2, offset, out);
+    if (id == 1) {
+        if (js_matches(p, offset, length, "documentElement") ||
+            js_matches(p, offset, length, "firstElementChild") ||
+            js_matches(p, offset, length, "lastElementChild"))
+            return js_host_object(p, 2, offset, out);
+        if (js_matches(p, offset, length, "childElementCount")) {
+            *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = 1};
+            return true;
+        }
+        if (js_matches(p, offset, length, "children"))
+            return js_host_object(p, DOCUMENT_CHILDREN_ID, offset, out);
+    }
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
     if (js_matches(p, offset, length, "querySelector")) method = DOM_QUERY_SELECTOR;
     if (js_matches(p, offset, length, "querySelectorAll")) method = DOM_QUERY_ALL;
@@ -345,7 +378,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
             return element_traversal(p, index, offset, ELEMENT_COUNT, 0, out);
     }
     if (node->tag && js_matches(p, offset, length, "children")) {
-        if (index >= CLASSLIST_BASE - CHILDREN_BASE)
+        if (index >= DOCUMENT_CHILDREN_ID - CHILDREN_BASE)
             return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many elements");
         return js_host_object(p, CHILDREN_BASE + index, offset, out);
     }
@@ -660,10 +693,7 @@ static bool read_index(program *p, size_t offset, size_t id, js_value base, uint
         return true;
     }
     if (id >= CHILDREN_BASE && id < CLASSLIST_BASE) {
-        size_t node = id - CHILDREN_BASE;
-        if (node >= document(p)->count || !document(p)->nodes[node].tag)
-            return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection");
-        if (!element_traversal(p, node, offset, ELEMENT_ITEM, index, out)) return false;
+        if (!collection_read(p, id, offset, ELEMENT_ITEM, index, out)) return false;
         if (out->kind == SB_SCRIPT_NULL) out->kind = SB_SCRIPT_UNDEFINED;
         return true;
     }
@@ -701,13 +731,56 @@ static bool class_item(program *p, js_value callee, const js_value *args, size_t
 
 static bool children_item(program *p, js_value callee, const js_value *args, size_t argc,
                           size_t offset, js_value *out) {
-    if (callee.receiver < CHILDREN_BASE || callee.receiver >= CLASSLIST_BASE ||
-        callee.receiver - CHILDREN_BASE >= document(p)->count ||
-        !document(p)->nodes[callee.receiver - CHILDREN_BASE].tag)
+    if (!collection_valid(p, callee.receiver))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection receiver");
     uint32_t index;
     if (!item_index(p, args, argc, offset, &index)) return false;
-    return element_traversal(p, callee.receiver - CHILDREN_BASE, offset, ELEMENT_ITEM, index, out);
+    return collection_read(p, callee.receiver, offset, ELEMENT_ITEM, index, out);
+}
+
+static bool children_named_item(program *p, js_value callee, const js_value *args, size_t argc,
+                                size_t offset, js_value *out) {
+    if (!collection_valid(p, callee.receiver))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection receiver");
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing name");
+    js_value key;
+    if (!js_property_key(p, args[0], offset, &key)) return false;
+    size_t found = SIZE_MAX;
+    bool ok = true;
+    if (key.string->length) {
+        bool root = callee.receiver == DOCUMENT_CHILDREN_ID;
+        size_t cursor = root ? 0 : document(p)->nodes[callee.receiver - CHILDREN_BASE].first;
+        size_t visited = 0;
+        while (root || cursor) {
+            if (!js_step(&p->s, offset)) { ok = false; break; }
+            const sb_document *doc = document(p);
+            if (cursor >= doc->count || ++visited > doc->count) {
+                ok = js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document links"); break;
+            }
+            const sb_node *node = &doc->nodes[cursor];
+            if (node->tag) {
+                text_cursor compare = {.expected = key.string};
+                if (!append_text(p, &compare, node->id, offset)) { ok = false; break; }
+                if (!compare.mismatch && compare.length == key.string->length) { found = cursor; break; }
+                for (const sb_attr *attr = node->attributes; attr; attr = attr->next) {
+                    if (!js_step(&p->s, offset)) { ok = false; break; }
+                    if (strcmp(attr->name, "name")) continue;
+                    compare = (text_cursor){.expected = key.string};
+                    if (!append_text(p, &compare, attr->value, offset)) { ok = false; break; }
+                    if (!compare.mismatch && compare.length == key.string->length) found = cursor;
+                    break;
+                }
+                if (!ok || found != SIZE_MAX) break;
+            }
+            if (root) break;
+            cursor = node->next;
+        }
+    }
+    js_release(p, key);
+    if (!ok) return false;
+    if (found != SIZE_MAX) return js_host_object(p, found + 2, offset, out);
+    *out = (js_value){.kind = SB_SCRIPT_NULL};
+    return true;
 }
 
 static bool node_list_item(program *p, js_value callee, const js_value *args, size_t argc,
@@ -1004,6 +1077,7 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
 
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
+    if (callee.method == DOM_CHILDREN_NAMED_ITEM) return children_named_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CHILDREN_ITEM) return children_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_NODELIST_ITEM) return node_list_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CLASS_STRING) {
