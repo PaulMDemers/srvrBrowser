@@ -1470,29 +1470,26 @@ static int value(int prop, const char *s, int *out) {
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset") || eq_ascii(s, "normal")) {
             *out = 0; return 1;
         }
-        if (*s == '-' || *s == '+') {
-            /* A signed zero is valid, but a tiny negative is still invalid
-             * even if the fixed-point representation would round it to 0. */
-            bool negative = *s++ == '-', digit = false, zero = true;
-            const char *p = s;
-            while (isdigit((unsigned char)*p)) {
-                digit = true;
-                if (*p++ != '0') zero = false;
-            }
-            if (*p == '.') {
-                ++p;
-                if (!isdigit((unsigned char)*p)) return 0;
-                while (isdigit((unsigned char)*p)) {
-                    digit = true;
-                    if (*p++ != '0') zero = false;
-                }
-            }
-            if (!digit || (negative && !zero)) return 0;
-            if (zero && !*p) { *out = 0; return 1; }
-            if (zero && *p == '%' && !p[1]) {
-                *out = BOX_PERCENT + BOX_PERCENT_OFFSET;
-                return 1;
-            }
+        /* Preserve exact zero independently of its optional sign. Stop on
+         * the first nonzero digit: ordinary positive values use the normal
+         * parser, while any negative nonzero value is invalid. */
+        bool negative = *s == '-';
+        if (*s == '-' || *s == '+') ++s;
+        const char *p = s;
+        bool digit = false, zero = true;
+        while (*p == '0') { digit = true; ++p; }
+        if (isdigit((unsigned char)*p)) zero = false;
+        else if (*p == '.') {
+            ++p;
+            if (!isdigit((unsigned char)*p)) return 0;
+            while (*p == '0') { digit = true; ++p; }
+            if (isdigit((unsigned char)*p)) zero = false;
+        }
+        if (negative && (!digit || !zero)) return 0;
+        if (digit && zero && !*p) { *out = 0; return 1; }
+        if (digit && zero && *p == '%' && !p[1]) {
+            *out = BOX_PERCENT + BOX_PERCENT_OFFSET;
+            return 1;
         }
         if (*s == '+' || *s == '-') return 0;
         int n;
