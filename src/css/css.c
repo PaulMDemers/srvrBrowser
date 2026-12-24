@@ -293,6 +293,30 @@ static void comments(char *s) {
             i++;
     }
 }
+/* Comments disappear between tokens, without introducing whitespace. */
+static size_t selector_comment_end(const char *s, size_t len, size_t i) {
+    if (i + 1 >= len || s[i] != '/' || s[i + 1] != '*') return i;
+    i += 2;
+    while (i < len && !(s[i] == '*' && i + 1 < len && s[i + 1] == '/')) ++i;
+    return i < len ? i + 2 : len;
+}
+static size_t selector_comments_end(const char *s, size_t len, size_t i) {
+    for (;;) {
+        size_t end = selector_comment_end(s, len, i);
+        if (end == i) return i;
+        i = end;
+    }
+}
+static void selector_trivia(const char *s, size_t len, size_t *i, int *spaced) {
+    while (*i < len) {
+        if (ws(s[*i])) { if (spaced) *spaced = 1; ++*i; }
+        else {
+            size_t end = selector_comment_end(s, len, *i);
+            if (end == *i) break;
+            *i = end;
+        }
+    }
+}
 /* Find a delimiter outside strings and nested parentheses/brackets. */
 static char *delimiter_mode(char *s, const char *ends, int selector_escapes) {
     int par = 0, bracket = 0, brace = 0;
@@ -306,6 +330,18 @@ static char *delimiter_mode(char *s, const char *ends, int selector_escapes) {
             continue;
         }
         if (selector_escapes && *s == '\\' && s[1] && s[1] != '\n' && s[1] != '\r' && s[1] != '\f') {
+            ++s;
+            continue;
+        }
+        if (!selector_escapes && *s == '\\' &&
+            (s[1] == '\\' || (s[1] == '/' && s[2] == '*'))) {
+            ++s;
+            continue;
+        }
+        if (*s == '/' && s[1] == '*') {
+            s += 2;
+            while (*s && !(s[0] == '*' && s[1] == '/')) ++s;
+            if (!*s) return s;
             ++s;
             continue;
         }
@@ -3172,16 +3208,18 @@ static int selector_decode(sb_arena *arena, const char *s, size_t length, bool s
 }
 static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t *cursor, term *out) {
     size_t i = *cursor + 1;
-    while (i < len && ws(s[i])) ++i;
+    selector_trivia(s, len, &i, NULL);
     /* This document model represents no-namespace attributes. Both an
      * explicit empty namespace and a wildcard namespace can select them. */
-    if (i + 1 < len && s[i] == '*' && s[i + 1] == '|') i += 2;
+    size_t after_star = i < len && s[i] == '*' ? selector_comments_end(s, len, i + 1) : i;
+    if (after_star > i && after_star < len && s[after_star] == '|') i = after_star + 1;
     else if (i < len && s[i] == '|') ++i;
+    i = selector_comments_end(s, len, i);
     const char *name;
     size_t name_length;
     int parsed = selector_name(arena, s, len, &i, &name, &name_length);
     if (parsed <= 0) return parsed;
-    while (i < len && ws(s[i])) ++i;
+    selector_trivia(s, len, &i, NULL);
     attr_op op = ATTR_PRESENT;
     if (i < len && s[i] != ']') {
         if (s[i] == '=') { op = ATTR_EQUAL; ++i; }
@@ -3201,7 +3239,7 @@ static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t
     size_t value_length = 0;
     unsigned char case_mode = 0;
     if (op != ATTR_PRESENT) {
-        while (i < len && ws(s[i])) ++i;
+        selector_trivia(s, len, &i, NULL);
         if (i == len) return 0;
         if (s[i] == '\'' || s[i] == '"') {
             char quote = s[i++];
@@ -3220,11 +3258,11 @@ static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t
             parsed = selector_name(arena, s, len, &i, &value, &value_length);
             if (parsed <= 0) return parsed;
         }
-        while (i < len && ws(s[i])) ++i;
+        selector_trivia(s, len, &i, NULL);
         if (i < len && (s[i] == 'i' || s[i] == 'I' || s[i] == 's' || s[i] == 'S')) {
             case_mode = s[i] == 'i' || s[i] == 'I' ? 1 : 2;
             ++i;
-            while (i < len && ws(s[i])) ++i;
+            selector_trivia(s, len, &i, NULL);
         }
     }
     if (i == len || s[i] != ']') return 0;
@@ -3331,7 +3369,9 @@ static int parse_selector_list(sb_arena *arena, char *s, size_t len, size_t *cur
         }
         relation_kind anchor = REL_DESCENDANT;
         if (relative) {
-            while (start < end && ws(*start)) ++start;
+            size_t leading = 0;
+            selector_trivia(start, (size_t)(end - start), &leading, NULL);
+            start += leading;
             if (start < end) anchor = combinator(*start);
             if (anchor != REL_DESCENDANT) ++start;
         }
@@ -3367,8 +3407,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
     int ids = 0, classes = 0, types = 0, nested = 0;
     relation_kind relation = REL_DESCENDANT;
     memset(out, 0, sizeof(*out));
-    while (i < len && ws(s[i]))
-        ++i;
+    selector_trivia(s, len, &i, NULL);
     while (i < len) {
         if (out->part_count == SELECTOR_PARTS)
             return -1;
@@ -3379,8 +3418,10 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
         /* Wildcard and empty namespace prefixes need no binding. The
          * document model contains HTML-namespace elements only. */
         bool empty_namespace = s[i] == '|';
-        if (empty_namespace || (i + 1 < len && s[i] == '*' && s[i + 1] == '|')) {
-            i += empty_namespace ? 1 : 2;
+        size_t after_star = s[i] == '*' ? selector_comments_end(s, len, i + 1) : i;
+        if (empty_namespace || (after_star > i && after_star < len && s[after_star] == '|')) {
+            i = empty_namespace ? i + 1 : after_star + 1;
+            i = selector_comments_end(s, len, i);
             if (i == len || (s[i] != '*' && s[i] != '\\' &&
                 (unsigned char)s[i] < 0x80 && !ident_start(s + i, len - i))) return 0;
         }
@@ -3403,7 +3444,11 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
             ++types;
             have_type = 1;
         }
-        while (i < len && (s[i] == '.' || s[i] == '#' || s[i] == ':' || s[i] == '[')) {
+        for (;;) {
+            size_t after = selector_comments_end(s, len, i);
+            if (after == len || (s[after] != '.' && s[after] != '#' && s[after] != ':' && s[after] != '['))
+                break;
+            i = after;
             if (s[i] == '[') {
                 if (out->term_count == SELECTOR_TERMS) return -1;
                 int parsed = attribute_selector(arena, s, len, &i, &out->terms[out->term_count]);
@@ -3413,6 +3458,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                 continue;
             }
             char prefix = s[i++];
+            if (prefix != '#') i = selector_comments_end(s, len, i);
             unsigned char kind = prefix == '#' ? TERM_ID : TERM_CLASS;
             size_t start = i;
             sb_css_anb formula = {0};
@@ -3448,10 +3494,10 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                 if (!kind) return 0;
                 if (kind == TERM_LANG) {
                     if (i == len || s[i++] != '(') return 0;
-                    while (i < len && ws(s[i])) ++i;
+                    selector_trivia(s, len, &i, NULL);
                     int language = selector_name(arena, s, len, &i, &decoded, &decoded_length);
                     if (language <= 0) return language;
-                    while (i < len && ws(s[i])) ++i;
+                    selector_trivia(s, len, &i, NULL);
                     if (i == len || s[i++] != ')') return 0;
                 }
                 functional = kind == TERM_NTH_CHILD || kind == TERM_NTH_LAST_CHILD ||
@@ -3461,13 +3507,24 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                 }
                 if (functional) {
                     size_t arg = i;
+                    bool has_comment = false;
                     while (i < len && s[i] != ')') {
+                        size_t end = selector_comment_end(s, len, i);
+                        if (end != i) { has_comment = true; i = end; continue; }
                         if (i > arg && ws(s[i - 1]) && i + 2 < len &&
                             ascii_lower(s[i]) == 'o' && ascii_lower(s[i + 1]) == 'f' &&
                             !ident(s[i + 2])) break;
                         ++i;
                     }
-                    if (i == len || !sb_css_parse_anb(s + arg, i - arg, &formula)) return 0;
+                    if (i == len) return 0;
+                    const char *anb = s + arg;
+                    if (has_comment) {
+                        char *copy = sb_copy(arena, anb, i - arg);
+                        if (!copy) return -2;
+                        comments(copy);
+                        anb = copy;
+                    }
+                    if (!sb_css_parse_anb(anb, i - arg, &formula)) return 0;
                     if (s[i] == ')') ++i;
                     else {
                         if (kind != TERM_NTH_CHILD && kind != TERM_NTH_LAST_CHILD) return 0;
@@ -3503,18 +3560,14 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
         if (!have_type && !part->count)
             return 0;
         int spaced = 0;
-        while (i < len && ws(s[i])) {
-            ++i;
-            spaced = 1;
-        }
+        selector_trivia(s, len, &i, &spaced);
         if (i == len)
             break;
         if (s[i] == '>' || s[i] == '+' || s[i] == '~') {
             relation = combinator(s[i]);
             if (relation == REL_ADJACENT || relation == REL_SUBSEQUENT) out->uses_siblings = true;
             ++i;
-            while (i < len && ws(s[i]))
-                ++i;
+            selector_trivia(s, len, &i, NULL);
             if (i == len)
                 return 0;
         } else if (spaced)
@@ -3615,6 +3668,11 @@ static char *prelude_end(char *s) {
         if (quote) {
             if (*s == '\\' && s[1]) ++s;
             else if (*s == quote) quote = 0;
+        } else if (*s == '/' && s[1] == '*') {
+            s += 2;
+            while (*s && !(s[0] == '*' && s[1] == '/')) ++s;
+            if (!*s) return s;
+            ++s;
         } else if (*s == '\\' && s[1] && s[1] != '\n' && s[1] != '\r' && s[1] != '\f') ++s;
         else if (*s == '\'' || *s == '"') quote = *s;
         else if (*s == '{' || *s == ';' || *s == '}') return s;
@@ -3654,7 +3712,6 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
     } stack[MEDIA_DEPTH];
     int depth = 0, active = 1;
     if (!s) return -1;
-    comments(s);
     for (;;) {
         char *open = prelude_end(s);
         char *close;
@@ -3680,8 +3737,11 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         if (!*close)
             break;
         char *prelude = s;
-        while (ws(*prelude)) ++prelude;
+        size_t offset = 0;
+        selector_trivia(prelude, strlen(prelude), &offset, NULL);
+        prelude += offset;
         if (*prelude == '@') {
+            comments(prelude);
             const char *rest = prelude + 1;
             if (css_word(&rest, "media")) {
                 doc->has_media = 1;
@@ -3709,6 +3769,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         int selector_count = parse_group(a, prelude, selectors, false);
         if (selector_count < 0) return -1;
         if (selector_count) {
+            comments(open + 1);
             decl *ds = declarations(a, open + 1, &failed);
             if (failed)
                 return -1;
@@ -5293,7 +5354,6 @@ int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
     sb_view *view = scratch->view;
     sb_style_budget *budget = view->style_budget;
     if (scope >= doc->count || !doc->nodes[scope].tag) return 0;
-    comments(text);
     selector selectors[SELECTOR_LIST];
     int count = parse_group(scratch, text, selectors, true);
     if (count <= 0) return count;
