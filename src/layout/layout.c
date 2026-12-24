@@ -3315,6 +3315,11 @@ static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
 
 enum { GRID_MIXED_MINOR = 8, GRID_MIXED_MAJOR = 256 };
 
+static bool grid_mixed_area_free(const unsigned char *occupied, int line, int span, unsigned mask) {
+    for (int i = 0; i < span; ++i) if (occupied[line + i] & mask) return false;
+    return true;
+}
+
 /* Place in major/minor coordinates; row flow and column flow transpose
  * the same bounded occupancy matrix. Extents are published only on success. */
 static int grid_mixed_place(const sb_style *grid, grid_cell *cells, size_t count,
@@ -3350,30 +3355,48 @@ static int grid_mixed_place(const sb_style *grid, grid_cell *cells, size_t count
         if (cells[i].line != INT_MIN) continue;
         int locked = cells[i].slot;
         int span = cells[i].slot_span ? cells[i].slot_span : 1;
+        int line_span = cells[i].line_span ? cells[i].line_span : 1;
         if (grid->grid_dense) row = col = 0;
         if (locked != INT_MIN) {
             if (!grid->grid_dense && locked < col) ++row;
             col = locked;
             unsigned mask = ((1u << span) - 1u) << col;
-            while (row < GRID_MIXED_MAJOR && (occupied[row] & mask)) ++row;
+            while (row <= GRID_MIXED_MAJOR - line_span &&
+                   !grid_mixed_area_free(occupied, row, line_span, mask)) ++row;
         } else {
-            while (row < GRID_MIXED_MAJOR) {
+            while (row <= GRID_MIXED_MAJOR - line_span) {
                 if (col + span > minor) { col = 0; ++row; continue; }
                 unsigned mask = ((1u << span) - 1u) << col;
-                if (!(occupied[row] & mask)) break;
+                if (grid_mixed_area_free(occupied, row, line_span, mask)) break;
                 if (++col == minor) { col = 0; ++row; }
             }
         }
-        if (row >= GRID_MIXED_MAJOR) return 0;
-        cells[i] = (grid_cell){.line = row, .slot = col, .slot_span = span};
-        occupied[row] |= (unsigned char)(((1u << span) - 1u) << col);
-        if (row + 1 > major) major = row + 1;
+        if (row > GRID_MIXED_MAJOR - line_span) return 0;
+        cells[i] = (grid_cell){.line = row, .slot = col, .line_span = line_span, .slot_span = span};
+        unsigned char mask = (unsigned char)(((1u << span) - 1u) << col);
+        for (int i = 0; i < line_span; ++i) occupied[row + i] |= mask;
+        if (row + line_span > major) major = row + line_span;
         col += span;
         if (col == minor) { col = 0; ++row; }
     }
     *minor_limit = minor;
     *major_limit = major;
     return 1;
+}
+
+/* The auto-major span path is initially limited to integer fixed tracks. */
+static bool grid_mixed_fixed_tracks(const sb_style *grid, bool rows, int count) {
+    const int32_t *tracks = rows ? grid->grid_rows : grid->grid_columns;
+    const int32_t *minima = rows ? grid->grid_row_min : grid->grid_column_min;
+    const int32_t *pattern = rows ? grid->grid_auto_rows : grid->grid_auto_columns;
+    int explicit_count = rows ? grid->grid_row_count : grid->grid_count;
+    int period = rows ? grid->grid_auto_row_count : grid->grid_auto_column_count;
+    for (int i = 0; i < count; ++i) {
+        int value = grid_track_value(i, tracks, explicit_count, pattern, period);
+        bool plain = i >= explicit_count || !minima[i];
+        if (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))) return false;
+    }
+    return true;
 }
 
 /* Grid 8.5, steps 1, 2 and 4. For row flow, reserve definite cells,
@@ -3392,7 +3415,7 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     grid_range x_extent = *columns, y_extent = *rows;
     bool has_auto = false, has_fixed = false, has_row = false, has_column = false, has_auto_span = false;
     bool flex_safe = !grid->fit_content_width && !grid->min_content_width && !grid->max_content_width;
-    bool flex_span = false, spanning_text_floor = false;
+    bool flex_span = false, spanning_text_floor = false, has_auto_major_span = false;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
         size_t node = item_node(f, pos);
@@ -3402,10 +3425,12 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         if (!grid_mixed_flex_child_safe(f, node)) flex_safe = false;
         grid_cell *cell = &cells[ordinal++];
         int span = grid_auto_span(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2);
-        if (span && grid_auto_unit(s->grid_row_start, s->grid_row_end, s->grid_negative)) {
-            if (span > MIXED_COLUMNS) return 0;
-            *cell = (grid_cell){.line = INT_MIN, .slot = INT_MIN, .slot_span = span};
+        int line_span = grid_auto_span(s->grid_row_start, s->grid_row_end, s->grid_negative);
+        if (span && line_span) {
+            if (span > MIXED_COLUMNS || line_span > MIXED_ROWS) return 0;
+            *cell = (grid_cell){.line = INT_MIN, .slot = INT_MIN, .line_span = line_span, .slot_span = span};
             has_auto = true;
+            if (line_span > 1) has_auto_major_span = true;
             if (span > 1) {
                 has_auto_span = true;
                 if (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only) &&
@@ -3416,12 +3441,14 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             continue;
         }
         grid_range x, y;
-        if (grid_auto_unit(s->grid_row_start, s->grid_row_end, s->grid_negative)) {
-            if (!grid_line_range(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2,
+        if (line_span) {
+            if (line_span > MIXED_ROWS ||
+                !grid_line_range(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2,
                                  grid->grid_count, &x) || x.first < 0 || x.limit > MIXED_COLUMNS) return 0;
             int width = x.limit - x.first;
-            *cell = (grid_cell){.line = INT_MIN, .slot = x.first, .slot_span = width};
+            *cell = (grid_cell){.line = INT_MIN, .slot = x.first, .line_span = line_span, .slot_span = width};
             has_auto = has_column = true;
+            if (line_span > 1) has_auto_major_span = true;
             if (width > 1) {
                 has_auto_span = true;
                 if (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only) &&
@@ -3466,9 +3493,11 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         if (x.limit > x_extent.limit) x_extent.limit = x.limit;
         if (y.limit > y_extent.limit) y_extent.limit = y.limit;
     }
-    if ((!has_auto && !has_row) || (!has_fixed && !(has_row && has_column) && !has_auto_span) ||
+    if ((!has_auto && !has_row) || (!has_fixed && !(has_row && has_column) && !has_auto_span && !has_auto_major_span) ||
         !x_extent.limit) return 0;
     if (!grid_mixed_place(grid, cells, count, &x_extent.limit, &y_extent.limit)) return 0;
+    if (has_auto_major_span && (!grid_mixed_fixed_tracks(grid, false, x_extent.limit) ||
+                                !grid_mixed_fixed_tracks(grid, true, y_extent.limit))) return 0;
     /* Flexible spans need zero item floors; general intrinsic minimums and
      * sub-unit flex factors remain on the existing fallback path. */
     if (has_auto_span || flex_span) for (int i = 0; i < x_extent.limit; ++i) {
@@ -3499,6 +3528,7 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
     if (!cells) return -1;
     grid_range x_extent = *columns, y_extent = *rows;
     bool has_auto = false, has_fixed = false, has_major = false, has_minor = false, has_span = false;
+    bool has_auto_major_span = false;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
         const sb_node *n = &f->doc->nodes[item_node(f, pos)];
@@ -3506,21 +3536,25 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
         if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
         grid_cell *cell = &cells[ordinal++];
         int span = grid_auto_span(s->grid_row_start, s->grid_row_end, s->grid_negative);
-        if (span && grid_auto_unit(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2)) {
-            if (span > GRID_MIXED_MINOR) return 0;
-            *cell = (grid_cell){.line = INT_MIN, .slot = INT_MIN, .slot_span = span};
+        int line_span = grid_auto_span(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2);
+        if (span && line_span) {
+            if (span > GRID_MIXED_MINOR || line_span > GRID_MIXED_MAJOR) return 0;
+            *cell = (grid_cell){.line = INT_MIN, .slot = INT_MIN, .line_span = line_span, .slot_span = span};
             has_auto = true;
+            if (line_span > 1) has_auto_major_span = has_span = true;
             if (span > 1) has_span = true;
             if (span > y_extent.limit) y_extent.limit = span;
             continue;
         }
         grid_range x, y;
-        if (grid_auto_unit(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2)) {
-            if (!grid_line_range(s->grid_row_start, s->grid_row_end, s->grid_negative,
+        if (line_span) {
+            if (line_span > GRID_MIXED_MAJOR ||
+                !grid_line_range(s->grid_row_start, s->grid_row_end, s->grid_negative,
                                  grid->grid_row_count, &y) || y.first < 0 || y.limit > GRID_MIXED_MINOR) return 0;
             int height = y.limit - y.first;
-            *cell = (grid_cell){.line = INT_MIN, .slot = y.first, .slot_span = height};
+            *cell = (grid_cell){.line = INT_MIN, .slot = y.first, .line_span = line_span, .slot_span = height};
             has_auto = has_minor = true;
+            if (line_span > 1) has_auto_major_span = has_span = true;
             if (height > 1) has_span = true;
             if (y.limit > y_extent.limit) y_extent.limit = y.limit;
             continue;
@@ -3556,6 +3590,7 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
     if ((!has_auto && !has_major) ||
         (!has_fixed && !(has_major && has_minor) && !has_span) || !y_extent.limit) return 0;
     if (!grid_mixed_place(grid, cells, count, &y_extent.limit, &x_extent.limit)) return 0;
+    if (has_auto_major_span && !grid_mixed_fixed_tracks(grid, false, x_extent.limit)) return 0;
     for (int i = 0; i < y_extent.limit; ++i) {
         int value = grid_track_value(i, grid->grid_rows, grid->grid_row_count,
                                      grid->grid_auto_rows, grid->grid_auto_row_count);
@@ -3993,8 +4028,8 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
                 n->style.grid_column_start > 0 || n->style.grid_column_end > 0 ||
                 grid_auto_span(n->style.grid_column_start, n->style.grid_column_end,
                                n->style.grid_negative >> 2) > 1 ||
-                (style->grid_column_flow && grid_auto_span(n->style.grid_row_start,
-                    n->style.grid_row_end, n->style.grid_negative) > 1)) has_lines = true;
+                grid_auto_span(n->style.grid_row_start, n->style.grid_row_end,
+                               n->style.grid_negative) > 1) has_lines = true;
             grid_range x, y;
             if (!grid_ranges(&container->style, &n->style, &x, &y)) numbered = false;
             else {
