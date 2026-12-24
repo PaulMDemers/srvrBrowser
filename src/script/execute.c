@@ -7,9 +7,10 @@
  * outside the range of executable program counters. */
 typedef struct {
     frame base;
-    uint32_t index, length;
+    uint32_t index, length, output_index;
     size_t offset;
-    bool map, waiting_callback;
+    unsigned method;
+    bool waiting_callback;
 } iteration_frame;
 
 bool js_raise(js_state *s, sb_script_status status, size_t offset, const char *message) {
@@ -75,7 +76,8 @@ static bool invoke(program *p, const instruction *code) {
 
     if (callee.function == JS_INTRINSIC_FUNCTION) {
         js_value result;
-        if (callee.method == JS_INTRINSIC_ARRAY_FOR_EACH || callee.method == JS_INTRINSIC_ARRAY_MAP) {
+        if (callee.method == JS_INTRINSIC_ARRAY_FOR_EACH || callee.method == JS_INTRINSIC_ARRAY_MAP ||
+            callee.method == JS_INTRINSIC_ARRAY_FILTER) {
             js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
             if (!callee.object_receiver || !js_is_array(array))
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid array receiver");
@@ -90,24 +92,27 @@ static bool invoke(program *p, const instruction *code) {
             frame *f = &iteration->base;
             *f = (frame){.caller = caller, .depth = caller->depth + 1,
                          .frame_bytes = sizeof(*iteration), .pc = SIZE_MAX};
-            iteration->map = callee.method == JS_INTRINSIC_ARRAY_MAP;
+            iteration->method = callee.method;
             iteration->length = js_array_length(array);
             iteration->offset = code->offset;
             p->active = f;
-            f->stack = js_reserve(p, 7, sizeof(*f->stack), code->offset);
+            f->stack = js_reserve(p, 8, sizeof(*f->stack), code->offset);
             if (!f->stack) return false;
-            f->frame_bytes += 7 * sizeof(*f->stack);
+            f->frame_bytes += 8 * sizeof(*f->stack);
             f->stack[0] = array;
             f->stack[1] = js_retain(caller->stack[base + 1]);
             f->top = 2;
-            if (iteration->map) {
+            if (iteration->method != JS_INTRINSIC_ARRAY_FOR_EACH) {
                 if (!js_new_array(p, code->offset, &f->stack[2])) return false;
                 f->top = 3;
-                if (!js_array_literal_length(p, f->stack[2], iteration->length, code->offset)) return false;
+                if (iteration->method == JS_INTRINSIC_ARRAY_MAP &&
+                    !js_array_literal_length(p, f->stack[2], iteration->length, code->offset)) return false;
             } else {
                 f->stack[2] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
                 f->top = 3;
             }
+            f->stack[3] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+            f->top = 4;
             while (caller->top > base) js_release(p, caller->stack[--caller->top]);
             return true;
         }
@@ -286,11 +291,17 @@ static bool execute(program *p) {
             size_t offset = iteration->offset;
             if (!js_step(&p->s, offset)) return false;
             if (iteration->waiting_callback) {
-                if (iteration->map) {
+                if (iteration->method == JS_INTRINSIC_ARRAY_MAP) {
                     js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->index - 1};
                     if (!js_write_computed(p, offset, f->stack[2], key, f->stack[f->top - 1])) return false;
+                } else if (iteration->method == JS_INTRINSIC_ARRAY_FILTER && js_truthy(f->stack[f->top - 1])) {
+                    js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->output_index};
+                    if (!js_write_computed(p, offset, f->stack[2], key, f->stack[3])) return false;
+                    ++iteration->output_index;
                 }
                 js_release(p, f->stack[--f->top]);
+                js_release(p, f->stack[3]);
+                f->stack[3] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
                 iteration->waiting_callback = false;
             }
             if (iteration->index == iteration->length) {
@@ -304,13 +315,14 @@ static bool execute(program *p) {
             js_value value = {0};
             if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
             if (!present) continue;
-            /* Slots 0-2 keep receiver, callback and result alive. Slots 3-6
-             * form an ordinary call: function, value, index, receiver. */
-            f->stack[3] = js_retain(f->stack[1]);
-            f->stack[4] = value;
-            f->stack[5] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
-            f->stack[6] = js_retain(f->stack[0]);
-            f->top = 7;
+            /* Slot 3 holds filter's original value across the callback;
+             * slots 4-7 form the ordinary callback call and its arguments. */
+            if (iteration->method == JS_INTRINSIC_ARRAY_FILTER) f->stack[3] = js_retain(value);
+            f->stack[4] = js_retain(f->stack[1]);
+            f->stack[5] = value;
+            f->stack[6] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
+            f->stack[7] = js_retain(f->stack[0]);
+            f->top = 8;
             iteration->waiting_callback = true;
             instruction call = {.op = CALL, .offset = offset, .argc = 3};
             if (!invoke(p, &call)) return false;
