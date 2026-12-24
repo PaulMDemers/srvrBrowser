@@ -14,7 +14,8 @@ typedef struct { const char *name, *value; } custom_decl;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
-    bool order_inherit, grid_negative, has_pending, pending_shorthand;
+    bool order_inherit, grid_negative, has_pending;
+    uint8_t pending_shorthand; /* 1: ordinary shorthand; 2: grid-area. */
     z_kind z_kind;
     sb_gradient *gradient;
     union { int32_t *tracks; const char *pending; custom_decl *custom; };
@@ -1559,7 +1560,7 @@ static int set_declaration(sb_arena *a, decl **first, int p, int n, int imp,
                            const int32_t *tracks) {
     return set_declaration_kind(a, first, p, n, imp, tracks, COLOR_EXPLICIT);
 }
-static int set_pending(sb_arena *a, decl **first, int p, int imp, const char *raw, bool shorthand_value) {
+static int set_pending(sb_arena *a, decl **first, int p, int imp, const char *raw, uint8_t shorthand_value) {
     if (set_declaration(a, first, p, 0, imp, NULL)) return -1;
     decl *d = *first;
     while (d && d->prop != p) d = d->next;
@@ -2304,6 +2305,13 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     if (!d->custom->value || d->important <= imp) {
                         d->important = imp; d->custom->value = v;
                     }
+                }
+            } else if (p == GRID_AREA_SHORTHAND && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax) {
+                    for (int i = 0; i < 4; ++i)
+                        if (set_pending(a, &first, GRID_ROW_START + i, imp, v, 2)) { *failed = 1; break; }
                 }
             } else if ((p == GRID_ROW_SHORTHAND || p == GRID_COLUMN_SHORTHAND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
@@ -3752,8 +3760,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                                         : (sb_background_clip)resolved_value;
             } else if (grid_line_property(d->prop)) {
                 int lines[4]; bool negatives[4];
-                if (expanded && d->pending_shorthand && grid_line_parts(text, 2, lines, negatives)) {
-                    int side = d->prop == GRID_ROW_END || d->prop == GRID_COLUMN_END;
+                size_t limit = d->pending_shorthand == 2 ? 4 : 2;
+                if (expanded && d->pending_shorthand && grid_line_parts(text, limit, lines, negatives)) {
+                    int side = d->pending_shorthand == 2 ?
+                        (d->prop == GRID_ROW_START ? 0 : d->prop == GRID_COLUMN_START ? 1 :
+                         d->prop == GRID_ROW_END ? 2 : 3) :
+                        (d->prop == GRID_ROW_END || d->prop == GRID_COLUMN_END);
                     resolved_value = lines[side]; resolved_negative = negatives[side];
                 } else if (!expanded || d->pending_shorthand ||
                            !grid_line_value(text, &resolved_value, &resolved_negative, true)) {
