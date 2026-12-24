@@ -14,7 +14,7 @@ typedef struct { const char *name, *value; } custom_decl;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
-    bool order_inherit, grid_negative;
+    bool order_inherit, grid_negative, pending_shorthand;
     z_kind z_kind;
     sb_gradient *gradient;
     union { int32_t *tracks; const char *pending; custom_decl *custom; };
@@ -1420,7 +1420,7 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->value = n;
     (*slot)->important = imp;
     (*slot)->color_kind = kind;
-    if (pending_property(p)) (*slot)->pending = NULL;
+    if (pending_property(p)) { (*slot)->pending = NULL; (*slot)->pending_shorthand = false; }
     if (tracks) {
         if (!(*slot)->tracks) {
             (*slot)->tracks = sb_alloc(a, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
@@ -1433,6 +1433,13 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
 static int set_declaration(sb_arena *a, decl **first, int p, int n, int imp,
                            const int32_t *tracks) {
     return set_declaration_kind(a, first, p, n, imp, tracks, COLOR_EXPLICIT);
+}
+static int set_pending(sb_arena *a, decl **first, int p, int imp, const char *raw, bool shorthand_value) {
+    if (set_declaration(a, first, p, 0, imp, NULL)) return -1;
+    decl *d = *first;
+    while (d && d->prop != p) d = d->next;
+    if (d && d->important <= imp) { d->pending = raw; d->pending_shorthand = shorthand_value; }
+    return 0;
 }
 static int set_color_declaration(sb_arena *a, decl **first, int p, int n, int imp,
                                  color_kind kind) {
@@ -1500,6 +1507,20 @@ static int background_shorthand(sb_arena *a, decl **first, const char *v, int im
         set_declaration(a, first, BACKGROUND_CLIP, clip, imp, NULL))
         return -1;
     return 0;
+}
+static int spacing_values(int p, char *tokens[], int count, int values[4]) {
+    int first = p == MARGIN_SHORTHAND ? MARGIN_TOP : p == PADDING_SHORTHAND ? PADDING_TOP : INSET_TOP;
+    if (!count || count > 4) return 0;
+    if (count > 1)
+        for (int i = 0; i < count; ++i)
+            if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
+                eq_ascii(tokens[i], "unset")) return 0;
+    for (int i = 0; i < count; ++i)
+        if (!value(first, tokens[i], &values[i])) return 0;
+    if (count == 1) values[1] = values[2] = values[3] = values[0];
+    else if (count == 2) { values[2] = values[0]; values[3] = values[1]; }
+    else if (count == 3) values[3] = values[1];
+    return 1;
 }
 /* Tokenize the supported shorthands before applying any component. */
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
@@ -1668,22 +1689,7 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     if (p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND) {
         int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP :
                              p == PADDING_SHORTHAND ? PADDING_TOP : INSET_TOP;
-        if (!count || count > 4)
-            return 0;
-        if (count > 1)
-            for (int i = 0; i < count; ++i)
-                if (eq_ascii(tokens[i], "inherit") || eq_ascii(tokens[i], "initial") ||
-                    eq_ascii(tokens[i], "unset")) return 0;
-        for (int i = 0; i < count; ++i)
-            if (!value(first_property, tokens[i], &values[i]))
-                return 0;
-        if (count == 1)
-            values[1] = values[2] = values[3] = values[0];
-        else if (count == 2) {
-            values[2] = values[0];
-            values[3] = values[1];
-        } else if (count == 3)
-            values[3] = values[1];
+        if (!spacing_values(p, tokens, count, values)) return 0;
         for (int i = 0; i < 4; ++i)
             if (set_declaration(a, first, first_property + i,
                                 values[i], imp, NULL))
@@ -2127,16 +2133,19 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND) && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax) {
+                    int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP : PADDING_TOP;
+                    for (int i = 0; i < 4; ++i)
+                        if (set_pending(a, &first, first_property + i, imp, v, true)) { *failed = 1; break; }
+                }
             } else if (pending_property(p) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
-                    if (set_declaration(a, &first, p, 0, imp, NULL)) *failed = 1;
-                    else {
-                        decl *d = first;
-                        while (d && d->prop != p) d = d->next;
-                        if (d && d->important <= imp) d->pending = v;
-                    }
+                    if (set_pending(a, &first, p, imp, v, false)) *failed = 1;
                 }
             } else if (p == BACKGROUND_SHORTHAND && background_shorthand(a, &first, v, imp))
                 *failed = 1;
@@ -3460,6 +3469,26 @@ static int custom_compute(custom_context *ctx) {
         if (custom_resolve(ctx, local[i], 0) < 0) return -1;
     return 0;
 }
+static int pending_spacing_value(int property, char *text, int *out) {
+    char *tokens[4]; int count = 0, values[4];
+    while (*text) {
+        while (ws(*text)) ++text;
+        if (!*text) break;
+        if (count == 4) return 0;
+        tokens[count++] = text;
+        int depth = 0;
+        while (*text && (!ws(*text) || depth)) {
+            if (*text == '(') ++depth;
+            else if (*text == ')' && depth) --depth;
+            ++text;
+        }
+        if (*text) *text++ = 0;
+    }
+    int margin = property >= MARGIN_TOP && property <= MARGIN_LEFT;
+    int first = margin ? MARGIN_TOP : PADDING_TOP;
+    if (!spacing_values(margin ? MARGIN_SHORTHAND : PADDING_SHORTHAND, tokens, count, values)) return 0;
+    *out = values[property - first]; return 1;
+}
 
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
@@ -3507,7 +3536,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     s->background_transparency = (uint8_t)((uint32_t)color >> 24);
                     s->has_background = s->background_transparency != 255;
                 }
-            } else if (!expanded || !value(d->prop, text, &resolved_value))
+            } else if (!expanded || !(d->pending_shorthand
+                                      ? pending_spacing_value(d->prop, text, &resolved_value)
+                                      : value(d->prop, text, &resolved_value)))
                 resolved_value = 0; /* Invalid at computed-value time uses the initial size. */
             if (!sizing_property(d->prop) && !spacing_property(d->prop)) continue;
         }
