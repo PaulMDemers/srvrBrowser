@@ -3145,6 +3145,10 @@ static int selector_decode(sb_arena *arena, const char *s, size_t length, bool s
 static int attribute_selector(sb_arena *arena, const char *s, size_t len, size_t *cursor, term *out) {
     size_t i = *cursor + 1;
     while (i < len && ws(s[i])) ++i;
+    /* This document model represents no-namespace attributes. Both an
+     * explicit empty namespace and a wildcard namespace can select them. */
+    if (i + 1 < len && s[i] == '*' && s[i + 1] == '|') i += 2;
+    else if (i < len && s[i] == '|') ++i;
     const char *name;
     size_t name_length;
     int parsed = selector_name(arena, s, len, &i, &name, &name_length);

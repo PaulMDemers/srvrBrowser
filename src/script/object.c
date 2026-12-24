@@ -285,7 +285,7 @@ static unsigned array_method_key(const js_string *key) {
         {"push", JS_INTRINSIC_ARRAY_PUSH}, {"pop", JS_INTRINSIC_ARRAY_POP},
         {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF},
         {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN},
-        {"at", JS_INTRINSIC_ARRAY_AT}
+        {"at", JS_INTRINSIC_ARRAY_AT}, {"reverse", JS_INTRINSIC_ARRAY_REVERSE}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -612,12 +612,59 @@ static bool array_at(program *p, const js_object *object, const js_value *args, 
     return true;
 }
 
+typedef struct { property *field; js_value key; } reverse_entry;
+
+/* Only stored indices move. Prepare every replacement key before modifying
+ * the array, so a work, cancellation, or allocation failure is atomic. */
+static bool array_reverse(program *p, js_value array, size_t offset, js_value *out) {
+    js_object *object = array.object;
+    uint32_t length = object->array_length;
+    size_t count = 0;
+    for (property *field = object->fields; field; field = field->next) {
+        if (!js_step(&p->s, offset)) return false;
+        uint32_t index;
+        if (stored_array_index(p, field, &index) && index < length && index != length - 1 - index) {
+            if (count == SIZE_MAX) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many array entries");
+            ++count;
+        }
+    }
+    if (!count) { *out = array; return true; }
+    reverse_entry *entries = js_reserve(p, count, sizeof(*entries), offset);
+    if (!entries) return false;
+    size_t used = 0; bool ok = true;
+    for (property *field = object->fields; field; field = field->next) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        uint32_t index;
+        if (!stored_array_index(p, field, &index) || index >= length || index == length - 1 - index) continue;
+        js_value number = {.kind = SB_SCRIPT_NUMBER, .number = length - 1 - index};
+        js_value key;
+        if (!js_property_key(p, number, offset, &key)) { ok = false; break; }
+        entries[used++] = (reverse_entry){.field = field, .key = key};
+    }
+    if (ok) {
+        for (size_t i = 0; i < used; ++i) {
+            property *field = entries[i].field;
+            if (field->dynamic_key)
+                js_release(p, (js_value){.kind = SB_SCRIPT_STRING, .string = field->dynamic_key});
+            field->dynamic_key = entries[i].key.string;
+            field->static_key = NULL;
+            field->length = entries[i].key.string->length;
+        }
+        *out = array;
+    } else for (size_t i = 0; i < used; ++i) js_release(p, entries[i].key);
+    p->live_bytes -= count * sizeof(*entries);
+    free(entries);
+    return ok;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_REVERSE)
+        return array_reverse(p, array, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_AT)
         return array_at(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_JOIN)
@@ -711,6 +758,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "slice")) method = JS_INTRINSIC_ARRAY_SLICE;
         else if (js_matches(p, key->offset, key->name.length, "join")) method = JS_INTRINSIC_ARRAY_JOIN;
         else if (js_matches(p, key->offset, key->name.length, "at")) method = JS_INTRINSIC_ARRAY_AT;
+        else if (js_matches(p, key->offset, key->name.length, "reverse")) method = JS_INTRINSIC_ARRAY_REVERSE;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
