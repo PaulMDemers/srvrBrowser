@@ -101,7 +101,7 @@ static bool invoke(program *p, const instruction *code) {
                    callee.method == JS_INTRINSIC_ARRAY_AT || callee.method == JS_INTRINSIC_ARRAY_REVERSE ||
                    callee.method == JS_INTRINSIC_ARRAY_CONCAT || callee.method == JS_INTRINSIC_ARRAY_FILL ||
                    callee.method == JS_INTRINSIC_ARRAY_LAST_INDEX_OF || callee.method == JS_INTRINSIC_ARRAY_TO_REVERSED ||
-                   callee.method == JS_INTRINSIC_ARRAY_WITH) {
+                   callee.method == JS_INTRINSIC_ARRAY_WITH || callee.method == JS_INTRINSIC_ARRAY_COPY_WITHIN) {
             if (!js_array_method(p, callee, caller->stack + base + 1, code->argc, code->offset, &result)) return false;
         } else return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported intrinsic call");
         while (caller->top > base) js_release(p, caller->stack[--caller->top]);
