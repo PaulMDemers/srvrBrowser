@@ -10,7 +10,8 @@
  * selected grid/children are retained; wrapper sizes and only the required
  * grid.css declarations are reproduced. A scalable deterministic 10px
  * advance and 10px line height approximate Ahem. This adapter does not run the
- * original testharness, load Ahem or exercise any other fixture cases. */
+ * original testharness or load Ahem. It also checks selected parent
+ * annotations from grid-intrinsic-width-minmax-tracks-001.html. */
 static sb_metrics measure(void *ctx, int size, const char *text) {
     (void)ctx;
     return (sb_metrics){(int)strlen(text) * size, size, 0};
@@ -116,23 +117,30 @@ static int run_case(const char *source, int row, int which) {
     sb_view_destroy(v);
     return errors;
 }
-static int intrinsic_case(const char *source, const char *selector, int width) {
+static int intrinsic_case(const char *source, const char *selector, int occurrence, int width) {
     const char *style = strstr(source, "<style>");
     assert(style);
     const char *style_end = strstr(style, "</style>");
     assert(style_end);
     style_end += strlen("</style>");
     const char *element = strstr(source, selector);
-    assert(element && !strstr(element + strlen(selector), selector));
+    assert(element);
+    if (occurrence) element = strstr(element + strlen(selector), selector);
+    assert(element);
     const char *end = element;
     for (int i = 0; i < 3; ++i) {
         end = strstr(end, "</div>");
         assert(end);
         end += strlen("</div>");
     }
-    const char *first = strstr(element, "<div class=\"firstRowFirstColumn\">XX XX XX</div>");
-    const char *second = strstr(element, "<div class=\"firstRowSecondColumn\">XX XX XX</div>");
+    const char *first = strstr(element, "<div class=\"firstRowFirstColumn");
+    const char *second = strstr(element, "<div class=\"firstRowSecondColumn");
     assert(first && second && first < second && second < end);
+    const char *text = strstr(selector, "gridFixedMinContent") ? "XXXXX XXXXX" : "XX XX XX";
+    const char *left = strstr(first, text), *right = strstr(second, text);
+    assert(left && left < second && right && right < end);
+    const char *margin = strstr(first, " margins");
+    assert((margin && margin < end) == (occurrence != 0));
     const char support[] = "<style>.grid{display:grid}.firstRowFirstColumn{grid-column:1;grid-row:1}"
                            ".firstRowSecondColumn{grid-column:2;grid-row:1}.min-content{width:min-content}"
                            ".max-content{width:max-content}</style>";
@@ -185,19 +193,32 @@ int main(int argc, char **argv) {
     assert(feof(f) && !ferror(f));
     fclose(f);
     source[length] = 0;
-    errors += intrinsic_case(source,
-                             "<div class=\"grid gridMinContentFixed min-content\" "
-                             "data-expected-height=\"10\" data-expected-width=\"40\"",
-                             40);
-    errors += intrinsic_case(source,
-                             "<div class=\"grid gridMinContentFixed max-content\" "
-                             "data-expected-height=\"10\" data-expected-width=\"80\"",
-                             80);
-    errors += intrinsic_case(source, "<div class=\"min-content grid gridMinContentFixed minWidth70\"", 70);
-    errors += intrinsic_case(source, "<div class=\"max-content grid gridMinContentFixed maxWidth20\"", 20);
+    /* The second group contains a single item with horizontal margins.
+     * Keep the original grid bytes, including the annotated size. */
+    const struct { const char *classes; int first, margins; } cases[] = {
+        {"grid gridMinContentFixed min-content", 40, 0},
+        {"grid gridMinContentFixed max-content", 80, 0},
+        {"grid gridFixedMinContent min-content", 60, 60},
+        {"grid gridFixedMinContent max-content", 100, 160},
+        {"grid gridFixedMaxContent min-content", 80, 80},
+        {"grid gridFixedMaxContent max-content", 160, 220},
+        {"min-content grid gridMinContentFixed minWidth70", 70, 0},
+        {"max-content grid gridMinContentFixed maxWidth20", 20, 0},
+        {"min-content grid gridFixedMinContent minWidth70", 70, 0},
+        {"max-content grid gridFixedMinContent maxWidth20", 20, 0},
+        {"min-content grid gridFixedMaxContent minWidth70", 80, 0},
+        {"max-content grid gridFixedMaxContent maxWidth20", 20, 0}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        char selector[128];
+        int len = snprintf(selector, sizeof selector, "<div class=\"%s\"", cases[i].classes);
+        assert(len > 0 && (size_t)len < sizeof selector);
+        errors += intrinsic_case(source, selector, 0, cases[i].first);
+        if (cases[i].margins) errors += intrinsic_case(source, selector, 1, cases[i].margins);
+    }
     if (errors)
         fprintf(stderr, "%d WPT fixed-max grid geometry mismatches\n", errors);
     else
-        puts("WPT fixed-max subset: 18 children and 4 intrinsic parents at 100% and 200%");
+        puts("WPT fixed-max subset: 18 children and 16 intrinsic parents at 100% and 200%");
     return errors ? 1 : 0;
 }
