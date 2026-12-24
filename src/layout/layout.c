@@ -3325,8 +3325,10 @@ static bool grid_mixed_flex_minimum(int value) {
  * horizontal contributions need general intrinsic sizing first. */
 static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
     const sb_style *s = &f->doc->nodes[node].style;
-    if (s->grid || s->flex_row || s->width || s->fit_content_width ||
+    if (s->grid || s->flex_row || s->fit_content_width ||
         s->min_content_width || s->max_content_width || s->border ||
+        (s->width && ((s->width < 0 && s->width != INT_MIN) ||
+                      s->width >= SB_WIDTH_CH || s->position != SB_STATIC)) ||
         (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
         (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
         s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) return false;
@@ -3337,7 +3339,7 @@ static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
  * not yet perform; explicit positive minima contribute even when empty. */
 static bool grid_spanning_flex_floor(const sb_document *doc, size_t node, bool content_minimum) {
     const sb_style *s = &doc->nodes[node].style;
-    if (s->min_width && s->min_width != INT_MIN) return true;
+    if (s->width || (s->min_width && s->min_width != INT_MIN)) return true;
     return !zero_intrinsic_content(doc, node) &&
            (content_minimum || (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only)));
 }
@@ -4096,7 +4098,12 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
                                        s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
         if (flex_min) {
             int minimum = 0, maximum = 0;
-            if (n->style.min_width) {
+            if (n->style.width) {
+                bounds limits;
+                if (resolved_width(f->layout, &n->style, n->style.width, 0, 0, &minimum) ||
+                    width_bounds(f->layout, &n->style, 0, 0, &limits)) return -1;
+                minimum = constrained(minimum, limits);
+            } else if (n->style.min_width) {
                 bounds limits;
                 if (width_bounds(f->layout, &n->style, 0, 0, &limits)) return -1;
                 minimum = limits.min;
