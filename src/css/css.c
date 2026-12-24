@@ -176,13 +176,14 @@ static bool grid_track_property(int p) { return grid_template_property(p) || gri
 static bool grid_line_property(int p) { return p >= GRID_ROW_START && p <= GRID_COLUMN_END; }
 static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT || p == TEXT_INDENT; }
 static bool flex_flow_property(int p) { return p == FLEX_DIRECTION || p == FLEX_WRAP; }
+static bool flex_size_property(int p) { return p >= FLEX_GROW && p <= FLEX_BASIS; }
 static bool alignment_property(int p) { return p >= JUSTIFY_CONTENT && p <= JUSTIFY_SELF; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) ||
-           grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || alignment_property(p);
+           grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -1731,6 +1732,32 @@ static int flex_flow_values(char *tokens[], int count, int values[2]) {
     }
     values[0] = direction; values[1] = wrap; return 1;
 }
+static int flex_values(char *tokens[], int count, int values[3]) {
+    int grow = SB_FLEX_ONE, shrink = SB_FLEX_ONE, basis = INT_MIN + 1;
+    int factors = 0, have_basis = 0, factors_closed = 0;
+    if (count < 1 || count > 3) return 0;
+    if (count == 1 && (eq_ascii(tokens[0], "none") || eq_ascii(tokens[0], "auto") ||
+                       eq_ascii(tokens[0], "initial") || eq_ascii(tokens[0], "unset") ||
+                       eq_ascii(tokens[0], "inherit"))) {
+        if (eq_ascii(tokens[0], "inherit")) { grow = shrink = -1; basis = INT_MAX; }
+        else if (eq_ascii(tokens[0], "none")) { grow = shrink = 0; basis = 0; }
+        else if (eq_ascii(tokens[0], "auto")) { grow = shrink = SB_FLEX_ONE; basis = 0; }
+        else { grow = 0; shrink = SB_FLEX_ONE; basis = 0; }
+    } else {
+        for (int i = 0; i < count; ++i) {
+            int n;
+            if (flex_factor(tokens[i], &n) && factors < 2) {
+                if (factors_closed) return 0;
+                if (!factors++) grow = n;
+                else shrink = n;
+            } else if (!have_basis && flex_basis_value(tokens[i], &n)) {
+                basis = n; have_basis = 1;
+                if (factors) factors_closed = 1;
+            } else return 0;
+        }
+    }
+    values[0] = grow; values[1] = shrink; values[2] = basis; return 1;
+}
 static void place_properties(int shorthand, int *align, int *justify) {
     *align = shorthand == PLACE_ITEMS ? ALIGN_ITEMS : shorthand == PLACE_SELF ? ALIGN_SELF : ALIGN_CONTENT;
     *justify = shorthand == PLACE_ITEMS ? JUSTIFY_ITEMS : shorthand == PLACE_SELF ? JUSTIFY_SELF : JUSTIFY_CONTENT;
@@ -1766,32 +1793,10 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
             *v++ = 0;
     }
     if (p == FLEX_SHORTHAND) {
-        int grow = SB_FLEX_ONE, shrink = SB_FLEX_ONE, basis = INT_MIN + 1;
-        int factors = 0, have_basis = 0, factors_closed = 0;
-        if (count < 1 || count > 3) return 0;
-        if (count == 1 && (eq_ascii(tokens[0], "none") || eq_ascii(tokens[0], "auto") ||
-                           eq_ascii(tokens[0], "initial") || eq_ascii(tokens[0], "unset") ||
-                           eq_ascii(tokens[0], "inherit"))) {
-            if (eq_ascii(tokens[0], "inherit")) { grow = shrink = -1; basis = INT_MAX; }
-            else if (eq_ascii(tokens[0], "none")) { grow = shrink = 0; basis = 0; }
-            else if (eq_ascii(tokens[0], "auto")) { grow = shrink = SB_FLEX_ONE; basis = 0; }
-            else { grow = 0; shrink = SB_FLEX_ONE; basis = 0; }
-        } else {
-            for (int i = 0; i < count; ++i) {
-                int n;
-                if (flex_factor(tokens[i], &n) && factors < 2) {
-                    if (factors_closed) return 0;
-                    if (!factors++) grow = n;
-                    else shrink = n;
-                } else if (!have_basis && flex_basis_value(tokens[i], &n)) {
-                    basis = n; have_basis = 1;
-                    if (factors) factors_closed = 1;
-                } else return 0;
-            }
-        }
-        if (set_declaration(a, first, FLEX_GROW, grow, imp, NULL) ||
-            set_declaration(a, first, FLEX_SHRINK, shrink, imp, NULL) ||
-            set_declaration(a, first, FLEX_BASIS, basis, imp, NULL)) return -1;
+        if (!flex_values(tokens, count, values)) return 0;
+        if (set_declaration(a, first, FLEX_GROW, values[0], imp, NULL) ||
+            set_declaration(a, first, FLEX_SHRINK, values[1], imp, NULL) ||
+            set_declaration(a, first, FLEX_BASIS, values[2], imp, NULL)) return -1;
         return 0;
     }
     if (p == FLEX_FLOW) {
@@ -2360,6 +2365,12 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if (p == FLEX_SHORTHAND && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax)
+                    for (int i = 0; i < 3; ++i)
+                        if (set_pending(a, &first, FLEX_GROW + i, imp, v, true)) { *failed = 1; break; }
             } else if ((p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT) && contains_var(v)) {
                 int syntax = custom_syntax(a, v), align, justify;
                 place_properties(p, &align, &justify);
@@ -3743,6 +3754,10 @@ static int pending_spacing_value(int property, char *text, int *out) {
         if (!flex_flow_values(tokens, count, values)) return 0;
         *out = values[property == FLEX_WRAP]; return 1;
     }
+    if (flex_size_property(property)) {
+        if (!flex_values(tokens, count, values)) return 0;
+        *out = values[property - FLEX_GROW]; return 1;
+    }
     if (alignment_property(property)) {
         int shorthand = property == ALIGN_ITEMS || property == JUSTIFY_ITEMS ? PLACE_ITEMS :
                         property == ALIGN_SELF || property == JUSTIFY_SELF ? PLACE_SELF : PLACE_CONTENT;
@@ -3893,7 +3908,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = d->prop == FONT_SIZE ? 16 : LINE_NORMAL;
                 else if (!value(d->prop, text, &resolved_value))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
-            } else if (alignment_property(d->prop)) {
+            } else if (alignment_property(d->prop) || flex_size_property(d->prop)) {
                 if (!expanded || !(d->pending_shorthand
                                    ? pending_spacing_value(d->prop, text, &resolved_value)
                                    : value(d->prop, text, &resolved_value)))
@@ -3904,7 +3919,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
                 !inset_property(d->prop) && !typography_property(d->prop) && !grid_track_property(d->prop) &&
-                !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !alignment_property(d->prop) &&
+                !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !flex_size_property(d->prop) && !alignment_property(d->prop) &&
                 d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
@@ -3991,13 +4006,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->grid_column_end = resolved_value == INT_MIN ? (parent ? parent->grid_column_end : 0) : resolved_value;
             break;
         case FLEX_GROW:
-            s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;
+            s->flex = resolved_value < 0 ? (parent ? parent->flex : 0) : resolved_value;
             break;
         case FLEX_SHRINK:
-            s->flex_shrink = d->value < 0 ? (parent ? parent->flex_shrink : SB_FLEX_ONE) : d->value;
+            s->flex_shrink = resolved_value < 0 ? (parent ? parent->flex_shrink : SB_FLEX_ONE) : resolved_value;
             break;
         case FLEX_BASIS:
-            s->flex_basis = d->value == INT_MAX ? (parent ? parent->flex_basis : 0) : d->value;
+            s->flex_basis = resolved_value == INT_MAX ? (parent ? parent->flex_basis : 0) : resolved_value;
             break;
         case ORDER:
             s->order = d->order_inherit ? (parent ? parent->order : 0) : d->value;
