@@ -105,6 +105,58 @@ static void replace_cases(void) {
     sb_view_destroy(view);
 }
 
+static void length_cases(void) {
+    const char html[] = "<div id=a class='  a a B  '></div><div id=b></div>";
+    const char script[] =
+        "let a=document.getElementById('a');let b=document.getElementById('b');let list=a.classList;"
+        "function initial(){return list===a.classList && list.length===2 && b.classList.length===0 && "
+        "a.className==='  a a B  ' && !b.hasAttribute('class');}"
+        "function staged(){list.add('c');return list.length===3 && b.classList.length===0 && "
+        "!b.hasAttribute('class');}"
+        "function persisted(){return list.length===3 && a.className==='a B c';}"
+        "function named(){a.className='x x Y';return list.length===2 && a.className==='x x Y';}"
+        "function noop(){return !list.replace('missing','other') && list.length===2 && a.className==='x x Y';}"
+        "function namedPersisted(){return list.length===2 && a.className==='x x Y';}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "initial", SB_SCRIPT_OK, 1);
+    call(realm, "staged", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "persisted", SB_SCRIPT_OK, 1);
+    call(realm, "named", SB_SCRIPT_OK, 1);
+    call(realm, "noop", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "namedPersisted", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
+static void length_budget(void) {
+    char html[1024];
+    size_t pos = (size_t)snprintf(html, sizeof html, "<div id=a class='");
+    for (int i = 0; i < 256; ++i) { html[pos++] = 'a'; html[pos++] = ' '; }
+    memcpy(html + pos, "'></div>", 9);
+    const char script[] = "let a=document.getElementById('a');let original=a.className;"
+                          "function read(){return a.classList.length;}"
+                          "function intact(){return a.className===original;}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_options options = sb_script_defaults();
+    options.steps = 100;
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), &options, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    call(realm, "read", SB_SCRIPT_LIMIT, 0);
+    call(realm, "intact", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
 int main(void) {
     const char html[] = "<div id=a class='  Alpha Alpha beta&#9;'>A</div><div id=b>B</div>";
     const char script[] =
@@ -169,5 +221,7 @@ int main(void) {
     long_token();
     toggle_cases();
     replace_cases();
+    length_cases();
+    length_budget();
     return 0;
 }

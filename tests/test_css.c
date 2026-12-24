@@ -2113,7 +2113,7 @@ int main(void) {
             "display:grid; grid-template-columns:10px repeat(2, 20px 15px) 20px;"
             "grid-template-rows:repeat(2, 50px); gap:0 7px; row-gap:9px !important;"
             "column-gap:3px; grid-template-columns:1fr -0.1fr;"
-            "grid-template-columns:repeat(9, 1fr); grid-template-columns:repeat(2, auto);"
+            "grid-template-columns:repeat(9, 1fr); grid-template-columns:repeat(2, auto auto auto auto auto);"
             "grid-template-columns:1.00001fr; grid-template-columns:1fr 2fr 3fr 4fr 5fr 6fr 7fr 8fr "
             "9fr;"
             "grid-template-rows:-1fr; gap:-1px; gap:2px 3px 4px";
@@ -2125,6 +2125,45 @@ int main(void) {
         assert(nodes[1].style.grid_row_count == 2 && nodes[1].style.grid_rows[0] == -50 &&
                nodes[1].style.grid_rows[1] == -50 && nodes[1].style.row_gap == 9 &&
                nodes[1].style.gap == 3);
+        nodes[1].inline_css =
+            "grid-template-columns:repeat(2, auto 10px) 0fr 0px 0% 1fr;"
+            "grid-template-columns:auto bogus;grid-template-columns:auto-flow;"
+            "grid-template-columns:repeat(2, auto bogus);"
+            "grid-template-columns:minmax(auto,1fr);grid-template-columns:minmax(1px,auto);"
+            "grid-template-rows:30px;grid-template-rows:auto;grid-template-rows:repeat(2,auto);";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 8 && nodes[1].style.grid_columns[0] == SB_GRID_AUTO &&
+               nodes[1].style.grid_columns[1] == -10 && nodes[1].style.grid_columns[2] == SB_GRID_AUTO &&
+               nodes[1].style.grid_columns[3] == -10 && nodes[1].style.grid_columns[4] == 0 &&
+               nodes[1].style.grid_columns[5] == SB_GRID_ZERO && nodes[1].style.grid_columns[6] == SB_GRID_PERCENT &&
+               nodes[1].style.grid_columns[7] == SB_FLEX_ONE && nodes[1].style.grid_column_min[0] == 0 &&
+               nodes[1].style.grid_row_count == 1 && nodes[1].style.grid_rows[0] == -30);
+        nodes[2].inline_css = "grid-template-columns:inherit";
+        nodes[1].inline_css = "grid-template-columns:auto !important;grid-template-columns:20px";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_columns[0] == SB_GRID_AUTO && nodes[2].style.grid_columns[0] == SB_GRID_AUTO);
+        nodes[1].inline_css = "grid-template:10px/auto repeat(2,1fr auto);grid-template:auto/20px";
+        nodes[2].inline_css = "grid-template:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 1 && nodes[1].style.grid_rows[0] == -10 &&
+               nodes[1].style.grid_count == 5 && nodes[1].style.grid_columns[0] == SB_GRID_AUTO &&
+               nodes[1].style.grid_columns[1] == SB_FLEX_ONE && nodes[1].style.grid_columns[4] == SB_GRID_AUTO &&
+               nodes[2].style.grid_columns[4] == SB_GRID_AUTO);
+        nodes[1].inline_css = "grid:auto-flow/auto";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 1 && nodes[1].style.grid_columns[0] == SB_GRID_AUTO &&
+               nodes[1].style.grid_row_count == 0 && !nodes[1].style.grid_column_flow);
+        nodes[1].inline_css = "grid:10px/auto-flow";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 0 && nodes[1].style.grid_row_count == 1 &&
+               nodes[1].style.grid_rows[0] == -10 && nodes[1].style.grid_column_flow);
+        nodes[1].inline_css = "grid:10px/auto 1fr;grid:10px/auto bogus;grid-template:initial";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 0 && nodes[1].style.grid_row_count == 0);
+        nodes[1].inline_css = "grid-template-columns:auto;grid-template-columns:unset";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_count == 0 && nodes[1].style.grid_columns[0] == 0);
+        nodes[2].inline_css = "";
         nodes[1].inline_css = "grid-template-columns:repeat(2, 1fr 2fr) 3fr !important;"
                               "grid-template-columns:none; grid-template-rows:none;"
                               "display:none; gap:6px";

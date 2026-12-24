@@ -154,6 +154,8 @@ static bool string_result(program *p, const char *attribute, size_t index,
 
 #define CLASSLIST_BASE (SIZE_MAX / 2)
 
+static bool class_length(program *p, size_t index, size_t offset, js_value *out);
+
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
     if (payload) return dom_read_event(p, key, base, payload, out);
@@ -162,6 +164,8 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= CLASSLIST_BASE && id != SIZE_MAX) {
         if (id - CLASSLIST_BASE >= document(p)->count)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
+        if (js_matches(p, offset, length, "length"))
+            return class_length(p, id - CLASSLIST_BASE, offset, out);
         if (js_matches(p, offset, length, "add")) method = DOM_CLASS_ADD;
         else if (js_matches(p, offset, length, "remove")) method = DOM_CLASS_REMOVE;
         else if (js_matches(p, offset, length, "contains")) method = DOM_CLASS_CONTAINS;
@@ -398,6 +402,75 @@ static bool token_equal(program *p, const class_token *token, const char *bytes,
     return true;
 }
 
+/* Scan token starts and collect unique tokens with the same work accounting
+ * for read-only length and class-list mutations. */
+static bool class_scan(program *p, const char *source, size_t offset,
+                       size_t *length, size_t *starts) {
+    *length = *starts = 0;
+    bool in_token = false;
+    while (source[*length]) {
+        if (!(*length % 64) && !js_step(&p->s, offset)) return false;
+        bool space = class_space((unsigned char)source[*length]);
+        if (!space && !in_token) ++*starts;
+        in_token = !space;
+        ++*length;
+    }
+    return true;
+}
+static bool class_collect(program *p, const char *source, size_t length, size_t offset,
+                          class_token *tokens, size_t *count) {
+    size_t pos = 0;
+    *count = 0;
+    while (pos < length) {
+        if (!js_step(&p->s, offset)) return false;
+        while (pos < length && class_space((unsigned char)source[pos])) {
+            if (!(pos % 64) && !js_step(&p->s, offset)) return false;
+            ++pos;
+        }
+        size_t start = pos;
+        while (pos < length && !class_space((unsigned char)source[pos])) {
+            if (!(pos % 64) && !js_step(&p->s, offset)) return false;
+            ++pos;
+        }
+        if (pos == start) break;
+        bool duplicate = false;
+        for (size_t j = 0; j < *count; ++j) {
+            if (!js_step(&p->s, offset) ||
+                !token_equal(p, &tokens[j], source + start, pos - start, offset, &duplicate)) return false;
+            if (duplicate) break;
+        }
+        if (!duplicate) tokens[(*count)++] = (class_token){source + start, pos - start, true};
+    }
+    return true;
+}
+
+/* Count distinct tokens from the current live class value without writing it. */
+static bool class_length(program *p, size_t index, size_t offset, js_value *out) {
+    const sb_node *node = &document(p)->nodes[index];
+    if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
+    const dom_binding *dom = binding_for(p);
+    const char *source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    size_t length, starts;
+    if (!class_scan(p, source, offset, &length, &starts)) return false;
+    if (starts > SIZE_MAX / sizeof(class_token))
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many class tokens");
+    class_token *tokens = starts ? js_reserve(p, starts, sizeof(*tokens), offset) : NULL;
+    if (starts && !tokens) return false;
+    /* Allocation may collect script objects; re-read the live document value. */
+    node = &document(p)->nodes[index];
+    dom = binding_for(p);
+    source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+    size_t count;
+    bool ok = false;
+    if (!class_collect(p, source, length, offset, tokens, &count)) goto done;
+    *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)count};
+    ok = true;
+done:
+    p->live_bytes -= starts * sizeof(*tokens);
+    free(tokens);
+    return ok;
+}
+
 static bool class_method(program *p, js_value callee, const js_value *args, size_t argc,
                          size_t offset, js_value *out) {
     if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
@@ -461,15 +534,8 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
         if (!js_step(&p->s, offset)) goto done;
         if (!strcmp(a->name, "class")) { present = true; break; }
     }
-    size_t count = 0, source_length = 0, starts = 0;
-    bool in_token = false;
-    while (source[source_length]) {
-        if (!(source_length % 64) && !js_step(&p->s, offset)) goto done;
-        bool space = class_space((unsigned char)source[source_length]);
-        if (!space && !in_token) ++starts;
-        in_token = !space;
-        ++source_length;
-    }
+    size_t count = 0, source_length, starts;
+    if (!class_scan(p, source, offset, &source_length, &starts)) goto done;
     if (contains) {
         size_t wanted = strlen(values[0].bytes), pos = 0;
         bool found = false;
@@ -503,27 +569,7 @@ static bool class_method(program *p, js_value callee, const js_value *args, size
     }
     class_token *tokens = js_reserve(p, capacity, sizeof(*tokens), offset);
     if (!tokens) goto done;
-    size_t i = 0;
-    while (i < source_length) {
-        if (!js_step(&p->s, offset)) goto tokens_done;
-        while (i < source_length && class_space((unsigned char)source[i])) {
-            if (!(i % 64) && !js_step(&p->s, offset)) goto tokens_done;
-            ++i;
-        }
-        size_t start = i;
-        while (i < source_length && !class_space((unsigned char)source[i])) {
-            if (!(i % 64) && !js_step(&p->s, offset)) goto tokens_done;
-            ++i;
-        }
-        if (i == start) break;
-        bool duplicate = false;
-        for (size_t j = 0; j < count; ++j) {
-            if (!js_step(&p->s, offset) ||
-                !token_equal(p, &tokens[j], source + start, i - start, offset, &duplicate)) goto tokens_done;
-            if (duplicate) break;
-        }
-        if (!duplicate) tokens[count++] = (class_token){source + start, i - start, true};
-    }
+    if (!class_collect(p, source, source_length, offset, tokens, &count)) goto tokens_done;
     bool result = false;
     if (replace) {
         size_t old = count, next = count;
