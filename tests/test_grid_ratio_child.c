@@ -16,7 +16,8 @@ static const sb_command *fill(const sb_view *view, uint32_t color) {
 /* A single implicit row stretches to 100px. In automatic columns the
  * child's preferred ratio feeds the parent's min-content contribution. */
 static void check(sb_view *v, int track, int width, int item, int child) {
-    static const char *const tracks[] = {"", "grid-template-columns:auto;", "grid-template-columns:40px;"};
+    static const char *const tracks[] = {"", "grid-template-columns:auto;", "grid-template-columns:40px;",
+        "grid-template-columns:min-content;", "grid-template-columns:max-content;"};
     static const char *const items[] = {
         "height:100%", "height:50%", "height:80px", "height:auto", "height:100%;min-width:0",
         "height:100%;padding:4px;border:2px solid blue;box-sizing:border-box", "height:100%;max-width:80px"
@@ -37,7 +38,7 @@ static void check(sb_view *v, int track, int width, int item, int child) {
     int h = child == 2 ? 40 : (height - edges) / (child + 1);
     int w = (child ? 2 : 1) * h;
     int box = item == 6 && w > 80 ? 80 : w + edges;
-    int column = track == 2 ? 40 : width || item == 4 ? width : box;
+    int column = track == 2 ? 40 : track >= 3 ? box : width || item == 4 ? width : box;
     int x = (column - box) / 2;
     for (int z = 1; z <= 2; ++z) {
         assert(!sb_view_set_zoom(v, 100 * z) && !sb_view_layout(v, 240 * z));
@@ -50,11 +51,11 @@ static void check(sb_view *v, int track, int width, int item, int child) {
 int main(void) {
     sb_view *view = sb_srvrui_create(NULL);
     assert(view);
-    for (int track = 0; track < 3; ++track)
+    for (int track = 0; track < 5; ++track)
         for (int width = 0; width <= 180; width += 180)
             for (int item = 0; item < 7; ++item)
                 for (int child = 0; child < 3; ++child) check(view, track, width, item, child);
     sb_view_destroy(view);
-    puts("126 grid ratio geometries matched at both zooms");
+    puts("210 grid ratio geometries matched at both zooms");
     return 0;
 }

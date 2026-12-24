@@ -1,0 +1,73 @@
+#include "core/internal.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static sb_metrics measure(void *ctx, int size, const char *text) {
+    (void)ctx;
+    return (sb_metrics){(int)strlen(text) * 5 * size / 16, size, 0};
+}
+
+static size_t named(const sb_view *v, const char *id) {
+    for (size_t i = 1; i < v->doc.count; ++i)
+        if (!strcmp(v->doc.nodes[i].id, id)) return i;
+    assert(!"missing node");
+    return 0;
+}
+
+static const sb_command *fill(const sb_view *v, const char *id) {
+    size_t node = named(v, id);
+    for (size_t i = 0; i < v->layout.count; ++i) {
+        const sb_command *c = &v->layout.commands[i];
+        if (c->node == node && c->op == SB_FILL) return c;
+    }
+    assert(!"missing fill");
+    return NULL;
+}
+
+static void columns(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:120px;column-gap:3px;grid-template-columns:8px;"
+        "grid-template-columns:var(--tracks,min-content max-content) auto;"
+        "grid-template-columns:min-contentX 3px}"
+        "#g.swap{--tracks:MAX-content min-CONTENT}#g>div{background:green}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b>aaa bb</div><div id=c></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), pass == 1 ? "swap" : "", NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *a = fill(v, "a"), *b = fill(v, "b"), *c = fill(v, "c");
+            int first = pass == 1 ? 30 : 15;
+            assert(a->x == 0 && a->w == first * z);
+            assert(b->x == (first + 3) * z && b->w == (45 - first) * z);
+            assert(c->x == 51 * z && c->w == 69 * z);
+        }
+    }
+}
+
+static void rows(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;grid-template:repeat(1,min-content max-content) 1fr / 50px;"
+        "height:90px;row-gap:4px}#g>div{background:blue}</style>"
+        "<div id=g><div id=a><div style='height:20px'></div></div>"
+        "<div id=b><div style='height:10px'></div></div><div id=c></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v, z * 100));
+        const sb_command *a = fill(v, "a"), *b = fill(v, "b"), *c = fill(v, "c");
+        assert(a->h == 20 * z && a->w == 50 * z);
+        assert(b->y == 24 * z && b->h == 10 * z);
+        assert(c->y == 38 * z && c->h == 52 * z);
+    }
+}
+
+int main(void) {
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v);
+    columns(v);
+    rows(v);
+    sb_view_destroy(v);
+    puts("intrinsic column and row tracks passed");
+    return 0;
+}

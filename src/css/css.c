@@ -2754,6 +2754,17 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
         *out = SB_GRID_AUTO;
         return 1;
     }
+    /* Intrinsic minima floor the maximum, so a zero upper bound
+     * makes a standalone content track stay at its contribution. */
+    p = start;
+    if (css_word(&p, "min-content")) *minimum = SB_GRID_MIN_CONTENT;
+    else if (css_word(&p, "max-content")) *minimum = SB_GRID_MAX_CONTENT;
+    if (*minimum) {
+        if (*p && !ws(*p) && *p != ')') return 0;
+        *out = SB_GRID_ZERO;
+        *cursor = p;
+        return 1;
+    }
     p = start;
     if (css_word(&p, "minmax") && *p == '(') {
         ++p;
