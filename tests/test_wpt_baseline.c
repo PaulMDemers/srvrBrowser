@@ -316,7 +316,36 @@ static void percentage_cards(const pair *p, const uint32_t *ref, int height) {
     }
     assert(ref[100*WIDTH+1+4*w] == (w == 48 ? 0 : 0x0000ff));
 }
+#define ASPECT_GREEN(number) \
+    {"css/css-sizing/aspect-ratio/block-aspect-ratio-" number ".html", \
+     "css/reference/ref-filled-green-100px-square.xht", PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
 static const pair cases[] = {
+    ASPECT_GREEN("001"),
+    ASPECT_GREEN("002"),
+    ASPECT_GREEN("004"),
+    ASPECT_GREEN("005"),
+    ASPECT_GREEN("006"),
+    ASPECT_GREEN("007"),
+    ASPECT_GREEN("008"),
+    ASPECT_GREEN("010"),
+    ASPECT_GREEN("013"),
+    ASPECT_GREEN("015"),
+    ASPECT_GREEN("016"),
+    ASPECT_GREEN("019"),
+    ASPECT_GREEN("020"),
+    ASPECT_GREEN("021"),
+    ASPECT_GREEN("025"),
+    ASPECT_GREEN("026"),
+    ASPECT_GREEN("027"),
+    ASPECT_GREEN("030"),
+    ASPECT_GREEN("032"),
+    ASPECT_GREEN("033"),
+    ASPECT_GREEN("036"),
+    ASPECT_GREEN("040"),
+    ASPECT_GREEN("044"),
+    ASPECT_GREEN("047"),
+    ASPECT_GREEN("049"),
+    ASPECT_GREEN("058"),
     {"css/css-flexbox/flexbox_flex-0-0-Npercent.html",
      "css/css-flexbox/flexbox_flex-0-0-Npercent-ref.html",
      PASS, NULL, percentage_cards, 0, 0, 128, 96},

@@ -118,7 +118,31 @@ static void paint(void) {
     }
     sb_view_destroy(v);
 }
+static void intrinsic(void) {
+    const char page[] =
+        "<style>body{margin:0}div{background:green}i{display:block}"
+        "#empty{width:min-content;max-height:100px}#empty i{height:100%;aspect-ratio:1}"
+        "#min{width:min-content;aspect-ratio:4;height:300px;max-height:25px}"
+        "#cap{aspect-ratio:1;max-height:100px;width:max-content}#cap i{width:200px}"
+        "#floor{aspect-ratio:1;float:left;min-height:100px;height:100%}"
+        "#child{aspect-ratio:1/2;height:100px}#child i{width:100px}</style>"
+        "<div id=empty><i></i></div><div id=min></div><div id=cap><i></i></div>"
+        "<div id=child><i></i></div><div id=floor></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,page,strlen(page)));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,320*z));
+        dimensions(v,"empty",0,0,z);
+        dimensions(v,"min",100,25,z);
+        dimensions(v,"cap",100,100,z);
+        dimensions(v,"child",100,100,z);
+        dimensions(v,"floor",100,100,z);
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    intrinsic();
     sizing();
     containers();
     paint();

@@ -3369,9 +3369,14 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
             if (atomic) return 0;
             if (cs->display == SB_INLINE_BLOCK && cs->width && !n->first && !blocks && !floats)
                 atomic = true;
+            /* An empty ratio child with no definite block size contributes
+             * zero, even when the parent has a max-height. */
+            bool empty_ratio = cs->ratio_width && !has_height(cs->height, f->child_height) &&
+                               !cs->min_height && zero_intrinsic_content(f->doc, i);
             if ((!atomic && cs->display != SB_BLOCK) || cs->flex ||
                 cs->padding[1] < 0 || cs->padding[3] < 0 || cs->width < 0 ||
-                cs->max_width < 0 || (!cs->width && (!cs->min_width || !zero_intrinsic_content(f->doc, i))))
+                cs->max_width < 0 || (!cs->width && !empty_ratio &&
+                (!cs->min_width || !zero_intrinsic_content(f->doc, i))))
                 return 0;
             if (cs->float_side) floats = true;
             else blocks = true;
@@ -5036,7 +5041,7 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     } else if (style->width) {
         if (resolved_width(l, style, style->width, percentage_basis, horizontal, &specified)) return -1;
         inner_width = style->border_box ? (specified > horizontal ? specified - horizontal : 0) : specified;
-    } else if (style->ratio_width && f.child_height >= 0 && !intrinsic_width(style)) {
+    } else if (style->ratio_width && f.child_height >= 0) {
         if (aspect_transfer(l, style, false, f.child_height, vertical, horizontal, &inner_width)) return -1;
     } else {
         int64_t remaining = (int64_t)width - ml - mr - (int64_t)horizontal;
@@ -5045,6 +5050,34 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (!replaced) {
         bounds limits;
         if (width_bounds(l, style, percentage_basis, horizontal, &limits)) return -1;
+        if (style->ratio_width && !style->width && (!parent ||
+            (!doc->nodes[parent->block].style.flex_row && !doc->nodes[parent->block].style.grid))) {
+            /* Transfer block-axis constraints before clamping to explicit
+             * inline-axis limits. An intrinsic width can use a definite
+             * height even when its ordinary content contribution is zero. */
+            if (f.child_height >= 0) {
+                if (forced_content_width >= 0 &&
+                    aspect_transfer(l, style, false, f.child_height, vertical, horizontal, &inner_width)) return -1;
+                if (!style->min_width && (!style->clip_overflow || style->overflow_clip_only)) {
+                    int minimum = -1;
+                    if (fit_auto_width(&f, node, 0, percentage_basis, &minimum)) return -1;
+                    if (minimum > inner_width) inner_width = minimum;
+                }
+            } else if (style->min_height || style->max_height) {
+                bounds cross;
+                if (height_bounds(l, style, height_basis, vertical, &cross)) return -1;
+                if (cross.max < INT_MAX) {
+                    int cap;
+                    if (aspect_transfer(l, style, false, cross.max, vertical, horizontal, &cap)) return -1;
+                    if (inner_width > cap) inner_width = cap;
+                }
+                if (cross.min) {
+                    int floor;
+                    if (aspect_transfer(l, style, false, cross.min, vertical, horizontal, &floor)) return -1;
+                    if (inner_width < floor) inner_width = floor;
+                }
+            }
+        }
         inner_width = constrained(inner_width, limits);
         if (style->ratio_width && f.child_height < 0 && forced_content_height == -1) {
             int preferred;
