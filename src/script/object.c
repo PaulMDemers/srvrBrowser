@@ -310,7 +310,8 @@ static unsigned array_method_key(const js_string *key) {
         {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}, {"splice", JS_INTRINSIC_ARRAY_SPLICE},
         {"flat", JS_INTRINSIC_ARRAY_FLAT}, {"toSorted", JS_INTRINSIC_ARRAY_TO_SORTED},
         {"sort", JS_INTRINSIC_ARRAY_SORT}, {"forEach", JS_INTRINSIC_ARRAY_FOR_EACH},
-        {"map", JS_INTRINSIC_ARRAY_MAP}, {"filter", JS_INTRINSIC_ARRAY_FILTER}
+        {"map", JS_INTRINSIC_ARRAY_MAP}, {"filter", JS_INTRINSIC_ARRAY_FILTER},
+        {"some", JS_INTRINSIC_ARRAY_SOME}, {"every", JS_INTRINSIC_ARRAY_EVERY}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -1478,6 +1479,8 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "forEach")) method = JS_INTRINSIC_ARRAY_FOR_EACH;
         else if (js_matches(p, key->offset, key->name.length, "map")) method = JS_INTRINSIC_ARRAY_MAP;
         else if (js_matches(p, key->offset, key->name.length, "filter")) method = JS_INTRINSIC_ARRAY_FILTER;
+        else if (js_matches(p, key->offset, key->name.length, "some")) method = JS_INTRINSIC_ARRAY_SOME;
+        else if (js_matches(p, key->offset, key->name.length, "every")) method = JS_INTRINSIC_ARRAY_EVERY;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
