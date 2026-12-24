@@ -2380,19 +2380,21 @@ static bool definite_height(const flow *f, const sb_style *s) {
  * fixed term still contributes. Grid resolves both terms again at layout. */
 static int64_t gap_exact(const sb_layout *l, int value, bool percent, int basis) {
     if (basis < 0) basis = 0;
+    if (!percent && sb_gap_fraction(value))
+        return (int64_t)(value - SB_GAP_FRACTION) * (l->zoom ? l->zoom : 100) * 100 / SB_GAP_SCALE;
     if (value <= -SB_CALC_BASE && percent) return size_exact(l, value, basis, false);
     return (int64_t)value * (percent ? basis : (l->zoom ? l->zoom : 100)) * 100;
 }
 static int gap_pixels(sb_layout *l, int value, bool percent, int basis, int *out) {
     if (value < 0 && (!percent || value > -SB_CALC_BASE || value == INT_MIN))
         return error(l, "invalid layout gap");
-    if (!percent) {
+    if (!percent && !sb_gap_fraction(value)) {
         *out = sb_scaled(l, value);
         return 0;
     }
-    int64_t n = gap_exact(l, value, true, basis);
+    int64_t n = gap_exact(l, value, percent, basis);
     if (n < 0) return error(l, "invalid calculated gap");
-    return signed_coordinate(l, value < 0 ? snap_length(n, false) : n / 10000, out);
+    return signed_coordinate(l, value < 0 || sb_gap_fraction(value) ? snap_length(n, false) : n / 10000, out);
 }
 static int resolve_gaps(flow *f, const sb_style *s) {
     if (gap_pixels(f->layout, s->gap, s->gap_percent, f->width, &f->column_gap)) return -1;
@@ -5237,8 +5239,12 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         if ((!content_track || range) && maximum > c->max) c->max = maximum;
         if (c->max < c->min) c->max = c->min;
     }
-    return has_spans ? grid_auto_spans(f->layout, axis, has_item, automatic, fixed,
-                                       sb_scaled(f->layout, s->gap), spans) : 0;
+    if (has_spans) {
+        int gap;
+        if (gap_pixels(f->layout, s->gap, s->gap_percent, 0, &gap)) return -1;
+        return grid_auto_spans(f->layout, axis, has_item, automatic, fixed, gap, spans);
+    }
+    return 0;
 }
 
 /* Resolve placement once, before width constraints and auto margins.
@@ -5649,8 +5655,11 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
                     grid_content_track(s->grid_row_min[y.first])) &&
                    size > measured[y.first]) measured[y.first] = size;
     }
-    if (has_spans && grid_auto_spans(l, rows, occupied, automatic, fixed,
-                                     sb_scaled(l, s->row_gap), spans)) return -1;
+    if (has_spans) {
+        int span_gap;
+        if (gap_pixels(l, s->row_gap, s->row_gap_percent, 0, &span_gap) ||
+            grid_auto_spans(l, rows, occupied, automatic, fixed, span_gap, spans)) return -1;
+    }
     int height = f->child_height;
     if (height < 0) {
         if (grid_tracks(l, rows, s->grid_rows, s->grid_row_min, s->grid_row_count, -1, gap,

@@ -35,6 +35,13 @@ enum { SB_GRID_COLUMNS = 8, SB_GRID_ZERO = INT_MIN, SB_GRID_AUTO = INT_MIN + 1,
        SB_GRID_MIN_CONTENT = INT_MIN + 2, SB_GRID_MAX_CONTENT = INT_MIN + 3,
        SB_GRID_FIT = INT_MIN + 4,
        SB_GRID_FRACTION = -32768, SB_GRID_SCALE = 64000, SB_GRID_PERCENT = 0x40000000 };
+/* Fixed fractional gaps use 1/4096 CSS pixels. This positive tag is
+ * outside ordinary lengths, percentages, and em/rem tags. */
+enum { SB_GAP_FRACTION = 0x50000000, SB_GAP_SCALE = 4096,
+       SB_GAP_MAX = 32767 * SB_GAP_SCALE };
+static inline bool sb_gap_fraction(int value) {
+    return value >= SB_GAP_FRACTION && value <= SB_GAP_FRACTION + SB_GAP_MAX;
+}
 enum { SB_GRADIENT_STOPS = 12, SB_GRADIENT_NEGATIVE = 32768 };
 enum { SB_FARTHEST_CORNER = INT_MIN, SB_CLOSEST_CORNER, SB_FARTHEST_SIDE, SB_CLOSEST_SIDE };
 typedef struct {

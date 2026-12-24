@@ -1838,8 +1838,9 @@ int main(void) {
         assert(nodes[2].style.display == SB_BLOCK && nodes[2].style.flex == 2 * SB_FLEX_ONE &&
                nodes[2].style.flex_shrink == SB_FLEX_ONE && !nodes[2].style.flex_basis);
         nodes[1].inline_css = "display:flex; gap:1.5px !important; gap:1..5px !important";
-        assert(!sb_style_for_viewport(&flexdoc, 600, 100) && nodes[1].style.gap == 2 &&
-               nodes[1].style.row_gap == 2);
+        assert(!sb_style_for_viewport(&flexdoc, 600, 100) &&
+               nodes[1].style.gap == SB_GAP_FRACTION + 3 * SB_GAP_SCALE / 2 &&
+               nodes[1].style.row_gap == SB_GAP_FRACTION + 3 * SB_GAP_SCALE / 2);
         nodes[1].inline_css = "display:none; display:flex !important; display:block";
         nodes[2].inline_css = "flex:none !important; flex:5";
         assert(sb_style_for_viewport(&flexdoc, 800, 100) == 0);

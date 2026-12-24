@@ -677,6 +677,22 @@ static int calc_size(const char *s, calc_kind kind, int *out) {
     }
     return 1;
 }
+/* Preserve a fixed fractional gap without treating it as percentage-dependent. */
+static int fixed_gap(double pixels) {
+    if (pixels <= 0) return 0;
+    int scaled = (int)(pixels * SB_GAP_SCALE + 0.5);
+    if (scaled % SB_GAP_SCALE == 0) return scaled / SB_GAP_SCALE;
+    return SB_GAP_FRACTION + scaled;
+}
+static int fixed_gap_calc(const char *s, int *out) {
+    if (!css_word(&s, "calc") || *s != '(') return 0;
+    calc_parser parser = {.s = s + 1};
+    calc_value result;
+    if (!calc_sum(&parser, 1, &result) || *parser.s || result.scalar ||
+        result.has_percent || result.pixels < -32767 || result.pixels > 32767) return 0;
+    *out = fixed_gap(result.pixels);
+    return 1;
+}
 static int flex_factor(const char *s, int *out) {
     const char *end;
     return flex_factor_end(s, &end, out) && !*end;
@@ -1448,7 +1464,8 @@ static int value(int prop, const char *s, int *out) {
         return 1;
     }
     if (prop == ROW_GAP || prop == COLUMN_GAP) {
-        if ((*s == 'c' || *s == 'C') && calc_size(s, CALC_NONNEGATIVE, out)) return 1;
+        if ((*s == 'c' || *s == 'C') &&
+            (fixed_gap_calc(s, out) || calc_size(s, CALC_NONNEGATIVE, out))) return 1;
         if (eq_ascii(s, "inherit")) { *out = INT_MIN; return 1; }
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset") || eq_ascii(s, "normal")) {
             *out = 0; return 1;
@@ -1460,6 +1477,14 @@ static int value(int prop, const char *s, int *out) {
         if (relative_value(s, 0, &n) &&
             ((n & FONT_UNIT_MASK) == FONT_EM || (n & FONT_UNIT_MASK) == FONT_REM)) {
             *out = n; return 1;
+        }
+        int64_t num, den;
+        const char *end = s;
+        if (sb_css_absolute(&end, 32767, &num, &den) && !*end) {
+            int64_t fixed = (num * SB_GAP_SCALE + den / 2) / den;
+            *out = fixed % SB_GAP_SCALE == 0 ? (int)(fixed / SB_GAP_SCALE)
+                                              : SB_GAP_FRACTION + (int)fixed;
+            return 1;
         }
         return length_value(s, 0, out);
     }
