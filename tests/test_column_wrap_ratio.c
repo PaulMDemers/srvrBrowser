@@ -688,6 +688,77 @@ static int run_indefinite_nested(int mode, int zoom, int density) {
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
+static int run_nested_intrinsic_width(int mode, int zoom, int density) {
+    const char *item_extra[]={"", "", "min-width:0;"};
+    const char *child_width[]={"20px", "100%", "20px"};
+    const int box_width[]={30,10,10};
+    char html[768];
+    snprintf(html,sizeof html,"<!doctype html><style>body{margin:0;background:white}"
+        "#g{display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
+        "align-items:flex-start;background:red}#item{aspect-ratio:1;height:50px;min-height:0;"
+        "max-height:0;flex:0 1 auto;padding:3px;border:2px solid black;background:green;%s}"
+        "a{display:block;width:%s;height:1px;background:blue;%s}</style>"
+        "<div id=g><div id=item><a href=target></a></div></div>",item_extra[mode],child_width[mode],
+        mode==2 ? "visibility:hidden" : "");
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,strlen(html)) || sb_view_set_zoom(view,zoom*100) ||
+       sb_view_layout(view,50*zoom)){if(view)sb_view_destroy(view);return 1;}
+    int width=50*zoom,height=15*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;
+        int linked=mode==0 && dx>=5 && dx<25 && dy==5;
+        int inside=dx<box_width[mode] && dy<10;
+        int border=inside && (dx<2 || dx>=box_width[mode]-2 || dy<2 || dy>=8);
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : linked ? 0x0000ff :
+                          inside ? (border ? 0 : 0x008000) : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width){size_t hit=sb_view_link_at(view,x,y);
+            if(linked ? (!hit || strcmp(sb_view_link_href(view,hit),"target")) : hit!=0)errors++;
+        }
+    }
+    printf("nested-intrinsic-width mode=%d zoom=%d density=%d %s errors=%zu\n",mode,zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
+static int run_collapsed_nested_width(int zoom, int density) {
+    const char *html="<!doctype html><style>body{margin:0;background:white}"
+        "#g{display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
+        "align-items:flex-start;padding-bottom:10px;background:red}#item{aspect-ratio:1;"
+        "height:50px;min-height:0;max-height:0;flex:0 1 auto;background:green}"
+        "a{display:block;width:20px;height:5px;visibility:hidden}</style>"
+        "<div id=g><div id=item><a href=target></a></div></div>";
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,strlen(html)) || sb_view_set_zoom(view,zoom*100) ||
+       sb_view_layout(view,40*zoom)){if(view)sb_view_destroy(view);return 1;}
+    int width=40*zoom,height=15*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : dx<20 && dy<10 ? 0xff0000 : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width && sb_view_link_at(view,x,y))errors++;
+    }
+    printf("collapsed-nested-width zoom=%d density=%d %s errors=%zu\n",zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
 static int run_content_basis_ratio(int mode, int zoom, int density) {
     const char *align[] = {"flex-start", "center", "flex-end", "stretch", "stretch", "stretch"};
     const char *item[] = {
@@ -890,6 +961,8 @@ int main(void) {
         for(int mode=0;mode<5;mode++)failures+=run_indefinite_ratio(mode,zoom,density);
         for(int mode=0;mode<4;mode++)failures+=run_auto_min_edges(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_indefinite_nested(mode,zoom,density);
+        for(int mode=0;mode<3;mode++)failures+=run_nested_intrinsic_width(mode,zoom,density);
+        failures+=run_collapsed_nested_width(zoom,density);
         for(int mode=0;mode<6;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
         for(int mode=0;mode<10;mode++)failures+=run_intrinsic_columns(mode,zoom,density);
         failures+=run_overlap_case(zoom,density);

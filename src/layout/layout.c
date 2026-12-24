@@ -2122,6 +2122,19 @@ static bool simple_block_children(const sb_document *doc, const sb_node *item) {
     return found;
 }
 
+/* The bounded column intrinsic path only needs fixed, empty block children.
+ * Cyclic percentages and text use the existing fallback. */
+static bool fixed_empty_block_children(const sb_document *doc, const sb_node *item) {
+    if (!simple_block_children(doc, item)) return false;
+    for (size_t i = item->first; i; i = doc->nodes[i].next) {
+        const sb_node *n = &doc->nodes[i];
+        if (!n->tag || n->style.display == SB_NONE) continue;
+        if (n->first || n->style.width <= 0 || n->style.width >= SB_WIDTH_CH ||
+            !strcmp(n->tag, "img")) return false;
+    }
+    return true;
+}
+
 static int flex_item_sizes(flow *, size_t, int *, int *, flex_item *, int *, int *);
 static int block_children_widths(flow *f, const sb_node *item, int *minimum, int *maximum) {
     *minimum = *maximum = 0;
@@ -3587,8 +3600,21 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
                 continue;
             }
             int extra, lo, hi;
-            if (flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi) ||
-                nonnegative_size(f->layout, (int64_t)extra + lo, &lo) ||
+            if (flex_item_sizes(&intrinsic, i, &extra, &lo, NULL, NULL, &hi)) return -1;
+            if (s->flex_column && s->flex_wrap && !s->height && !s->min_height && !s->max_height &&
+                n->style.ratio_width && !n->style.width && !n->style.min_width &&
+                (!n->style.clip_overflow || n->style.overflow_clip_only) &&
+                fixed_empty_block_children(f->doc, n)) {
+                int content_minimum, content_maximum, padding[4], horizontal, vertical;
+                bounds limits;
+                if (block_children_widths(&intrinsic, n, &content_minimum, &content_maximum) ||
+                    box_edges(f->layout, &n->style, 0, padding, &horizontal, &vertical) ||
+                    width_bounds(f->layout, &n->style, 0, horizontal, &limits)) return -1;
+                content_minimum = constrained(content_minimum, limits);
+                if (lo < content_minimum) lo = content_minimum;
+                if (hi < content_minimum) hi = content_minimum;
+            }
+            if (nonnegative_size(f->layout, (int64_t)extra + lo, &lo) ||
                 nonnegative_size(f->layout, (int64_t)extra + hi, &hi)) return -1;
             if (s->flex_column || s->flex_wrap) {
                 if (lo > minimum) minimum = lo;
