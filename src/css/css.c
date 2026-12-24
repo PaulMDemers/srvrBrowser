@@ -170,6 +170,7 @@ static bool spacing_property(int p) {
     return (p >= MARGIN_TOP && p <= MARGIN_LEFT) || (p >= PADDING_TOP && p <= PADDING_LEFT);
 }
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
+static bool text_style_property(int p) { return p == WHITESPACE || p == OVERFLOW_WRAP || p == TEXT_ALIGN || p == TEXT_ALIGN_LAST; }
 static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
 static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN; }
 static bool grid_track_property(int p) { return grid_template_property(p) || grid_auto_property(p); }
@@ -180,9 +181,9 @@ static bool flex_size_property(int p) { return p >= FLEX_GROW && p <= FLEX_BASIS
 static bool alignment_property(int p) { return p >= JUSTIFY_CONTENT && p <= JUSTIFY_SELF; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
-           p == DISPLAY || p == POSITION || p == VISIBILITY ||
+           p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER ||
            p == ROW_GAP || p == COLUMN_GAP ||
-           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) ||
+           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) ||
            grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
@@ -2420,6 +2421,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     for (int i = 0; i < components; ++i)
                         if (set_pending(a, &first, first_property + i, imp, v, true)) { *failed = 1; break; }
                 }
+            } else if (p == TEXT_ALIGN && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, TEXT_ALIGN, imp, v, true) ||
+                                    set_pending(a, &first, TEXT_ALIGN_LAST, imp, v, true))) *failed = 1;
             } else if (pending_property(p) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -3797,6 +3803,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->color_kind = d->color_kind;
         int resolved_value = d->value;
         bool resolved_negative = d->grid_negative;
+        bool resolved_order_inherit = d->order_inherit;
         int32_t pending_tracks[2 * SB_GRID_COLUMNS] = {0};
         if (d->has_pending) {
             char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
@@ -3908,6 +3915,24 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = d->prop == FONT_SIZE ? 16 : LINE_NORMAL;
                 else if (!value(d->prop, text, &resolved_value))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
+            } else if (text_style_property(d->prop)) {
+                if (d->prop == TEXT_ALIGN_LAST && d->pending_shorthand) {
+                    int align;
+                    if (!expanded || !value(TEXT_ALIGN, text, &align) || align == ALIGN_INHERIT)
+                        resolved_value = -1;
+                    else resolved_value = SB_ALIGN_AUTO;
+                } else if (d->prop == OVERFLOW_WRAP && expanded && eq_ascii(text, "initial"))
+                    resolved_value = 0;
+                else if (d->prop == OVERFLOW_WRAP && expanded && eq_ascii(text, "unset"))
+                    resolved_value = 2;
+                else if (!expanded || !value(d->prop, text, &resolved_value))
+                    resolved_value = d->prop == WHITESPACE ? SPACE_INHERIT :
+                                     d->prop == OVERFLOW_WRAP ? 2 :
+                                     d->prop == TEXT_ALIGN ? ALIGN_INHERIT : -1;
+            } else if (d->prop == ORDER) {
+                resolved_order_inherit = expanded && eq_ascii(text, "inherit");
+                if (!resolved_order_inherit && (!expanded || !value(ORDER, text, &resolved_value)))
+                    resolved_value = 0;
             } else if (alignment_property(d->prop) || flex_size_property(d->prop)) {
                 if (!expanded || !(d->pending_shorthand
                                    ? pending_spacing_value(d->prop, text, &resolved_value)
@@ -3918,9 +3943,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
-                !inset_property(d->prop) && !typography_property(d->prop) && !grid_track_property(d->prop) &&
+                !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !grid_track_property(d->prop) &&
                 !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !flex_size_property(d->prop) && !alignment_property(d->prop) &&
-                d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW &&
+                d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW && d->prop != ORDER &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
@@ -4015,7 +4040,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->flex_basis = resolved_value == INT_MAX ? (parent ? parent->flex_basis : 0) : resolved_value;
             break;
         case ORDER:
-            s->order = d->order_inherit ? (parent ? parent->order : 0) : d->value;
+            s->order = resolved_order_inherit ? (parent ? parent->order : 0) : resolved_value;
             break;
         case FLEX_DIRECTION: {
             int direction = resolved_value < 0 ? (parent ? (parent->flex_column ? 2 : 0) +
@@ -4074,22 +4099,22 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->invisible = resolved_value < 0 ? (parent && parent->invisible) : resolved_value != 0;
             break;
         case WHITESPACE: {
-            int space = d->value == SPACE_INHERIT ? parent_space : d->value;
+            int space = resolved_value == SPACE_INHERIT ? parent_space : resolved_value;
             s->pre = space == SPACE_PRE;
             s->nowrap = space == SPACE_NOWRAP;
             s->pre_line = space == SPACE_PRE_LINE;
             break;
         }
         case OVERFLOW_WRAP:
-            s->overflow_wrap = d->value == 2 ? parent_wrap : d->value != 0;
+            s->overflow_wrap = resolved_value == 2 ? parent_wrap : resolved_value != 0;
             break;
         case TEXT_ALIGN:
-            s->text_align = d->value == ALIGN_INHERIT ? (parent ? parent->text_align : SB_ALIGN_LEFT)
-                                                    : (sb_text_align)d->value;
+            s->text_align = resolved_value == ALIGN_INHERIT ? (parent ? parent->text_align : SB_ALIGN_LEFT)
+                                                    : (sb_text_align)resolved_value;
             break;
         case TEXT_ALIGN_LAST:
-            s->text_align_last = d->value < 0 ? (parent ? parent->text_align_last : SB_ALIGN_AUTO)
-                                             : (sb_text_align)d->value;
+            s->text_align_last = resolved_value < 0 ? (parent ? parent->text_align_last : SB_ALIGN_AUTO)
+                                             : (sb_text_align)resolved_value;
             break;
         case TEXT_INDENT:
             *indent_raw = resolved_value;

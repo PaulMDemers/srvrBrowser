@@ -200,6 +200,7 @@ static bool string_result(program *p, const char *attribute, size_t index,
 
 #define CHILDREN_BASE (SIZE_MAX / 4)
 #define CLASSLIST_BASE (SIZE_MAX / 2)
+#define DATASET_BASE (SIZE_MAX - SIZE_MAX / 4)
 #define DOCUMENT_CHILDREN_ID (CLASSLIST_BASE - 1)
 
 typedef struct {
@@ -295,6 +296,31 @@ static bool collection_read(program *p, size_t id, size_t offset, element_walk m
     return true;
 }
 
+/* HTML data-* names map ASCII dash-lowercase pairs to camel case. */
+static bool dataset_read(program *p, size_t index, const instruction *key, js_value *out) {
+    if (index >= document(p)->count || !document(p)->nodes[index].tag)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, key->offset, "invalid dataset");
+    const char *wanted = p->s.source + key->offset;
+    size_t length = key->name.length;
+    const sb_node *node = &document(p)->nodes[index];
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (!js_step(&p->s, key->offset)) return false;
+        if (strncmp(a->name, "data-", 5)) continue;
+        const unsigned char *name = (const unsigned char *)a->name + 5;
+        size_t i = 0, j = 0; bool equal = true;
+        while (name[i]) {
+            if (!(i % 64) && !js_step(&p->s, key->offset)) return false;
+            unsigned char c = name[i++];
+            if (c == '-' && name[i] >= 'a' && name[i] <= 'z') c = name[i++] - ('a' - 'A');
+            if (j >= length || (unsigned char)wanted[j] != c) equal = false;
+            ++j;
+        }
+        if (equal && j == length) return string_result(p, a->value, index, key->offset, out);
+    }
+    *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    return true;
+}
+
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
     if (payload) {
@@ -329,6 +355,8 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     }
     size_t offset = key->offset, length = key->name.length;
     unsigned method = 0;
+    if (id >= DATASET_BASE && id != SIZE_MAX)
+        return dataset_read(p, id - DATASET_BASE, key, out);
     if (id >= CHILDREN_BASE && id < CLASSLIST_BASE) {
         if (!collection_valid(p, id))
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid HTMLCollection");
@@ -342,7 +370,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         }
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported HTMLCollection property");
     }
-    if (id >= CLASSLIST_BASE && id != SIZE_MAX) {
+    if (id >= CLASSLIST_BASE && id < DATASET_BASE) {
         if (id - CLASSLIST_BASE >= document(p)->count)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
         if (js_matches(p, offset, length, "value"))
@@ -476,8 +504,13 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
             return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many elements");
         return js_host_object(p, CHILDREN_BASE + index, offset, out);
     }
+    if (node->tag && js_matches(p, offset, length, "dataset")) {
+        if (index >= SIZE_MAX - DATASET_BASE)
+            return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many elements");
+        return js_host_object(p, DATASET_BASE + index, offset, out);
+    }
     if (node->tag && js_matches(p, offset, length, "classList")) {
-        if (index >= SIZE_MAX - CLASSLIST_BASE - 1)
+        if (index >= DATASET_BASE - CLASSLIST_BASE)
             return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "too many elements");
         return js_host_object(p, CLASSLIST_BASE + index, offset, out);
     }
@@ -564,6 +597,7 @@ static bool copy_string(program *p, replacement *slot, const js_string *s, size_
 static bool write_property(program *p, const instruction *key, size_t id, js_value value) {
     size_t offset = key->offset, length = key->name.length;
     if (id == SIZE_MAX) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "read-only event");
+    if (id >= DATASET_BASE) return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "read-only dataset");
     if (id >= CHILDREN_BASE && id < CLASSLIST_BASE)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "read-only HTMLCollection");
     bool list = id >= CLASSLIST_BASE;
@@ -905,7 +939,7 @@ static bool read_index(program *p, size_t offset, size_t id, js_value base, uint
         if (out->kind == SB_SCRIPT_NULL) out->kind = SB_SCRIPT_UNDEFINED;
         return true;
     }
-    if (id < CLASSLIST_BASE || id == SIZE_MAX || id - CLASSLIST_BASE >= document(p)->count)
+    if (id < CLASSLIST_BASE || id >= DATASET_BASE || id - CLASSLIST_BASE >= document(p)->count)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
     if (!class_read(p, id - CLASSLIST_BASE, offset, true, index, out)) return false;
     if (out->kind == SB_SCRIPT_NULL) out->kind = SB_SCRIPT_UNDEFINED;
@@ -929,7 +963,7 @@ static bool item_index(program *p, const js_value *args, size_t argc, size_t off
 }
 static bool class_item(program *p, js_value callee, const js_value *args, size_t argc,
                        size_t offset, js_value *out) {
-    if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
+    if (callee.receiver < CLASSLIST_BASE || callee.receiver >= DATASET_BASE ||
         callee.receiver - CLASSLIST_BASE >= document(p)->count)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
     uint32_t index;
@@ -1161,7 +1195,7 @@ static bool node_list_item(program *p, js_value callee, const js_value *args, si
 
 static bool class_method(program *p, js_value callee, const js_value *args, size_t argc,
                          size_t offset, js_value *out) {
-    if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
+    if (callee.receiver < CLASSLIST_BASE || callee.receiver >= DATASET_BASE ||
         callee.receiver - CLASSLIST_BASE >= document(p)->count)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
     size_t index = callee.receiver - CLASSLIST_BASE;
@@ -1518,7 +1552,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
     if (callee.method == DOM_CHILDREN_ITEM) return children_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_NODELIST_ITEM) return node_list_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CLASS_STRING) {
-        if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
+        if (callee.receiver < CLASSLIST_BASE || callee.receiver >= DATASET_BASE ||
             callee.receiver - CLASSLIST_BASE >= document(p)->count)
             return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
         return class_value(p, callee.receiver - CLASSLIST_BASE, offset, out);

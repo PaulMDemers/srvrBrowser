@@ -1068,10 +1068,187 @@ static void locked_major_boundary(int transpose) {
     sb_view_destroy(view);
 }
 
+/* Chrome: two leading tracks on both axes, with repeating implicit
+ * patterns. Auto placement begins at the start of the implicit grid. */
+static void leading_both(int transpose, int dense) {
+    const char *row_items =
+        "<div id=a></div><div id=b style='grid-column:-5;grid-row:-5'></div>"
+        "<div id=c style='grid-column:-4;grid-row:-4'></div><div id=d></div>"
+        "<div id=e style='grid-column:span 2'></div><div id=f style='grid-column:2;grid-row:2'></div>"
+        "<div id=g2></div>";
+    const char *column_items =
+        "<div id=a></div><div id=b style='grid-column:-5;grid-row:-5'></div>"
+        "<div id=c style='grid-column:-4;grid-row:-4'></div><div id=d></div>"
+        "<div id=e style='grid-row:span 2'></div><div id=f style='grid-column:2;grid-row:2'></div>"
+        "<div id=g2></div>";
+    char html[1800];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:%s;grid-template-rows:%s;grid-auto-columns:%s;grid-auto-rows:%s;"
+        "column-gap:%dpx;row-gap:%dpx;background:red}#g>div{background:blue}</style><div id=g>%s</div>",
+        transpose ? (dense ? "column dense" : "column") : (dense ? "row dense" : "row"),
+        transpose ? "10px 10px" : "10px 20px", transpose ? "10px 20px" : "10px 10px",
+        transpose ? "6px 4px" : "7px 5px", transpose ? "7px 5px" : "6px 4px",
+        transpose ? 3 : 2, transpose ? 2 : 3, transpose ? column_items : row_items);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int sm[] = {9,0,9,16,16,28,0}, sM[] = {0,0,9,0,9,29,16};
+    const int dm[] = {9,0,9,16,16,28,28}, dM[] = {0,0,9,0,9,29,0};
+    const int sw[] = {5,7,5,10,32,20,7}, sh[] = {6,6,4,6,4,10,10};
+    const int dw[] = {5,7,5,10,32,20,20}, dh[] = {6,6,4,6,4,10,6};
+    const char *ids[] = {"a","b","c","d","e","f","g2"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 7; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int m = dense ? dm[j] : sm[j], M = dense ? dM[j] : sM[j];
+            int minor_size = dense ? dw[j] : sw[j], major_size = dense ? dh[j] : sh[j];
+            int x = transpose ? M : m, y = transpose ? m : M;
+            int w = transpose ? major_size : minor_size, h = transpose ? minor_size : major_size;
+            if (box->x != x*z || box->y != y*z || box->w != w*z || box->h != h*z)
+                fprintf(stderr,"leading %s t%d dense%d z%d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        ids[j],transpose,dense,z,box->x,box->y,box->w,box->h,x*z,y*z,w*z,h*z);
+            assert(box->x == x*z && box->y == y*z && box->w == w*z && box->h == h*z);
+        }
+        assert(fill(view,"g")->w == (transpose ? 39 : 48)*z && fill(view,"g")->h == (transpose ? 48 : 39)*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void leading_partial(int transpose, int dense) {
+    const char *row_items = "<div id=a></div><div id=b style='grid-column:-4'></div>"
+        "<div id=c style='grid-row:-4'></div><div id=d style='grid-column:1;grid-row:1'></div><div id=e></div>";
+    const char *column_items = "<div id=a></div><div id=b style='grid-row:-4'></div>"
+        "<div id=c style='grid-column:-4'></div><div id=d style='grid-column:1;grid-row:1'></div><div id=e></div>";
+    char html[1500];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:%s;grid-template-rows:%s;grid-auto-columns:%s;grid-auto-rows:%s;"
+        "column-gap:%dpx;row-gap:%dpx;background:red}#g>div{background:blue}</style><div id=g>%s</div>",
+        transpose ? (dense ? "column dense" : "column") : (dense ? "row dense" : "row"),
+        transpose ? "10px 10px" : "10px 20px", transpose ? "10px 20px" : "10px 10px",
+        transpose ? "6px 4px" : "7px 5px", transpose ? "7px 5px" : "6px 4px",
+        transpose ? 3 : 2, transpose ? 2 : 3, transpose ? column_items : row_items);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int minor[] = {7,0,0,7,19}, sparse_major[] = {0,7,0,7,7}, dense_major[] = {0,7,0,7,0};
+    const int minor_size[] = {10,5,5,10,20}, sparse_major_size[] = {4,10,4,10,10}, dense_major_size[] = {4,10,4,10,4};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int m = minor[j], M = dense ? dense_major[j] : sparse_major[j];
+            int ms = minor_size[j], Ms = dense ? dense_major_size[j] : sparse_major_size[j];
+            int x = transpose ? M : m, y = transpose ? m : M;
+            int w = transpose ? Ms : ms, h = transpose ? ms : Ms;
+            if (box->x != x*z || box->y != y*z || box->w != w*z || box->h != h*z)
+                fprintf(stderr,"leading partial %s t%d dense%d z%d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        ids[j],transpose,dense,z,box->x,box->y,box->w,box->h,x*z,y*z,w*z,h*z);
+            assert(box->x == x*z && box->y == y*z && box->w == w*z && box->h == h*z);
+        }
+        assert(fill(view,"g")->w == (transpose ? 30 : 39)*z && fill(view,"g")->h == (transpose ? 39 : 30)*z);
+    }
+    sb_view_destroy(view);
+}
+
+/* Discover leading tracks before extending for an auto span: the leading
+ * track itself can supply the extra breadth the span needs. */
+static void leading_auto_span(int transpose, int dense) {
+    const char *row_items = "<div id=a style='grid-column:span 3'></div>"
+        "<div id=b style='grid-column:-4;grid-row:1'></div><div id=c></div>";
+    const char *column_items = "<div id=a style='grid-row:span 3'></div>"
+        "<div id=b style='grid-row:-4;grid-column:1'></div><div id=c></div>";
+    char html[1200];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:10px 10px;grid-template-rows:10px 10px;"
+        "grid-auto-columns:10px;grid-auto-rows:10px;background:red}#g>div{background:blue}</style>"
+        "<div id=g>%s</div>",
+        transpose ? (dense ? "column dense" : "column") : (dense ? "row dense" : "row"),
+        transpose ? column_items : row_items);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"a")->x == (transpose ? 10 : 0)*z && fill(view,"a")->y == (transpose ? 0 : 10)*z);
+        assert(fill(view,"a")->w == (transpose ? 10 : 30)*z && fill(view,"a")->h == (transpose ? 30 : 10)*z);
+        assert(fill(view,"b")->x == 0 && fill(view,"b")->y == 0);
+        assert(fill(view,"c")->x == (transpose ? (dense ? 0 : 20) : (dense ? 10 : 0))*z);
+        assert(fill(view,"c")->y == (transpose ? (dense ? 10 : 0) : (dense ? 0 : 20))*z);
+        assert(fill(view,"g")->w == (transpose ? (dense ? 20 : 30) : 30)*z &&
+               fill(view,"g")->h == (transpose ? 30 : (dense ? 20 : 30))*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void leading_boundary(int transpose, int major) {
+    char html[1000], declaration[96];
+    snprintf(declaration, sizeof declaration, transpose ?
+             (major ? "grid-column:-257;grid-row:1" : "grid-row:-9;grid-column:1") :
+             (major ? "grid-row:-257;grid-column:1" : "grid-column:-9;grid-row:1"));
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:1px 1px;grid-template-rows:1px 1px;grid-auto-columns:1px;"
+        "grid-auto-rows:1px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a></div><div id=b style='%s'></div><div id=c></div></div>",
+        transpose ? "column" : "row", declaration);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        int mw = major ? 2 : 8, Mh = major ? 256 : 2;
+        assert(fill(view,"g")->w == (transpose ? Mh : mw)*z && fill(view,"g")->h == (transpose ? mw : Mh)*z);
+        assert(fill(view,"a")->x == (transpose ? 0 : 1)*z && fill(view,"a")->y == (transpose ? 1 : 0)*z);
+        assert(fill(view,"b")->x == 0 && fill(view,"b")->y == 0);
+        assert(fill(view,"c")->x == (transpose ? (major ? 1 : 0) : (major ? 0 : 2))*z);
+        assert(fill(view,"c")->y == (transpose ? (major ? 0 : 2) : (major ? 1 : 0))*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void leading_default_auto(int transpose) {
+    const char *row_items = "<div id=a></div><div id=b style='grid-column:-4;grid-row:1;width:7px'></div><div id=c></div>";
+    const char *column_items = "<div id=a></div><div id=b style='grid-row:-4;grid-column:1;height:7px'></div><div id=c></div>";
+    char html[900];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:10px 10px;grid-template-rows:10px 10px;background:red}"
+        "#g>div{background:blue}</style><div id=g>%s</div>", transpose ? "column" : "row",
+        transpose ? column_items : row_items);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        if (fill(view,"g")->w != (transpose ? 20 : 27)*z || fill(view,"g")->h != (transpose ? 27 : 20)*z)
+            fprintf(stderr,"leading auto t%d z%d: %dx%d expected %dx%d\n",transpose,z,fill(view,"g")->w,fill(view,"g")->h,(transpose ? 20 : 27)*z,(transpose ? 27 : 20)*z);
+        assert(fill(view,"g")->w == (transpose ? 20 : 27)*z && fill(view,"g")->h == (transpose ? 27 : 20)*z);
+        assert(fill(view,"a")->x == (transpose ? 0 : 7)*z && fill(view,"a")->y == (transpose ? 7 : 0)*z);
+        assert(fill(view,"b")->x == 0 && fill(view,"b")->y == 0);
+        assert(fill(view,"c")->x == (transpose ? 0 : 17)*z && fill(view,"c")->y == (transpose ? 17 : 0)*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    leading_default_auto(0);
+    leading_default_auto(1);
+    for (int transpose = 0; transpose < 2; ++transpose)
+        for (int major = 0; major < 2; ++major) leading_boundary(transpose, major);
+    for (int transpose = 0; transpose < 2; ++transpose)
+        for (int dense = 0; dense < 2; ++dense) {
+            leading_both(transpose, dense);
+            leading_partial(transpose, dense);
+            leading_auto_span(transpose, dense);
+        }
     locked_major_boundary(0);
     locked_major_boundary(1);
     for (int transpose = 0; transpose < 2; ++transpose)
