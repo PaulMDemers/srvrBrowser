@@ -614,9 +614,9 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (id >= CHILDREN_BASE && id < CLASSLIST_BASE)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "read-only HTMLCollection");
     bool list = id >= CLASSLIST_BASE;
-    if (value.kind != SB_SCRIPT_STRING || (list ? id - CLASSLIST_BASE >= document(p)->count :
-                                          id < 2 || id - 2 >= document(p)->count))
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected an element and a string");
+    if (list ? id - CLASSLIST_BASE >= document(p)->count :
+               id < 2 || id - 2 >= document(p)->count)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected an element");
     size_t index = list ? id - CLASSLIST_BASE : id - 2;
     if (!document(p)->nodes[index].tag)
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "invalid element update");
@@ -628,10 +628,16 @@ static bool write_property(program *p, const instruction *key, size_t id, js_val
     if (classes ? !sb_class_update_target(document(p), index) :
                   !sb_text_update_target(document(p), index))
         return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported element update");
+    if (text && value.kind != SB_SCRIPT_STRING)
+        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a string");
+    js_value converted = value;
+    if (classes && !js_property_key(p, value, offset, &converted)) return false;
     bool appended = false;
-    if (classes && !class_set_order(p, index, offset, &appended)) return false;
-    dom_change *change = change_for(p, index, offset);
-    if (!change || !copy_string(p, classes ? &change->classes : &change->text, value.string, offset)) return false;
+    bool ok = !classes || class_set_order(p, index, offset, &appended);
+    dom_change *change = ok ? change_for(p, index, offset) : NULL;
+    ok = change && copy_string(p, classes ? &change->classes : &change->text, converted.string, offset);
+    if (classes) js_release(p, converted);
+    if (!ok) return false;
     if (classes) { change->classes_removed = false; change->classes_appended = appended; }
     return true;
 }

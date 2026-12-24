@@ -138,5 +138,11 @@ int main(void) {
                               "saved[1].className='item '+saved[1].getAttribute(true);",
         "saved[0].className='item '+saved[0].getAttribute(false);"
         "saved[1].className='item '+saved[1].getAttribute(false);");
+    run("class primitive", "saved[0].className=true;saved[1].className=true;"
+                           "if(saved[0].className!=='true')return false;"
+                           "saved[0].classList.add('item','wide');saved[1].classList.add('item','wide');",
+        "saved[0].classList.value=null;saved[1].classList.value=null;"
+        "if(saved[0].className!=='null')return false;"
+        "saved[0].classList.add('item','initial');saved[1].classList.add('item','initial');");
     return 0;
 }

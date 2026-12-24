@@ -273,7 +273,7 @@ int main(void) {
         "function stageCancel(){a.textContent='discard'; while(true){}}"
         "function writeNested(){nested.textContent='bad';}"
         "function badNumber(){a.textContent=1;}"
-        "function badClass(){a.className=1;}"
+        "function badClass(){a.className={};}"
         "function badNul(){a.textContent='x\\0y';}"
         "function badSurrogate(){a.className='\\uD800';}"
         "function huge(){let x=''; let i=0; while(i<300){x=x+'word '; i=i+1;} a.textContent=x;}"
