@@ -23,6 +23,7 @@ typedef struct decl {
 } decl;
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
 enum { CUSTOM_LIMIT = 64, CUSTOM_DEPTH = 32, CUSTOM_TEXT = 4096, CUSTOM_CHAIN = 4096 };
+enum { INITIAL_FONT_SIZE = 16 };
 enum { PENDING_LOGICAL_INLINE = 3, PENDING_LOGICAL_BLOCK = 4 };
 enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
@@ -3811,7 +3812,45 @@ static void media_space(const char **p) {
 }
 typedef enum { MEDIA_LT = -2, MEDIA_LE = -1, MEDIA_EQ = 0, MEDIA_GE = 1, MEDIA_GT = 2 } media_op;
 
-/* Width accepts absolute lengths and unitless zero. Negative thresholds
+/* Font-relative lengths outside an element use the initial font size, not
+ * the document's computed root. Keep six decimal places, as absolute media
+ * lengths do, and compare the resulting rational value without rounding. */
+static int media_font_length(const char **cursor, int64_t *num, int64_t *den) {
+    const char *p = *cursor;
+    int64_t whole = 0, fraction = 0;
+    int places = 0;
+    bool digits = false;
+    while (isdigit((unsigned char)*p)) {
+        int digit = *p++ - '0';
+        if (whole > (INT_MAX - digit) / 10) return 0;
+        whole = whole * 10 + digit;
+        digits = true;
+    }
+    if (*p == '.') {
+        ++p;
+        if (!isdigit((unsigned char)*p)) return 0;
+        while (isdigit((unsigned char)*p)) {
+            int digit = *p++ - '0';
+            if (places < 6) { fraction = fraction * 10 + digit; ++places; }
+            else if (digit) return 0;
+            digits = true;
+        }
+    }
+    if (!digits) return 0;
+    if (tolower((unsigned char)p[0]) == 'r' && tolower((unsigned char)p[1]) == 'e' &&
+        tolower((unsigned char)p[2]) == 'm') p += 3;
+    else if (tolower((unsigned char)p[0]) == 'e' && tolower((unsigned char)p[1]) == 'm') p += 2;
+    else return 0;
+    while (places < 6) { fraction *= 10; ++places; }
+    int64_t raw = whole * 1000000 + fraction;
+    if (raw > (int64_t)INT_MAX * 1000000 / INITIAL_FONT_SIZE) return 0;
+    *num = raw * INITIAL_FONT_SIZE;
+    *den = 1000000;
+    *cursor = p;
+    return 1;
+}
+
+/* Width accepts supported lengths and unitless zero. Negative thresholds
  * remain valid comparisons even though viewport width itself is nonnegative. */
 static int media_length(const char **cursor, int64_t *num, int64_t *den) {
     const char *p = *cursor;
@@ -3821,7 +3860,7 @@ static int media_length(const char **cursor, int64_t *num, int64_t *den) {
         ++p;
     }
     const char *end = p;
-    if (sb_css_absolute(&end, INT_MAX, num, den)) {
+    if (sb_css_absolute(&end, INT_MAX, num, den) || media_font_length(&end, num, den)) {
         *num *= sign;
         *cursor = end;
         return 1;
@@ -5436,7 +5475,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset"))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
                 else if (eq_ascii(text, "initial"))
-                    resolved_value = d->prop == FONT_SIZE ? 16 : LINE_NORMAL;
+                    resolved_value = d->prop == FONT_SIZE ? INITIAL_FONT_SIZE : LINE_NORMAL;
                 else if (!value(d->prop, text, &resolved_value))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
             } else if (object_style_property(d->prop)) {
@@ -6302,8 +6341,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         int line_raw = 0, indent_raw = INDENT_INHERIT;
         int border_width[4] = {3, 3, 3, 3}, border_solid[4] = {0};
         sb_style *s = &n->style;
-        int parent_font = i ? doc->nodes[n->parent].style.font_size : 16;
-        int root_font = i ? doc->nodes[0].style.font_size : 16;
+        int parent_font = i ? doc->nodes[n->parent].style.font_size : INITIAL_FONT_SIZE;
+        int root_font = i ? doc->nodes[0].style.font_size : INITIAL_FONT_SIZE;
         uint32_t parent_color = i ? doc->nodes[n->parent].style.color : 0;
         const sb_style *parent = i ? &doc->nodes[n->parent].style : NULL;
         custom_context custom = {.arena = &scratch, .view = view, .budget = budget,
@@ -6317,7 +6356,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         apply_tile(s, NULL, BACKGROUND_POSITION, TILE_INITIAL, NULL);
         apply_tile(s, NULL, BACKGROUND_SIZE, TILE_INITIAL, NULL);
         s->display = SB_INLINE;
-        s->font_size = 16;
+        s->font_size = INITIAL_FONT_SIZE;
         s->flex_shrink = SB_FLEX_ONE;
         s->justify_content = s->align_content = SB_JUSTIFY_STRETCH;
         s->align_self = SB_ITEM_AUTO;
