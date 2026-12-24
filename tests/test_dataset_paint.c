@@ -59,10 +59,11 @@ int main(void) {
         "<style>body{margin:0;background:white}.card{height:10px;width:20px;background:red}"
         ".card.wide{width:40px;background:green}a{display:block;width:100%;height:10px;background:inherit}</style>"
         "<div id=card class=card data-next=wide><a href=target></a></div>"
-        "<input id=trigger type=checkbox><script>document.getElementById('card').className='wide'</script>";
+        "<input id=trigger type=checkbox><span></span><script>document.getElementById('card').className='wide'</script>";
     static const char script[] =
-        "let card=document.getElementById('card');let box=document.getElementById('trigger');let touched=0;"
-        "function click(e){if(!box.checked)throw 1;let key='next';card.className='card '+card.dataset[key];e.preventDefault();}"
+        "let card=document.getElementById('card');let box=document.getElementById('trigger');let probe=document.querySelector('span');let touched=0;"
+        "function click(e){if(!box.checked || probe.hasAttributes())throw 1;probe.className='x';"
+        "let key='next';card.className=probe.hasAttributes()?'card '+card.dataset[key]:'card';e.preventDefault();}"
         "box.addEventListener('click',click);"
         "function changed(){return card.className==='card wide' && !box.checked;}"
         "function work(){card.className='card';touched=1;let i=0;while(i<80){let x=card.dataset['missing'];i++;}return true;}"

@@ -481,6 +481,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (id >= 2 && js_matches(p, offset, length, "removeAttribute")) method = DOM_REMOVE_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "setAttribute")) method = DOM_SET_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "getAttributeNames")) method = DOM_GET_ATTRIBUTE_NAMES;
+    if (id >= 2 && js_matches(p, offset, length, "hasAttributes")) method = DOM_HAS_ATTRIBUTES;
     if (id >= 2 && js_matches(p, offset, length, "getAttribute")) method = DOM_GET_ATTRIBUTE;
     if (id >= 2 && js_matches(p, offset, length, "hasAttribute")) method = DOM_HAS_ATTRIBUTE;
     if (method) {
@@ -933,6 +934,31 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
     }
     if (!value) { *out = (js_value){.kind = SB_SCRIPT_NULL}; return true; }
     return string_result(p, value, index, offset, out);
+}
+
+static bool has_attributes(program *p, js_value callee, size_t offset, js_value *out) {
+    if (callee.receiver < 2 || callee.receiver >= CHILDREN_BASE ||
+        callee.receiver - 2 >= document(p)->count || !document(p)->nodes[callee.receiver - 2].tag)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    size_t index = callee.receiver - 2;
+    const sb_node *node = &document(p)->nodes[index];
+    const dom_change *change = find_change(binding_for(p), index);
+    bool class_staged = change && (change->classes_removed || change->classes.bytes);
+    bool removed = class_staged ? change->classes_removed : node->mutation_classes && node->classes_removed;
+    if ((class_staged && change->classes.bytes) ||
+        (!class_staged && node->mutation_classes && !node->classes_removed)) {
+        *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = 1};
+        return true;
+    }
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (!js_step(&p->s, offset)) return false;
+        if (!removed || strcmp(a->name, "class")) {
+            *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = 1};
+            return true;
+        }
+    }
+    *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = 0};
+    return true;
 }
 
 /* Token lists borrow the current class string until a complete replacement has
@@ -1734,6 +1760,7 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
     if (callee.method == DOM_SET_TIMEOUT || callee.method == DOM_CLEAR_TIMEOUT)
         return dom_timeout(p, callee, args, argc, offset, out);
     if (callee.method == DOM_GET_ATTRIBUTE_NAMES) return attribute_names(p, callee, offset, out);
+    if (callee.method == DOM_HAS_ATTRIBUTES) return has_attributes(p, callee, offset, out);
     if (callee.method == DOM_TOGGLE_ATTRIBUTE) return toggle_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_SET_ATTRIBUTE) return set_class_attribute(p, callee, args, argc, offset, out);
     if (callee.method == DOM_REMOVE_ATTRIBUTE) return remove_class_attribute(p, callee, args, argc, offset, out);
