@@ -1,6 +1,7 @@
 #include "core/internal.h"
 #include <srvr_browser/srvrui.h>
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -91,8 +92,55 @@ static void rounded(int vertical, int length, int request, int count, int origin
     sb_view_destroy(v);
 }
 
+/* Percentage positioning can put the rounded tile at a fractional physical
+ * pixel. Check the smooth ramp, including negative phases and dirty tiles. */
+static void rounded_fractional_position(int vertical, int percent) {
+    char html[640];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0;background:yellow}div{width:38px;height:38px;"
+        "background:linear-gradient(to %s,red,blue) %s/%s %s}"
+        "</style><div></div>", vertical ? "bottom" : "right",
+        vertical ? "0 var(--position)" : "var(--position) 0",
+        vertical ? "8px 19px" : "19px 8px",
+        vertical ? "no-repeat round" : "round no-repeat");
+    assert(n > 0 && (size_t)n < sizeof html);
+    char page[800];
+    n = snprintf(page, sizeof page, "<style>:root{--position:%d%%}</style>%s", percent, html);
+    assert(n > 0 && (size_t)n < sizeof page);
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, page, (size_t)n));
+    for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+        int s = z*d, w = 38*z, stride = w*d;
+        uint32_t pixels[160*160] = {0};
+        struct desk_canvas canvas;
+        assert(!sb_view_set_zoom(v, z*100) && !sb_view_layout(v, w));
+        assert(!desk_canvas_init_scaled(&canvas, pixels, w, w, stride, d));
+        for (int i = 0; i < 2; ++i) {
+            canvas.clip = (struct desk_rect){i*7,0,i ? w-7 : 7,w};
+            assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){0,0,w,w}, 0));
+        }
+        for (int y = 0; y < stride; ++y) for (int x = 0; x < stride; ++x) {
+            int axis = vertical ? y : x, other = vertical ? x : y;
+            double t = fmod(axis + 0.5 - 19.0*s*percent/100, 19.0*s);
+            if (t < 0) t += 19.0*s;
+            int at = (int)llround(t*100), extent = 1900*s;
+            int blue = (255*at + extent/2)/extent;
+            int red = (255*(extent-at) + extent/2)/extent;
+            uint32_t expected = other < 8*s ? (uint32_t)(red<<16 | blue) : 0xffff00;
+            if (pixels[y*stride+x] != expected)
+                fprintf(stderr, "round position %d%% axis %d z%d d%d at %d,%d got %06x expected %06x\n",
+                        percent, vertical, z, d, x, y, pixels[y*stride+x], expected);
+            assert(pixels[y*stride+x] == expected);
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
     for (int vertical = 0; vertical < 2; ++vertical) {
+        rounded_fractional_position(vertical, 25);
+        rounded_fractional_position(vertical, 50);
+        rounded_fractional_position(vertical, 75);
         rounded(vertical,40,12,3,0);
         rounded(vertical,40,16,3,3);
         rounded(vertical,36,16,2,-4);

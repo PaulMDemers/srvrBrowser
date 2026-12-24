@@ -606,7 +606,7 @@ static void fill_visible(struct desk_canvas *canvas, struct desk_rect visible,
 
 typedef struct {
     int64_t origin, length;
-    double spacing;
+    double spacing, phase;
     unsigned mode;
 } tile_axis;
 
@@ -621,7 +621,8 @@ static tile_axis tile_geometry(unsigned mode, int64_t origin, int64_t area, int6
         axis.spacing = (double)area * scale / count;
         /* Match the phase of positioned gradients in Chrome: the offset
          * is measured with the requested size, before fitting repeats. */
-        axis.origin = origin * scale + llround(gradient_axis(position, (area - length) * scale, zoom, scale));
+        axis.origin = origin * scale;
+        axis.phase = gradient_axis(position, (area - length) * scale, zoom, scale);
         return axis;
     }
     if (mode == SB_TILE_SPACE) {
@@ -647,7 +648,7 @@ static double tile_extent(tile_axis axis) {
  * sample beyond the tile is a gap. Keep round periods fractional. */
 static double tile_sample(tile_axis axis, int at) {
     if (axis.mode == SB_TILE_REPEAT) return gradient_offset(at, axis.origin, axis.length) + 0.5;
-    double offset = at - axis.origin + 0.5;
+    double offset = at - axis.origin - axis.phase + 0.5;
     if (axis.mode == SB_TILE_ROUND) {
         offset = fmod(offset, axis.spacing);
         if (offset < 0) offset += axis.spacing;
