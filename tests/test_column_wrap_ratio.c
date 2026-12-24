@@ -322,12 +322,13 @@ static int run_intrinsic_edges(int border_box, int zoom, int density) {
 
 static int run_intrinsic_min_height(int mode, int zoom, int density) {
     char html[768];
-    const int minima[]={30,0,50,30,30}, widths[]={80,70,100,40,80};
-    const char *sizing[]={"", "", "", "width:min-content;", "width:max-content;"};
+    const char *minima[]={"30px","0px","50px","30px","30px","50%","calc(10px + 25%)","50%"};
+    const int widths[]={80,70,100,40,80,80,75,80};
+    const char *sizing[]={"", "", "", "width:min-content;", "width:max-content;", "", "", "height:65px;box-sizing:border-box;"};
     snprintf(html, sizeof html, "<!doctype html><style>body{margin:0;background:white}"
-        "#g{%s display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
-        "height:60px;gap:10px;padding-bottom:5px;background:red}a{display:block;aspect-ratio:1}"
-        "#a{height:20px;min-height:%dpx;flex:1 1 20px;background:green}"
+        "#g{display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
+        "height:60px;gap:10px;padding-bottom:5px;background:red;%s}a{display:block;aspect-ratio:1}"
+        "#a{height:20px;min-height:%s;flex:1 1 20px;background:green}"
         "#b{height:40px;min-height:0;flex:1 1 40px;background:blue}</style>"
         "<div id=g><a id=a href=one></a><a id=b href=two></a></div>", sizing[mode], minima[mode]);
     sb_view *view=sb_srvrui_create(NULL);
@@ -362,14 +363,15 @@ static int run_intrinsic_min_height(int mode, int zoom, int density) {
 
 static int run_intrinsic_max_height(int mode, int zoom, int density) {
     char html[768];
-    const int minima[]={0,0,30,0,0}, maxima[]={20,0,20,20,20}, widths[]={70,40,80,40,70};
-    const int first_size[]={20,0,30,20,20}, second_x[]={30,0,40,30,30}, second_y[]={0,10,0,0,0};
-    const int second_size[]={60,50,60,60,60};
-    const char *sizing[]={"", "", "", "width:min-content;", "width:max-content;"};
+    const int minima[]={0,0,30,0,0,0,0}, widths[]={70,40,80,40,70,80,70};
+    const char *maxima[]={"20px","0px","20px","20px","20px","50%","calc(5px + 25%)"};
+    const int first_size[]={20,0,30,20,20,30,20}, second_x[]={30,0,40,30,30,40,30}, second_y[]={0,10,0,0,0,0,0};
+    const int second_size[]={60,50,60,60,60,60,60};
+    const char *sizing[]={"", "", "", "width:min-content;", "width:max-content;", "", ""};
     snprintf(html, sizeof html, "<!doctype html><style>body{margin:0;background:white}"
         "#g{%s display:inline-flex;vertical-align:top;flex-direction:column;flex-wrap:wrap;"
         "height:60px;gap:10px;padding-bottom:5px;background:red}a{display:block;aspect-ratio:1}"
-        "#a{height:50px;min-height:%dpx;max-height:%dpx;flex:1 1 40px;background:green}"
+        "#a{height:50px;min-height:%dpx;max-height:%s;flex:1 1 40px;background:green}"
         "#b{height:40px;min-height:0;flex:1 1 40px;background:blue}</style>"
         "<div id=g><a id=a href=one></a><a id=b href=two></a></div>", sizing[mode], minima[mode], maxima[mode]);
     sb_view *view=sb_srvrui_create(NULL);
@@ -597,8 +599,8 @@ int main(void) {
     for (int zoom=1; zoom<=2; ++zoom) for (int density=1; density<=2; ++density) {
         for(int mode=0;mode<4;mode++)failures+=run_intrinsic_margin(mode,zoom,density);
         for(int mode=0;mode<2;mode++)failures+=run_intrinsic_edges(mode,zoom,density);
-        for(int mode=0;mode<5;mode++)failures+=run_intrinsic_min_height(mode,zoom,density);
-        for(int mode=0;mode<5;mode++)failures+=run_intrinsic_max_height(mode,zoom,density);
+        for(int mode=0;mode<8;mode++)failures+=run_intrinsic_min_height(mode,zoom,density);
+        for(int mode=0;mode<7;mode++)failures+=run_intrinsic_max_height(mode,zoom,density);
         for(int mode=0;mode<6;mode++)failures+=run_content_basis_ratio(mode,zoom,density);
         for(int mode=0;mode<10;mode++)failures+=run_intrinsic_columns(mode,zoom,density);
         failures+=run_overlap_case(zoom,density);

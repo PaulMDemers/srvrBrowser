@@ -3457,6 +3457,7 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
     if (style->border_box) height = content_limit(height, vertical);
     flow intrinsic = *f;
     intrinsic.width = 0;
+    intrinsic.child_height = height;
     int line_main = 0, line_max = 0, minimum = 0, maximum = 0;
     size_t count = 0, lines = 0;
     bool line_has_item = false;
@@ -3473,8 +3474,7 @@ static int wrapped_column_intrinsic(flow *f, size_t node, int vertical,
             s->float_side || s->clear_side || s->z_index_set || s->order || s->grid ||
             s->flex_row || sb_control_node(n) || !strcmp(n->tag, "img") || n->first ||
             !s->ratio_width || s->width || s->height <= 0 || !s->min_height ||
-            (s->min_height < 0 && s->min_height != INT_MIN) || s->min_height >= SB_WIDTH_CH ||
-            (s->max_height < 0 && s->max_height != INT_MIN) || s->max_height >= SB_WIDTH_CH ||
+            s->min_height >= SB_WIDTH_CH || s->max_height >= SB_WIDTH_CH ||
             s->margin_percent || s->clip_overflow ||
             s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
             s->margin[0] < 0 || s->margin[1] < 0 || s->margin[2] < 0 || s->margin[3] < 0 ||
