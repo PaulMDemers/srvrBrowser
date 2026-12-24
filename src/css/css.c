@@ -10,16 +10,18 @@
  * the stylesheet twice. Selector and rule complexity are bounded below. */
 typedef enum { COLOR_EXPLICIT, COLOR_CURRENT, COLOR_INHERIT } color_kind;
 typedef enum { Z_NUMBER, Z_AUTO, Z_INHERIT } z_kind;
+typedef struct { const char *name, *value; } custom_decl;
 typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
     bool order_inherit, grid_negative;
     z_kind z_kind;
     sb_gradient *gradient;
-    int32_t *tracks;
+    union { int32_t *tracks; const char *pending; custom_decl *custom; };
     struct decl *next;
 } decl;
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
+enum { CUSTOM_LIMIT = 64, CUSTOM_DEPTH = 32, CUSTOM_TEXT = 4096, CUSTOM_CHAIN = 4096 };
 enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
     TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
@@ -190,6 +192,19 @@ static int ident_start(const char *s, size_t left) {
     if (*s == '-' && (left == 1 || (s[1] >= '0' && s[1] <= '9')))
         return 0;
     return 1;
+}
+static bool contains_var(const char *s) {
+    const char *start = s; char quote = 0;
+    for (; *s; ++s) {
+        if (*s == '\\' && s[1]) { ++s; continue; }
+        if (quote) { if (*s == quote) quote = 0; continue; }
+        if (*s == '\'' || *s == '"') { quote = *s; continue; }
+        if ((s == start || (!ident(s[-1]) && (unsigned char)s[-1] < 0x80)) &&
+            tolower((unsigned char)s[0]) == 'v' && s[1] && s[2] && s[3] &&
+            tolower((unsigned char)s[1]) == 'a' && tolower((unsigned char)s[2]) == 'r' && s[3] == '(')
+            return true;
+    }
+    return false;
 }
 static int eq_ascii(const char *a, const char *b) {
     while (*a && *b) {
@@ -1393,6 +1408,7 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->value = n;
     (*slot)->important = imp;
     (*slot)->color_kind = kind;
+    if (p == COLOR) (*slot)->pending = NULL;
     if (tracks) {
         if (!(*slot)->tracks) {
             (*slot)->tracks = sb_alloc(a, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
@@ -2035,6 +2051,8 @@ static int grid_line_shorthand(sb_arena *a, decl **first, int prop, char *text, 
         if (set_grid_line(a, first, props[i], lines[i], imp, negatives[i])) return -1;
     return 0;
 }
+static int style_charge(sb_view *view, sb_style_budget *budget);
+static int custom_syntax(sb_arena *arena, const char *text);
 static decl *declarations(sb_arena *a, char *s, int *failed) {
     decl *first = NULL;
     while (*s) {
@@ -2044,7 +2062,8 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
         colon = delimiter(s, ":");
         if (*colon) {
             *colon = 0;
-            int p = property(trim(s)), n, imp = 0;
+            char *name = trim(s);
+            int p = property(name), n, imp = 0;
             v = trim(colon + 1);
             bang = delimiter(v, "!");
             if (*bang) {
@@ -2052,10 +2071,53 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (eq_ascii(trim(bang + 1), "important"))
                     imp = 1;
                 else
-                    p = -1;
+                    p = -2;
                 v = trim(v);
             }
-            if (p == BACKGROUND_SHORTHAND && background_shorthand(a, &first, v, imp))
+            if (name[0] == '-' && name[1] == '-' && name[2]) {
+                const char *q = name + 2;
+                while (*q && (ident(*q) || (unsigned char)*q >= 0x80)) ++q;
+                if ((size_t)(q - name) > 256) {
+                    sb_fail(a->view, "CSS custom property name limit exceeded"); *failed = 1; return first;
+                }
+                int syntax = !*q && p != -2 ? custom_syntax(a, v) : 0;
+                if (syntax < 0) { *failed = 1; return first; }
+                if (syntax) {
+                    decl *d = first;
+                    int custom_count = 0;
+                    while (d && (d->prop != -1 || strcmp(d->custom->name, name))) {
+                        if (a->view->style_budget && style_charge(a->view, a->view->style_budget)) {
+                            *failed = 1; return first;
+                        }
+                        if (d->prop == -1) ++custom_count;
+                        d = d->next;
+                    }
+                    if (!d) {
+                        if (custom_count >= CUSTOM_LIMIT) {
+                            sb_fail(a->view, "CSS custom property limit exceeded"); *failed = 1; return first;
+                        }
+                        d = sb_alloc(a, sizeof *d);
+                        custom_decl *custom = sb_alloc(a, sizeof *custom);
+                        if (!d || !custom) { *failed = 1; return first; }
+                        d->prop = -1; d->custom = custom; d->next = first; first = d;
+                        custom->name = name;
+                    }
+                    if (!d->custom->value || d->important <= imp) {
+                        d->important = imp; d->custom->value = v;
+                    }
+                }
+            } else if (p == COLOR && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax) {
+                    if (set_declaration(a, &first, COLOR, 0, imp, NULL)) *failed = 1;
+                    else {
+                        decl *d = first;
+                        while (d && d->prop != COLOR) d = d->next;
+                        if (d && d->important <= imp) d->pending = v;
+                    }
+                }
+            } else if (p == BACKGROUND_SHORTHAND && background_shorthand(a, &first, v, imp))
                 *failed = 1;
             else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
@@ -3171,12 +3233,216 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
     return 0;
 }
 
+/* Custom properties are computed per element and live only in this restyle's
+ * scratch arena. The first supported consumer is the color longhand. */
+typedef struct custom_value {
+    const char *name, *raw, *computed;
+    int important, specificity;
+    size_t order;
+    bool cyclic;
+    struct custom_value *next;
+} custom_value;
+typedef struct {
+    sb_arena *arena;
+    sb_view *view;
+    sb_style_budget *budget;
+    custom_value *head, *parent;
+    bool failed;
+} custom_context;
+static custom_value *custom_find(custom_context *ctx, custom_value *entry, const char *name, size_t len) {
+    int count = 0;
+    for (; entry; entry = entry->next) {
+        if (++count > CUSTOM_CHAIN || (ctx->budget && style_charge(ctx->view, ctx->budget))) {
+            if (count > CUSTOM_CHAIN) sb_fail(ctx->view, "CSS variable lookup limit exceeded");
+            ctx->failed = true; return NULL;
+        }
+        if (strlen(entry->name) == len && !memcmp(entry->name, name, len)) return entry;
+    }
+    return NULL;
+}
+static int custom_collect(custom_context *ctx, decl *d, int specificity, size_t *order) {
+    for (; d; d = d->next) {
+        if (d->prop != -1) continue;
+        if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
+        size_t o = (*order)++;
+        custom_value *entry = custom_find(ctx, ctx->head, d->custom->name, strlen(d->custom->name));
+        if (ctx->failed) return -1;
+        bool local = false;
+        for (custom_value *p = ctx->head; p != ctx->parent; p = p->next)
+            if (p == entry) { local = true; break; }
+        if (!local) {
+            int count = 0;
+            for (custom_value *p = ctx->head; p != ctx->parent; p = p->next) ++count;
+            if (count == CUSTOM_LIMIT) return sb_fail(ctx->view, "CSS custom property limit exceeded");
+            entry = sb_alloc(ctx->arena, sizeof *entry);
+            if (!entry) return -1;
+            entry->name = d->custom->name; entry->next = ctx->head; ctx->head = entry;
+            entry->specificity = -1;
+        }
+        if (entry->specificity >= 0 && (entry->important > d->important ||
+            (entry->important == d->important && (entry->specificity > specificity ||
+            (entry->specificity == specificity && entry->order > o))))) continue;
+        entry->raw = d->custom->value; entry->important = d->important;
+        entry->specificity = specificity; entry->order = o;
+    }
+    return 0;
+}
+/* Parse a var() call and locate its matching close without interpreting the
+ * fallback. The name is an unescaped custom-property identifier. */
+static int custom_call(sb_view *view, const char *p, const char *end, const char **name, size_t *len,
+                       const char **fallback, const char **close) {
+    const char *q = p + 4;
+    while (q < end && ws(*q)) ++q;
+    *name = q;
+    if (end - q < 3 || q[0] != '-' || q[1] != '-') return 0;
+    q += 2;
+    while (q < end && (ident(*q) || (unsigned char)*q >= 0x80)) ++q;
+    *len = (size_t)(q - *name);
+    if (*len == 2) return 0;
+    while (q < end && ws(*q)) ++q;
+    *fallback = NULL;
+    if (q < end && *q == ',') *fallback = ++q;
+    else if (q >= end || *q != ')') return 0;
+    int nesting = 0; char quote = 0;
+    for (; q < end; ++q) {
+        if (view->style_budget && !((size_t)(q - p) % 64) && style_charge(view, view->style_budget)) return -1;
+        if (quote) {
+            if (*q == '\\' && q + 1 < end) ++q;
+            else if (*q == quote) quote = 0;
+        } else if (*q == '\'' || *q == '"') quote = *q;
+        else if (*q == '(') ++nesting;
+        else if (*q == ')') {
+            if (!nesting) { *close = q; return 1; }
+            --nesting;
+        }
+    }
+    return 0;
+}
+static int custom_var_at(const char *start, const char *p, const char *end) {
+    return end - p >= 4 && tolower((unsigned char)p[0]) == 'v' &&
+           tolower((unsigned char)p[1]) == 'a' && tolower((unsigned char)p[2]) == 'r' && p[3] == '(' &&
+           (p == start || (!ident(p[-1]) && (unsigned char)p[-1] < 0x80));
+}
+static int custom_syntax(sb_arena *arena, const char *text) {
+    const char *end = text + strlen(text); char quote = 0;
+    if ((size_t)(end - text) > CUSTOM_TEXT) return sb_fail(arena->view, "CSS variable size limit exceeded");
+    for (const char *p = text; p < end; ++p) {
+        if (arena->view->style_budget && !((size_t)(p - text) % 64) &&
+            style_charge(arena->view, arena->view->style_budget)) return -1;
+        if (*p == '\\' && p + 1 < end) { ++p; continue; }
+        if (quote) { if (*p == quote) quote = 0; continue; }
+        if (*p == '\'' || *p == '"') { quote = *p; continue; }
+        if (custom_var_at(text, p, end)) {
+            const char *name, *fallback, *close; size_t len;
+            int parsed = custom_call(arena->view, p, end, &name, &len, &fallback, &close);
+            if (parsed <= 0) return parsed;
+        }
+    }
+    return 1;
+}
+static int custom_append(char *out, size_t *used, const char *text, size_t len) {
+    if (len > CUSTOM_TEXT - *used) return 0;
+    memcpy(out + *used, text, len); *used += len; return 1;
+}
+static int custom_expand(custom_context *, const char *, const char *, char *, size_t *, int);
+static int custom_resolve(custom_context *ctx, custom_value *entry, int depth) {
+    if (entry->computed || entry->cyclic) return 1;
+    if (depth >= CUSTOM_DEPTH) return sb_fail(ctx->view, "CSS variable depth limit exceeded");
+    if (eq_ascii(entry->raw, "initial")) { entry->cyclic = true; return 1; }
+    if (eq_ascii(entry->raw, "inherit") || eq_ascii(entry->raw, "unset")) {
+        custom_value *parent = custom_find(ctx, ctx->parent, entry->name, strlen(entry->name));
+        if (ctx->failed) return -1;
+        if (parent && parent->computed) entry->computed = parent->computed;
+        else entry->cyclic = true;
+        return 1;
+    }
+    char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
+    int ok = custom_expand(ctx, entry->raw, entry->raw + strlen(entry->raw), buffer, &used, depth + 1);
+    if (ok < 0) return -1;
+    if (!ok) { entry->cyclic = true; return 1; }
+    entry->computed = sb_copy(ctx->arena, buffer, used);
+    return entry->computed ? 1 : -1;
+}
+static int custom_expand(custom_context *ctx, const char *start, const char *end,
+                         char *out, size_t *used, int depth) {
+    if (depth >= CUSTOM_DEPTH) return sb_fail(ctx->view, "CSS variable depth limit exceeded");
+    if ((size_t)(end - start) > CUSTOM_TEXT) return sb_fail(ctx->view, "CSS variable size limit exceeded");
+    const char *chunk = start; char quote = 0;
+    for (const char *p = start; p < end; ++p) {
+        if (ctx->budget && !((size_t)(p - start) % 64) && style_charge(ctx->view, ctx->budget)) return -1;
+        if (*p == '\\' && p + 1 < end) { ++p; continue; }
+        if (quote) {
+            if (*p == '\\' && p + 1 < end) ++p;
+            else if (*p == quote) quote = 0;
+            continue;
+        }
+        if (*p == '\'' || *p == '"') { quote = *p; continue; }
+        if (!custom_var_at(start, p, end)) continue;
+        if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
+        const char *name, *fallback, *close; size_t len;
+        int parsed = custom_call(ctx->view, p, end, &name, &len, &fallback, &close);
+        if (parsed < 0) return -1;
+        if (!parsed || !custom_append(out, used, chunk, (size_t)(p - chunk)) ||
+            !custom_append(out, used, " ", 1)) return 0;
+        custom_value *entry = custom_find(ctx, ctx->head, name, len);
+        if (ctx->failed) return -1;
+        if (entry && custom_resolve(ctx, entry, depth + 1) < 0) return -1;
+        if (entry && entry->computed) {
+            if (!custom_append(out, used, entry->computed, strlen(entry->computed))) return 0;
+        } else if (fallback) {
+            int result = custom_expand(ctx, fallback, close, out, used, depth + 1);
+            if (result <= 0) return result;
+        } else return 0;
+        if (!custom_append(out, used, " ", 1)) return 0;
+        p = close; chunk = close + 1;
+    }
+    return custom_append(out, used, chunk, (size_t)(end - chunk));
+}
+static int custom_compute(custom_context *ctx) {
+    custom_value *local[CUSTOM_LIMIT]; uint64_t edges[CUSTOM_LIMIT] = {0};
+    int count = 0;
+    for (custom_value *p = ctx->head; p != ctx->parent; p = p->next) local[count++] = p;
+    for (int i = 0; i < count; ++i) {
+        const char *start = local[i]->raw, *end = start + strlen(start); char quote = 0;
+        for (const char *p = start; p < end; ++p) {
+            if (ctx->budget && !((size_t)(p - start) % 64) && style_charge(ctx->view, ctx->budget)) return -1;
+            if (*p == '\\' && p + 1 < end) { ++p; continue; }
+            if (quote) { if (*p == quote) quote = 0; continue; }
+            if (*p == '\'' || *p == '"') { quote = *p; continue; }
+            if (!custom_var_at(start, p, end)) continue;
+            const char *name, *fallback, *close; size_t len;
+            int parsed = custom_call(ctx->view, p, end, &name, &len, &fallback, &close);
+            if (parsed < 0) return -1;
+            if (!parsed) { local[i]->cyclic = true; break; }
+            for (int j = 0; j < count; ++j) {
+                if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
+                if (strlen(local[j]->name) == len && !memcmp(local[j]->name, name, len)) {
+                    edges[i] |= UINT64_C(1) << j; break;
+                }
+            }
+            /* Also scan var() calls inside fallbacks, even if not selected. */
+        }
+    }
+    /* Transitive closure identifies every member of intersecting cycles. */
+    for (int k = 0; k < count; ++k)
+        for (int i = 0; i < count; ++i) {
+            if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
+            if (edges[i] & (UINT64_C(1) << k)) edges[i] |= edges[k];
+        }
+    for (int i = 0; i < count; ++i)
+        if (edges[i] & (UINT64_C(1) << i)) local[i]->cyclic = true;
+    for (int i = 0; i < count; ++i)
+        if (custom_resolve(ctx, local[i], 0) < 0) return -1;
+    return 0;
+}
+
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
                  const sb_style *parent,
                  int *line_raw, int *indent_raw, int *border_width, int *border_solid, sb_view *view,
-                 sb_style_budget *budget) {
+                 sb_style_budget *budget, custom_context *custom) {
     for (; d; d = d->next) {
+        if (d->prop == -1) continue;
         if (budget && style_charge(view, budget))
             return -1;
         rank *r = &ranks[d->prop];
@@ -3191,6 +3457,20 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->specificity = specificity;
         r->order = o;
         r->color_kind = d->color_kind;
+        if (d->prop == COLOR && d->pending) {
+            char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
+            int expanded = custom_expand(custom, d->pending, d->pending + strlen(d->pending), buffer, &used, 0);
+            if (expanded < 0) return -1;
+            buffer[used] = 0;
+            char *text = trim(buffer);
+            int color;
+            if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset") || eq_ascii(text, "currentcolor"))
+                s->color = parent_color;
+            else if (eq_ascii(text, "initial")) s->color = 0;
+            else if (value(COLOR, text, &color)) s->color = (uint32_t)color;
+            else s->color = parent_color;
+            continue;
+        }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
             bool negative = d->value == INT_MIN ? parent && (parent->grid_negative & bit) : d->grid_negative;
@@ -3656,6 +3936,19 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
     }
     if (prepare_selectors(doc, rules, &scratch, &state)) goto done;
+    bool uses_custom = false;
+    for (r = rules; r && !uses_custom; r = r->next)
+        for (decl *d = r->decls; d; d = d->next)
+            if (d->prop == -1 || (d->prop == COLOR && d->pending)) { uses_custom = true; break; }
+    for (i = 0; i < doc->count && !uses_custom; ++i)
+        if (doc->nodes[i].inline_css && (strstr(doc->nodes[i].inline_css, "--") ||
+            contains_var(doc->nodes[i].inline_css))) uses_custom = true;
+    custom_value **environments = NULL;
+    if (uses_custom) {
+        if (doc->count > SIZE_MAX / sizeof *environments) goto done;
+        environments = sb_alloc(&scratch, doc->count * sizeof *environments);
+        if (!environments) goto done;
+    }
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
         rank ranks[PROPERTIES] = {{0}};
@@ -3666,6 +3959,9 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         int root_font = i ? doc->nodes[0].style.font_size : 16;
         uint32_t parent_color = i ? doc->nodes[n->parent].style.color : 0;
         const sb_style *parent = i ? &doc->nodes[n->parent].style : NULL;
+        custom_context custom = {.arena = &scratch, .view = view, .budget = budget,
+            .head = i && environments ? environments[n->parent] : NULL,
+            .parent = i && environments ? environments[n->parent] : NULL};
         int parent_space = !parent ? SPACE_NORMAL : parent->pre ? SPACE_PRE :
                            parent->nowrap ? SPACE_NOWRAP : parent->pre_line ? SPACE_PRE_LINE : SPACE_NORMAL;
         bool parent_wrap = i && doc->nodes[n->parent].style.overflow_wrap;
@@ -3736,29 +4032,38 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             /* The HTML hidden state supplies a default that author display can override. */
             if (n->hidden)
                 s->display = SB_NONE;
+            decl *inline_decls = NULL;
+            if (*n->inline_css) {
+                char *copy = sb_copy(&scratch, n->inline_css, strlen(n->inline_css));
+                int failed = 0;
+                if (!copy) goto done;
+                comments(copy);
+                inline_decls = declarations(&scratch, copy, &failed);
+                if (failed) goto done;
+            }
+            if (uses_custom) {
+                size_t custom_order = 0;
+                for (r = rules; r; r = r->next) {
+                    int matched = matches(doc, i, r, view, budget, &state);
+                    if (matched < 0) goto done;
+                    if (matched && custom_collect(&custom, r->decls, r->selector.specificity, &custom_order)) goto done;
+                }
+                if (custom_collect(&custom, inline_decls, INT_MAX, &custom_order) || custom_compute(&custom)) goto done;
+            }
             for (r = rules; r; r = r->next) {
                 int matched = matches(doc, i, r, view, budget, &state);
                 if (matched < 0)
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
                                      parent_font, root_font, parent_color, parent_space, parent_wrap, parent,
-                                     &line_raw, &indent_raw, &border_width, &border_solid, view, budget))
+                                     &line_raw, &indent_raw, &border_width, &border_solid, view, budget, &custom))
                     goto done;
             }
-            if (*n->inline_css) {
-                char *copy = sb_copy(&scratch, n->inline_css, strlen(n->inline_css));
-                decl *d;
-                int failed = 0;
-                if (!copy)
-                    goto done;
-                comments(copy);
-                d = declarations(&scratch, copy, &failed);
-                if (failed)
-                    goto done;
-                if (apply(s, ranks, d, INT_MAX, &order, parent_font, root_font, parent_color,
+            if (inline_decls) {
+                if (apply(s, ranks, inline_decls, INT_MAX, &order, parent_font, root_font, parent_color,
                           parent_space, parent_wrap, parent,
                           &line_raw, &indent_raw, &border_width, &border_solid,
-                          view, budget))
+                          view, budget, &custom))
                     goto done;
             }
             s->border = border_solid ? border_width : 0;
@@ -3860,6 +4165,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 s->decoration_colors[line] = s->decoration_color;
             }
         }
+        if (environments) environments[i] = custom.head;
     }
     result = 0;
 done:
