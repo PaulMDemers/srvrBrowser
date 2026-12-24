@@ -299,9 +299,84 @@ static void spanning_content_rows(void) {
     sb_view_destroy(view);
 }
 
+static void automatic_spans(int dense) {
+    char html[1536];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "grid-auto-rows:10px;grid-auto-flow:%s;column-gap:2px;row-gap:3px;background:red}"
+        "#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-column:span 2'></div><div id=b style='grid-row:1;grid-column:2'></div>"
+        "<div id=c></div><div id=d style='grid-column:span 2'></div>"
+        "<div id=e style='grid-row:2;grid-column:3'></div><div id=f></div></div>",
+        dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int xs[] = {0,12,0,12,24,0}, xd[] = {0,12,0,0,24,24};
+    const int ys[] = {13,0,26,26,13,39}, yd[] = {13,0,0,26,13,0};
+    const int widths[] = {22,10,10,22,10,10};
+    const char *ids[] = {"a","b","c","d","e","f"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 6; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int x = dense ? xd[j] : xs[j], y = dense ? yd[j] : ys[j];
+            if (box->x != x * z || box->y != y * z || box->w != widths[j] * z || box->h != 10 * z)
+                fprintf(stderr,"auto span %s dense %d z %d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        ids[j],dense,z,box->x,box->y,box->w,box->h,x*z,y*z,widths[j]*z,10*z);
+            assert(box->x == x * z && box->y == y * z && box->w == widths[j] * z && box->h == 10 * z);
+        }
+        assert(fill(view,"g")->w == 34 * z && fill(view,"g")->h == (dense ? 36 : 49) * z);
+    }
+    sb_view_destroy(view);
+}
+
+static void automatic_spans_only(int dense) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "grid-auto-rows:10px;grid-auto-flow:%s;column-gap:2px;row-gap:3px;background:red}"
+        "#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-column:span 2'></div><div id=b style='grid-column:span 2'></div>"
+        "<div id=c></div></div>", dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"a")->x == 0 && fill(view,"a")->y == 0 && fill(view,"a")->w == 22 * z);
+        assert(fill(view,"b")->x == 0 && fill(view,"b")->y == 13 * z && fill(view,"b")->w == 22 * z);
+        assert(fill(view,"c")->x == 24 * z && fill(view,"c")->y == (dense ? 0 : 13) * z);
+        assert(fill(view,"g")->h == 23 * z);
+    }
+    sb_view_destroy(view);
+}
+
+static void automatic_span_implicit_columns(void) {
+    const char html[] =
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px;"
+        "grid-auto-columns:10px;grid-auto-rows:10px;column-gap:2px;row-gap:3px;background:red}"
+        "#g>div{background:blue}</style><div id=g><div id=a style='grid-column:span 3'></div>"
+        "<div id=b></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->w == 34 * z && fill(view,"g")->h == 23 * z);
+        assert(fill(view,"a")->x == 0 && fill(view,"a")->y == 0 && fill(view,"a")->w == 34 * z);
+        assert(fill(view,"b")->x == 0 && fill(view,"b")->y == 13 * z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    automatic_span_implicit_columns();
+    automatic_spans_only(0);
+    automatic_spans_only(1);
+    automatic_spans(0);
+    automatic_spans(1);
     spanning_content_rows();
     definite_spans(0);
     definite_spans(1);
