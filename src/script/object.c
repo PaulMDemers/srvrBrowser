@@ -287,7 +287,8 @@ static unsigned array_method_key(const js_string *key) {
         {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN},
         {"at", JS_INTRINSIC_ARRAY_AT}, {"reverse", JS_INTRINSIC_ARRAY_REVERSE},
         {"concat", JS_INTRINSIC_ARRAY_CONCAT}, {"fill", JS_INTRINSIC_ARRAY_FILL},
-        {"lastIndexOf", JS_INTRINSIC_ARRAY_LAST_INDEX_OF}, {"toReversed", JS_INTRINSIC_ARRAY_TO_REVERSED}
+        {"lastIndexOf", JS_INTRINSIC_ARRAY_LAST_INDEX_OF}, {"toReversed", JS_INTRINSIC_ARRAY_TO_REVERSED},
+        {"with", JS_INTRINSIC_ARRAY_WITH}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -854,10 +855,32 @@ static bool array_fill(program *p, js_value array, const js_value *args, size_t 
     return true;
 }
 
-/* The copying form reads through holes and creates every output property.
+/* Both copying forms read through holes and create every output property.
  * Root the partial destination and current value across allocations. */
-static bool array_to_reversed(program *p, js_value array, size_t offset, js_value *out) {
+static bool array_copy_change(program *p, js_value array, unsigned method, const js_value *args,
+                              size_t argc, size_t offset, js_value *out) {
     uint32_t length = array.object->array_length;
+    uint32_t replace = 0;
+    if (method == JS_INTRINSIC_ARRAY_WITH) {
+        double index = 0;
+        if (argc) {
+            switch (args[0].kind) {
+                case SB_SCRIPT_NUMBER: index = args[0].number; break;
+                case SB_SCRIPT_BOOLEAN: index = args[0].number != 0; break;
+                case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: break;
+                case SB_SCRIPT_STRING:
+                    if (!js_string_number(p, args[0].string, offset, &index)) return false;
+                    break;
+                default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+            }
+        }
+        if (isnan(index)) index = 0;
+        else if (isfinite(index)) index = trunc(index);
+        if (index < 0) index += (double)length;
+        if (!isfinite(index) || index < 0 || index >= (double)length)
+            return js_raise(&p->s, SB_SCRIPT_RANGE, offset, "array index out of range");
+        replace = (uint32_t)index;
+    }
     js_value roots[2] = {{0}, {0}};
     if (!js_new_array(p, offset, &roots[0])) return false;
     frame root = {.caller = p->active, .stack = roots, .top = 2};
@@ -865,9 +888,12 @@ static bool array_to_reversed(program *p, js_value array, size_t offset, js_valu
     bool ok = true;
     for (uint32_t i = 0; i < length; ++i) {
         if (!js_step(&p->s, offset)) { ok = false; break; }
-        js_value from = {.kind = SB_SCRIPT_NUMBER, .number = length - i - 1};
+        js_value from = {.kind = SB_SCRIPT_NUMBER,
+                         .number = method == JS_INTRINSIC_ARRAY_TO_REVERSED ? length - i - 1 : i};
         js_value to = {.kind = SB_SCRIPT_NUMBER, .number = i};
-        if (!js_read_computed(p, offset, array, from, false, &roots[1])) { ok = false; break; }
+        if (method == JS_INTRINSIC_ARRAY_WITH && i == replace)
+            roots[1] = argc > 1 ? js_retain(args[1]) : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        else if (!js_read_computed(p, offset, array, from, false, &roots[1])) { ok = false; break; }
         ok = js_write_computed(p, offset, roots[0], to, roots[1]);
         js_release(p, roots[1]);
         roots[1] = (js_value){0};
@@ -884,8 +910,8 @@ bool js_array_method(program *p, js_value callee, const js_value *args, size_t a
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
-    if (callee.method == JS_INTRINSIC_ARRAY_TO_REVERSED)
-        return array_to_reversed(p, array, offset, out);
+    if (callee.method == JS_INTRINSIC_ARRAY_TO_REVERSED || callee.method == JS_INTRINSIC_ARRAY_WITH)
+        return array_copy_change(p, array, callee.method, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_LAST_INDEX_OF)
         return array_last_index(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_FILL)
@@ -999,6 +1025,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "fill")) method = JS_INTRINSIC_ARRAY_FILL;
         else if (js_matches(p, key->offset, key->name.length, "lastIndexOf")) method = JS_INTRINSIC_ARRAY_LAST_INDEX_OF;
         else if (js_matches(p, key->offset, key->name.length, "toReversed")) method = JS_INTRINSIC_ARRAY_TO_REVERSED;
+        else if (js_matches(p, key->offset, key->name.length, "with")) method = JS_INTRINSIC_ARRAY_WITH;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
