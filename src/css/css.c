@@ -29,7 +29,7 @@ enum {
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
-    TERM_CHECKED,
+    TERM_CHECKED, TERM_DEFAULT,
     TERM_READ_ONLY, TERM_READ_WRITE, TERM_DEFINED,
     TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
@@ -3545,6 +3545,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED}, {"lang", TERM_LANG},
                     {"enabled", TERM_ENABLED}, {"disabled", TERM_DISABLED},
                     {"checked", TERM_CHECKED},
+                    {"default", TERM_DEFAULT},
                     {"required", TERM_REQUIRED}, {"optional", TERM_OPTIONAL},
                     {"read-only", TERM_READ_ONLY}, {"read-write", TERM_READ_WRITE},
                     {"defined", TERM_DEFINED},
@@ -4049,6 +4050,7 @@ static int attribute_matches(sb_view *view, sb_style_budget *budget, const sb_no
 /* Staged writes do not change element sibling positions. */
 typedef struct {
     const unsigned char *structure;
+    const unsigned char *defaults;
     const sb_css_position *positions;
     const sb_document *doc;
     size_t scope, count;
@@ -4123,6 +4125,100 @@ static int checked_state(sb_view *view, sb_style_budget *budget, const selector_
         const sb_node *candidate = &state->doc->nodes[child];
         if (!candidate->tag || strcmp(candidate->tag, "option")) continue;
         if (ordinal++ == select->choice->selected) return child == index;
+    }
+    return 0;
+}
+
+/* Source attributes remain stable when a checkbox or single-select changes. */
+static int default_state(sb_view *view, sb_style_budget *budget, const selector_state *state,
+                         size_t index) {
+    const sb_node *node = &state->doc->nodes[index];
+    if (state->defaults && (state->defaults[index] & 1)) return 1;
+    if (!strcmp(node->tag, "option")) return node->selected;
+    if (strcmp(node->tag, "input") || !node->type ||
+        (!eq_ascii(node->type, "checkbox") && !eq_ascii(node->type, "radio"))) return 0;
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (budget && style_charge(view, budget)) return -1;
+        if (!strcmp(a->name, "checked")) return 1;
+    }
+    return 0;
+}
+
+static bool default_submit(const sb_node *node) {
+    if (!node->tag) return false;
+    const char *type = node->type;
+    if (!strcmp(node->tag, "button"))
+        return !type || (!eq_ascii(type, "button") && !eq_ascii(type, "reset"));
+    return !strcmp(node->tag, "input") && type &&
+           (eq_ascii(type, "submit") || eq_ascii(type, "image"));
+}
+
+typedef struct { const char *id; size_t node; } default_id;
+
+static int default_id_compare(sb_view *view, sb_style_budget *budget,
+                              const char *a, const char *b, int *out) {
+    size_t i = 0;
+    for (;;) {
+        if (budget && !(i % 64) && style_charge(view, budget)) return -1;
+        unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];
+        if (x != y || !x) { *out = (int)x - (int)y; return 0; }
+        ++i;
+    }
+}
+
+/* Stable order keeps the first element for duplicate IDs. Construct this
+ * index only when a submit button has an explicit form owner. */
+static int default_ids(sb_document *doc, sb_arena *scratch, sb_view *view, sb_style_budget *budget,
+                       default_id **out, size_t *out_count) {
+    if (doc->count > SIZE_MAX / sizeof(default_id)) return sb_fail(view, "default selector limit exceeded");
+    default_id *ids = sb_alloc(scratch, doc->count * sizeof(*ids));
+    default_id *work = sb_alloc(scratch, doc->count * sizeof(*work));
+    if (!ids || !work) return -1;
+    size_t count = 0, node = 0;
+    do {
+        if (budget && style_charge(view, budget)) return -1;
+        const sb_node *n = &doc->nodes[node];
+        if (n->tag && n->id && *n->id) ids[count++] = (default_id){n->id, node};
+        node = sb_next_node(doc, 0, node);
+    } while (node);
+    for (size_t width = 1; width < count;) {
+        for (size_t lo = 0; lo < count;) {
+            size_t mid = lo + (width < count - lo ? width : count - lo);
+            size_t hi = mid + (width < count - mid ? width : count - mid);
+            size_t left = lo, right = mid, target = lo;
+            while (left < mid || right < hi) {
+                int cmp = 0;
+                if (left < mid && right < hi &&
+                    default_id_compare(view, budget, ids[left].id, ids[right].id, &cmp)) return -1;
+                if (right == hi || (left < mid && cmp <= 0)) work[target++] = ids[left++];
+                else work[target++] = ids[right++];
+            }
+            lo = hi;
+        }
+        memcpy(ids, work, count * sizeof(*ids));
+        if (width > count / 2) break;
+        width *= 2;
+    }
+    *out = ids;
+    *out_count = count;
+    return 0;
+}
+
+static int default_explicit_owner(sb_document *doc, sb_view *view, sb_style_budget *budget,
+                                  const default_id *ids, size_t count, const char *id, size_t *form) {
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int cmp;
+        if (default_id_compare(view, budget, ids[mid].id, id, &cmp)) return -1;
+        if (cmp < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < count) {
+        int cmp;
+        if (default_id_compare(view, budget, ids[lo].id, id, &cmp)) return -1;
+        const sb_node *n = &doc->nodes[ids[lo].node];
+        if (!cmp && n->tag && !strcmp(n->tag, "form")) *form = ids[lo].node;
     }
     return 0;
 }
@@ -4293,6 +4389,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
         case TERM_LANG: matched = language_matches(view, budget, state, index, t); break;
         case TERM_CHECKED: matched = checked_state(view, budget, state, index); break;
+        case TERM_DEFAULT: matched = default_state(view, budget, state, index); break;
         case TERM_ENABLED: case TERM_DISABLED: {
             int disabled = disabled_state(view, budget, state, index);
             if (disabled < 0) return -1;
@@ -4485,7 +4582,7 @@ static int relative_selector(sb_document *doc, const selector *sel, unsigned cha
     return 0;
 }
 
-enum { NEED_STRUCTURE = 1, NEED_POSITIONS = 2, NEED_TYPES = 4, NEED_FORWARD = 8 };
+enum { NEED_STRUCTURE = 1, NEED_POSITIONS = 2, NEED_TYPES = 4, NEED_FORWARD = 8, NEED_DEFAULT = 16 };
 static int selector_needs(const selector *sel) {
     int needs = sel->uses_siblings ? NEED_FORWARD : 0;
     for (int j = 0; j < sel->term_count; ++j) {
@@ -4498,6 +4595,8 @@ static int selector_needs(const selector *sel) {
         } else if (kind == TERM_FIRST_CHILD || kind == TERM_LAST_CHILD ||
                    kind == TERM_ONLY_CHILD || kind == TERM_EMPTY)
             needs |= NEED_STRUCTURE;
+        else if (kind == TERM_DEFAULT)
+            needs |= NEED_DEFAULT;
         else if (kind == TERM_FIRST_OF_TYPE || kind == TERM_LAST_OF_TYPE ||
                  kind == TERM_ONLY_OF_TYPE || kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE)
             needs |= NEED_TYPES | NEED_POSITIONS;
@@ -5450,6 +5549,48 @@ static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
     sb_css_position *positions = NULL;
     int needs = 0;
     for (r = rules; r; r = r->next) needs |= selector_needs(&r->selector);
+    if ((needs & NEED_DEFAULT) && doc->count) {
+        unsigned char *defaults = sb_alloc(scratch, doc->count);
+        if (!defaults) return -1;
+        memset(defaults, 0, doc->count);
+        default_id *ids = NULL;
+        size_t id_count = 0;
+        size_t node = 0;
+        do {
+            if (budget && style_charge(view, budget)) return -1;
+            const sb_node *n = &doc->nodes[node];
+            if (default_submit(n)) {
+                const char *explicit_owner = NULL;
+                if (n->form_override) {
+                    for (const sb_attr *a = n->attributes; a; a = a->next) {
+                        if (budget && style_charge(view, budget)) return -1;
+                        if (!strcmp(a->name, "form")) { explicit_owner = a->value; break; }
+                    }
+                }
+                size_t form = explicit_owner ? 0 : n->form;
+                if (explicit_owner && *explicit_owner) {
+                    if (!ids && default_ids(doc, scratch, view, budget, &ids, &id_count)) return -1;
+                    if (default_explicit_owner(doc, view, budget, ids, id_count, explicit_owner, &form)) return -1;
+                } else if (!explicit_owner && !form) {
+                    size_t ancestor = n->parent;
+                    while (ancestor && ancestor < doc->count) {
+                        if (budget && style_charge(view, budget)) return -1;
+                        if (doc->nodes[ancestor].tag && !strcmp(doc->nodes[ancestor].tag, "form")) {
+                            form = ancestor;
+                            break;
+                        }
+                        ancestor = doc->nodes[ancestor].parent;
+                    }
+                }
+                if (form && form < doc->count && !(defaults[form] & 2)) {
+                    defaults[node] |= 1;
+                    defaults[form] |= 2;
+                }
+            }
+            node = sb_next_node(doc, 0, node);
+        } while (node);
+        state->defaults = defaults;
+    }
     if ((needs & NEED_STRUCTURE) && doc->count) {
         structure = sb_alloc(scratch, doc->count);
         if (!structure) return -1;
