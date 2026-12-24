@@ -1,0 +1,193 @@
+#include "core/internal.h"
+#include <srvr_browser/site.h>
+#include <srvr_browser/srvrui.h>
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static sb_metrics measure(void *context, int size, const char *text) {
+    (void)context;
+    int width = 0;
+    for (const char *p = text; *p; ++p) width += *p == ' ' ? size/4 : size/2;
+    return (sb_metrics){width,size,0};
+}
+static void put32(unsigned char *p, uint32_t value) {
+    for (int i = 0; i < 4; ++i) p[i] = (unsigned char)(value >> (8*i));
+}
+/* The site host supplies a 64x32, opaque green, 24-bit BMP. */
+static void make_bmp(unsigned char *bmp, size_t length) {
+    assert(length == 54 + 64*32*3);
+    memset(bmp,0,length);
+    bmp[0] = 'B'; bmp[1] = 'M'; put32(bmp+2,(uint32_t)length); put32(bmp+10,54);
+    put32(bmp+14,40); put32(bmp+18,64); put32(bmp+22,32); bmp[26] = 1; bmp[28] = 24;
+    put32(bmp+34,64*32*3);
+    for (size_t i = 54; i < length; i += 3) { bmp[i] = 0x22; bmp[i+1] = 0xaa; bmp[i+2] = 0x11; }
+}
+static sb_view *load_site(const char *html, int broken, int expected_images) {
+    unsigned char bmp[54+64*32*3];
+    make_bmp(bmp,sizeof bmp);
+    sb_view *view = sb_view_create(measure,NULL,NULL);
+    assert(view);
+    sb_site *site = sb_site_create(view);
+    assert(site && sb_site_open(site,"cards.html",0) == 1);
+    int result = 1, images = 0;
+    while (result == 1) {
+        sb_request request;
+        assert(sb_site_next(site,&request));
+        if (request.kind == SB_HTML) result = sb_site_complete(site,&request,html,strlen(html));
+        else {
+            assert(request.kind == SB_BITMAP && !strcmp(request.path,"tile.bmp"));
+            ++images;
+            result = sb_site_complete(site,&request,broken ? NULL : bmp,broken ? 0 : sizeof bmp);
+        }
+        assert(result == 0 || result == 1);
+    }
+    assert(images == expected_images);
+    if (broken) assert(strstr(sb_site_message(site),"Image"));
+    sb_site_destroy(site);
+    return view;
+}
+static size_t node_id(const sb_view *view, const char *id) {
+    for (size_t i = 0; i < view->doc.count; ++i)
+        if (view->doc.nodes[i].id && !strcmp(view->doc.nodes[i].id,id)) return i;
+    assert(!"missing node"); return 0;
+}
+static const sb_command *command(const sb_view *view, const char *id, sb_op op) {
+    size_t node = node_id(view,id);
+    for (size_t i = 0; i < view->layout.count; ++i)
+        if (view->layout.commands[i].node == node && view->layout.commands[i].op == op) return &view->layout.commands[i];
+    assert(!"missing command"); return NULL;
+}
+static void paint_cards(sb_view *view) {
+    const uint32_t colors[] = {0xaa0000,0x0000aa,0xaa00aa};
+    const char *hrefs[] = {"one","two","three"};
+    const int left[] = {0,115,0}, top[] = {0,0,62};
+    for (int z = 1; z <= 2; ++z) for (int scale = 1; scale <= 2; ++scale) {
+        int width = 220*z, height = 114*z, stride = width*scale+3;
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,width));
+        size_t count = (size_t)stride*height*scale;
+        uint32_t *pixels = malloc(count*sizeof *pixels);
+        assert(pixels);
+        for (size_t i = 0; i < count; ++i) pixels[i] = 0xaaaaaaaa;
+        struct desk_canvas canvas;
+        assert(!desk_canvas_init_scaled(&canvas,pixels,width,height,stride,scale));
+        assert(!sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0));
+        for (int y = 0; y < height*scale; ++y) for (int x = 0; x < stride; ++x) {
+            int dx = x/scale, dy = y/scale;
+            uint32_t expected = x >= width*scale ? 0xaaaaaaaa : 0xffffff;
+            const char *target = NULL;
+            if (x < width*scale) for (int k = 0; k < 3; ++k)
+                if (dx >= left[k]*z && dx < (left[k]+105)*z && dy >= top[k]*z && dy < (top[k]+52)*z) {
+                    expected = dx < (left[k]+64)*z && dy < (top[k]+32)*z ? 0x11aa22 : colors[k];
+                    target = hrefs[k];
+                }
+            assert(pixels[(size_t)y*stride+x] == expected);
+            if (scale == 1 && x < width) {
+                size_t hit = sb_view_link_at(view,x,y);
+                if (target) assert(hit && !strcmp(sb_view_link_href(view,hit),target));
+                else assert(!hit);
+            }
+        }
+        free(pixels);
+    }
+}
+static void cards(int mode) {
+    const int widths[] = {220,70,40,70,70,40,70,70,220,40,40,70,70,200};
+    const char *rules[] = {"", "", "", "width:80px", "height:40px", "max-width:40px", "", "", "", "padding-left:3px;padding-right:5px;border:2px solid;margin-left:2px;margin-right:4px",
+                           "max-height:20px", "min-height:40px", "min-width:80px", ""};
+    const char *attributes[] = {"", "", "", "", "", "", "width=80", "height=40", "", "", "", "", "", ""};
+    char html[1500];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0;background:white}#g{display:flex;gap:10px;flex-wrap:wrap;align-content:start;"
+        "font-size:%dpx;line-height:%dpx;background:white}a{display:block;%s}img{display:%s;%s}"
+        ".title{font-size:20px;line-height:20px}"
+        "#a{background:#aa0000;color:#aa0000}#b{background:#0000aa;color:#0000aa}"
+        "#c{background:#aa00aa;color:#aa00aa}</style><div id=g>"
+        "<a id=a href=one><img id=ia src=tile.bmp alt=fallback %s><div class=title>00000 00000</div></a>"
+        "<a id=b href=two><img id=ib src=tile.bmp alt=fallback %s><div class=title>00000 00000</div></a>"
+        "<a id=c href=three><img id=ic src=tile.bmp alt=fallback %s><div class=title>00000 00000</div></a></div>",
+        mode == 8 ? 0 : 20, mode == 8 ? 0 : 20, mode == 13 ? "flex:1" : "",
+        mode == 8 ? "inline" : "block", rules[mode],
+        attributes[mode],attributes[mode],attributes[mode]);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = load_site(html,0,3);
+    const char *ids[] = {"a","b","c"}, *images[] = {"ia","ib","ic"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,widths[mode]*z));
+        for (int j = 0; j < 3; ++j) {
+            const sb_command *box = command(view,ids[j],SB_FILL), *image = command(view,images[j],SB_IMAGE);
+            int w = mode == 13 ? (j == 2 ? 200 : 95) : mode == 0 || mode == 8 ? 105 : mode == 1 ? 70 : mode == 2 ? 64 : (mode == 5 || mode == 10) ? 50 : mode == 9 ? 82 : 80;
+            int iw = mode <= 2 || mode == 8 || mode == 9 || mode == 13 ? 64 : (mode == 5 || mode == 10) ? 40 : 80, ih = mode <= 2 || mode == 8 || mode == 9 || mode == 13 ? 32 : (mode == 5 || mode == 10) ? 20 : 40;
+            int h = mode == 13 ? (j == 2 ? 52 : 72) : mode == 0 || mode == 8 ? 52 : mode <= 2 ? 72 : (mode == 5 || mode == 10) ? 60 : mode == 9 ? 76 : 80;
+            int x = mode == 13 && j == 1 ? 105 : (mode == 0 || mode == 8) && j == 1 ? 115 : 0;
+            int y = mode == 13 ? (j == 2 ? 82 : 0) : mode == 0 || mode == 8 ? (j == 2 ? 62 : 0) : j*(h+10);
+            if (box->x != x*z || box->y != y*z || box->w != w*z || box->h != h*z)
+                fprintf(stderr,"image cards mode%d z%d %s %d,%d %dx%d expected %d,%d %dx%d\n",
+                        mode,z,ids[j],box->x,box->y,box->w,box->h,x*z,y*z,w*z,h*z);
+            assert(box->x == x*z && box->y == y*z && box->w == w*z && box->h == h*z);
+            assert(image->x == (x + (mode == 9 ? 7 : 0))*z && image->y == (y + (mode == 9 ? 2 : 0))*z &&
+                   image->w == iw*z && image->h == ih*z);
+        }
+        const int total[] = {114,236,236,260,260,200,260,260,114,248,200,260,260,134};
+        assert(command(view,"g",SB_FILL)->h == total[mode]*z);
+    }
+    if (mode == 0 || mode == 8) paint_cards(view);
+    sb_view_destroy(view);
+}
+static void image_only_cards(void) {
+    const char html[] = "<style>body{margin:0}#g{display:flex;gap:10px;flex-wrap:wrap;align-content:start}"
+        "a{display:block;background:blue}img{display:block}</style><div id=g>"
+        "<a id=a href=one><img id=ia src=tile.bmp></a><a id=b href=two><img id=ib src=tile.bmp></a>"
+        "<a id=c href=three><img id=ic src=tile.bmp></a></div>";
+    sb_view *view = load_site(html,0,3);
+    const char *ids[] = {"a","b","c"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,140*z));
+        for (int j = 0; j < 3; ++j) {
+            const sb_command *box = command(view,ids[j],SB_FILL);
+            assert(box->x == (j == 1 ? 74 : 0)*z && box->y == (j == 2 ? 42 : 0)*z &&
+                   box->w == 64*z && box->h == 32*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+/* Missing images retain the existing inline alt rendering and fallback. */
+static void broken_and_unsupported(void) {
+    const char *styles[] = {"img{display:block;width:50%}", "", "", "img{display:block}"};
+    for (int mode = 0; mode < 4; ++mode) {
+        char html[1400];
+        const char *second = mode == 2 ? "<img src=tile.bmp alt=other>" : "";
+        int n = snprintf(html,sizeof html,
+            "<style>body{margin:0}#g{display:flex;gap:10px;flex-wrap:wrap}a{display:block;background:blue}%s</style>"
+            "<div id=g><a id=a href=one><img id=ia src=tile.bmp alt=fallback>%s<div>title</div></a>"
+            "<a id=b href=two><img id=ib src=tile.bmp alt=fallback>%s<div>title</div></a>"
+            "<a id=c href=three><img id=ic src=tile.bmp alt=fallback>%s<div>title</div></a></div>",
+            styles[mode],second,second,second);
+        assert(n > 0 && (size_t)n < sizeof html);
+        sb_view *view = load_site(html,mode == 1 || mode == 3,mode == 2 ? 6 : 3);
+        assert(!sb_view_layout(view,220));
+        assert(command(view,"a",SB_FILL)->w == 220);
+        bool alt = false, image = false;
+        for (size_t i = 0; i < view->layout.count; ++i) {
+            const sb_command *c = &view->layout.commands[i];
+            if (c->op == SB_TEXT && c->text && !strcmp(c->text,"fallback")) alt = true;
+            if (c->op == SB_IMAGE) image = true;
+        }
+        if (mode == 1) assert(alt && !image);
+        else if (mode == 3) assert(!image);
+        else assert(!alt && image);
+        assert(!sb_view_set_zoom(view,200));
+        sb_view_destroy(view);
+    }
+}
+
+int main(void) {
+    broken_and_unsupported();
+    image_only_cards();
+    for (int mode = 0; mode < 14; ++mode) cards(mode);
+    puts("site-loaded image flex cards passed");
+    return 0;
+}

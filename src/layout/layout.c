@@ -2034,11 +2034,11 @@ static bool intrinsic_width(const sb_style *s) {
     return s->min_content_width || s->max_content_width;
 }
 /* Bound flex-card intrinsic measurement to ordinary fixed-size or simple
- * text blocks. Cyclic sizes, floats, controls and complex descendants keep
- * the existing fallback. */
+ * text blocks and isolated loaded images. Cyclic sizes, floats, controls
+ * and complex descendants keep the existing fallback. */
 static bool simple_block_children(const sb_document *doc, const sb_node *item) {
     if (item->style.grid || item->style.flex_row || item->style.flex_column) return false;
-    bool found = false;
+    bool found = false, inline_image = false;
     for (size_t i = item->first; i; i = doc->nodes[i].next) {
         const sb_node *n = &doc->nodes[i];
         const sb_style *s = &n->style;
@@ -2047,17 +2047,24 @@ static bool simple_block_children(const sb_document *doc, const sb_node *item) {
             continue;
         }
         if (s->display == SB_NONE) continue;
-        if (s->display != SB_BLOCK || s->position != SB_STATIC || s->float_side || s->clear_side ||
+        bool image = !strcmp(n->tag, "img");
+        bool inline_item = image && s->display == SB_INLINE;
+        if (inline_item && inline_image) return false;
+        if (image && (!n->pixels || n->image_width <= 0 || n->image_height <= 0 ||
+                      s->height < 0 || s->min_height < 0 || s->max_height < 0 ||
+                      s->padding[0] < 0 || s->padding[2] < 0)) return false;
+        if ((s->display != SB_BLOCK && !inline_item) || s->position != SB_STATIC || s->float_side || s->clear_side ||
             s->grid || s->flex_row || s->flex_column || s->flex || sb_control_node(n) ||
-            !strcmp(n->tag, "img") || !strcmp(n->tag, "br") ||
+            !strcmp(n->tag, "br") ||
             (s->width && (s->width < 0 || s->width >= SB_WIDTH_CH)) ||
             (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
             (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
             s->fit_content_width || s->min_content_width || s->max_content_width ||
             s->padding[1] < 0 || s->padding[3] < 0 || (s->margin_percent & 10u) ||
             s->margin[1] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
-            (!s->width && !simple_intrinsic_text(doc, n)) ||
-            (s->width && n->first && !simple_intrinsic_text(doc, n))) return false;
+            (!image && !s->width && !simple_intrinsic_text(doc, n)) ||
+            (!image && s->width && n->first && !simple_intrinsic_text(doc, n))) return false;
+        inline_image = inline_item;
         found = true;
     }
     return found;
@@ -2072,7 +2079,14 @@ static int block_children_widths(flow *f, const sb_node *item, int *minimum, int
         const sb_node *n = &f->doc->nodes[i];
         int lo, hi;
         if (!n->tag || n->style.display == SB_NONE) continue;
-        if (n->style.width) {
+        if (!strcmp(n->tag, "img")) {
+            int width, height, padding[4], margins[4], edge, vertical;
+            if (atomic_dimensions(f->layout, n, 0, -1, &width, &height) ||
+                box_edges(f->layout, &n->style, 0, padding, &edge, &vertical) ||
+                box_margins(f->layout, &n->style, 0, margins) ||
+                nonnegative_size(f->layout, (int64_t)width + edge + margins[1] + margins[3], &lo)) return -1;
+            hi = lo;
+        } else if (n->style.width) {
             int extra, base;
             if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, NULL) ||
                 nonnegative_size(f->layout, (int64_t)base + extra, &lo)) return -1;
