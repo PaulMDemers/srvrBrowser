@@ -2767,6 +2767,17 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
         return 1;
     }
     p = start;
+    if (css_word(&p, "fit-content") && *p == '(') {
+        ++p;
+        while (ws(*p)) ++p;
+        if (!grid_fixed_track(&p, out)) return 0;
+        while (ws(*p)) ++p;
+        if (*p++ != ')' || (*p && !ws(*p) && *p != ')')) return 0;
+        *minimum = SB_GRID_FIT;
+        *cursor = p;
+        return 1;
+    }
+    p = start;
     if (css_word(&p, "minmax") && *p == '(') {
         ++p;
         while (ws(*p)) ++p;

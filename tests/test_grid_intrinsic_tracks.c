@@ -156,6 +156,66 @@ static void content_range(sb_view *v) {
     }
 }
 
+/* The first track can grow from a 15px word to a 30px line. Percentage
+ * limits use the grid width before gaps, even when that width is intrinsic. */
+static void fit_columns(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:80px;background:black;gap:4px;"
+        "grid-template-columns:repeat(1,FIT-CONTENT( 25% )) 10px;"
+        "grid-template-columns:fit-content(-5px) 10px;"
+        "grid-template-columns:fit-content(1fr) 10px;"
+        "grid-template-columns:fit-content(5px)foo 10px}"
+        "#g.wide{width:160px}#g.tight{width:36px;grid-template-columns:fit-content(80px) 10px}"
+        "#g.min{width:min-content}#g.max{width:max-content}"
+        "#g>div{background:green}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 200));
+    const char *classes[] = {"", "wide", "tight", "min", "max", ""};
+    const int widths[] = {20, 30, 22, 15, 15, 20};
+    const int totals[] = {80, 160, 36, 29, 44, 80};
+    for (int pass = 0; pass < 6; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), classes[pass], NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *a = fill(v, "a"), *b = fill(v, "b");
+            assert(fill(v, "g")->w == totals[pass] * z);
+            assert(a->w == widths[pass] * z && b->x == a->w + 4 * z && b->w == 10 * z);
+        }
+    }
+}
+
+/* Exercise the minimum independently on each axis. Hidden overflow
+ * permits shrinking below the child's size, while clip preserves it. */
+static void fit_minimum(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:100px;height:80px;gap:4px;"
+        "grid-template:fit-content(25%) 1fr / fit-content(var(--cap,32px)) 1fr}"
+        "#g>div{background:green}#g.zero #a{min-width:0;min-height:0}"
+        "#g.hidden #a{overflow:hidden}#g.clip #a{overflow:clip}"
+        "#g.floor #a{min-width:40px;min-height:25px}"
+        "#g.edge #a{padding:3px;border:1px solid black;margin:2px;min-width:30px;min-height:20px}"
+        "#g.short{--cap:0px}#g.short #a{overflow:auto}</style>"
+        "<div id=g><div id=a><div style='width:60px;height:50px'></div></div>"
+        "<div id=b></div><div id=c></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    const char *classes[] = {"", "zero", "hidden", "clip", "floor", "edge", "short", ""};
+    const int widths[] = {60, 32, 32, 60, 40, 42, 0, 60};
+    const int heights[] = {50, 20, 20, 50, 25, 32, 20, 50};
+    for (int pass = 0; pass < 8; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), classes[pass], NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *b = fill(v, "b");
+            assert(b->x == (widths[pass] + 4) * z && b->x + b->w == 100 * z);
+            assert(b->h == heights[pass] * z);
+            if (widths[pass]) {
+                const sb_command *c = fill(v, "c");
+                assert(c->y == b->h + 4 * z && c->y + c->h == 80 * z);
+            }
+        }
+    }
+}
+
 int main(void) {
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v);
@@ -165,6 +225,8 @@ int main(void) {
     intrinsic_caps(v);
     measured_height(v);
     content_range(v);
+    fit_columns(v);
+    fit_minimum(v);
     sb_view_destroy(v);
     puts("intrinsic column and row tracks passed");
     return 0;
