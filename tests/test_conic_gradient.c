@@ -43,6 +43,11 @@ static void quarters(const char *image, int turn, int repeat) {
 static void invalid(void) {
     const char html[] =
         "<style>body{margin:0}div{height:10px;background:lime;"
+        "background:conic-gradient(red calc(0 + 25%),red);"
+        "background:conic-gradient(red calc(30deg+25%),red);"
+        "background:conic-gradient(red max(25%,1px),red);"
+        "background:conic-gradient(red min(25%,),red);"
+        "background:conic-gradient(red clamp(25%,30%),red);"
         "background:conic-gradient(red 12px,red);"
         "background:conic-gradient(red 30,red);"
         "background:conic-gradient(from 25%,red,red);"
@@ -68,6 +73,8 @@ int main(void) {
     quarters("conic-gradient(from 1.25turn at right 12px bottom 6px,red -10deg 90deg,"
              "transparent 0 180deg,green 0 270deg,black 0 410deg)",1,0);
     quarters("repeating-conic-gradient(from 180deg at 25% center,red 0 90deg,transparent 0 180deg)",2,1);
+    quarters("conic-gradient(at 25% center,red min(100grad,30%),transparent 0 calc(.25turn + 25%),"
+             "green 0 clamp(25%,max(100grad,270deg),90%),black 0 calc(2turn - 100%))",0,0);
     invalid();
     puts("conic gradients passed");
 }

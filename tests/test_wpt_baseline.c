@@ -264,7 +264,19 @@ static void quadrants(const pair *p, const uint32_t *ref, int height) {
     for (int y = 0; y < p->height; ++y) for (int x = 0; x < p->width; ++x)
         assert(ref[y*WIDTH+x] == colors[(x >= edge) + 2*(y >= edge)]);
 }
+static void conic_math(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height >= 430);
+    for (int y = 0; y < 430; ++y) for (int x = 0; x < 100; ++x) {
+        int row = y % 110;
+        uint32_t expected = row >= 100 ? 0xffffff : row < 50 && x >= 50 ? 0x00ff00 : 0x0000ff;
+        assert(ref[y*WIDTH+x] == expected);
+    }
+}
 static const pair cases[] = {
+    {"css/css-images/conic-gradient-math-function-percentage.html",
+     "css/css-images/conic-gradient-math-function-percentage-ref.html",
+     PASS, NULL, conic_math, 0, 0, 0, 0},
     {"css/css-images/conic-gradient-angle.html",
      "css/css-images/reference/200x200-blue-black-green-red.html",
      PASS, NULL, quadrants, 0, 0, 200, 200},

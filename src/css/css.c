@@ -1548,13 +1548,69 @@ static int gradient_angle(const char *s, bool stop, int *out) {
     return 1;
 }
 
-static bool angular_position(const char *s, int32_t *out) {
+static int shorthand_tokens(char *v, char **tokens, int capacity);
+/* A turn is a known percentage basis, so angle and percentage terms can
+ * be compared immediately. Bound nesting independently of stop count. */
+static bool angular_position(char *s, int32_t *out, int depth) {
+    if (depth > 8) return false;
     int percent;
     if (percentage_hundredths(s + (*s == '-' || *s == '+'), &percent)) {
         *out = (*s == '-' ? -36 : 36) * percent;
         return true;
     }
-    return gradient_angle(s, true, out);
+    if (gradient_angle(s, true, out)) {
+        /* The unitless zero exception does not extend into math functions. */
+        char last = s[strlen(s)-1];
+        return !depth || last < '0' || last > '9';
+    }
+    const char *func = s;
+    bool calc = css_word(&func, "calc");
+    bool minimum = !calc && css_word(&func, "min");
+    bool maximum = !calc && !minimum && css_word(&func, "max");
+    bool clamp = !calc && !minimum && !maximum && css_word(&func, "clamp");
+    if ((!calc && !minimum && !maximum && !clamp) || *func != '(') return false;
+    size_t length = strlen(s);
+    if (s[length-1] != ')') return false;
+    s[length-1] = 0;
+    char *rest = s + (func-s) + 1;
+    if (calc) {
+        char *parts[15];
+        int count = shorthand_tokens(rest, parts, 15);
+        if (!(count & 1)) return false;
+        int64_t total = 0;
+        for (int i = 0; i < count; i += 2) {
+            int32_t term;
+            if (!angular_position(parts[i], &term, depth+1)) return false;
+            if (!i || !strcmp(parts[i-1], "+")) total += term;
+            else if (!strcmp(parts[i-1], "-")) total -= term;
+            else return false;
+        }
+        if (total <= INT32_MIN || total > INT32_MAX) return false;
+        *out = (int32_t)total;
+        return true;
+    }
+    int count = 0;
+    int32_t values[12];
+    for (;;) {
+        if (count == 12) return false;
+        char *end = delimiter(rest, ",");
+        bool last = !*end;
+        *end = 0;
+        if (!angular_position(trim(rest), &values[count], depth+1)) return false;
+        ++count;
+        if (last) break;
+        rest = end+1;
+    }
+    if (clamp) {
+        if (count != 3) return false;
+        int32_t preferred = values[1] < values[2] ? values[1] : values[2];
+        *out = preferred > values[0] ? preferred : values[0];
+    } else {
+        *out = values[0];
+        for (int i = 1; i < count; ++i)
+            if (minimum ? values[i] < *out : values[i] > *out) *out = values[i];
+    }
+    return true;
 }
 
 /* A corner keyword denotes a direction relative to the box's aspect
@@ -1676,7 +1732,7 @@ static int gradient_value(const char *s, sb_gradient *out) {
                 int32_t position = omitted;
                 if (*stop) {
                     char *token = gradient_token(&stop);
-                    if (!token || !(conic ? angular_position(token, &position) :
+                    if (!token || !(conic ? angular_position(token, &position, 0) :
                                            gradient_position(token, &position))) return 0;
                 }
                 gradient.colors[gradient.count] = (uint32_t)color;
