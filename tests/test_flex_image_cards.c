@@ -286,6 +286,91 @@ static void direct_flexing(int mode) {
     sb_view_destroy(view);
 }
 
+static void direct_definite_stretch(int mode) {
+    const int widths[]={300,300,300,300,600,600,300,300,300,300};
+    const int image_widths[]={160,100,160,100,200,190,120,100,100,200};
+    const char *rules[]={"", "min-width:0", "flex:1", "flex:1;min-width:0", "flex-grow:1", "flex:1",
+                         "max-width:120px", "min-width:40px", "overflow:hidden", "width:200px;flex-shrink:0"};
+    int gap=mode==5 ? 15 : 0;
+    char html[900];
+    int len=snprintf(html,sizeof html,
+        "<style>body{margin:0;background:white}#g{display:flex;width:%dpx;height:80px;gap:%dpx;background:white}"
+        "img{%s}</style><a id=g href=gallery><img id=ia src=tile.bmp>"
+        "<img id=ib src=tile.bmp><img id=ic src=tile.bmp></a>",widths[mode],gap,rules[mode]);
+    assert(len>0 && (size_t)len<sizeof html);
+    const char *ids[]={"ia","ib","ic"};
+    sb_view *view=load_site(html,0,3);
+    int iw=image_widths[mode];
+    for (int z=1; z<=2; ++z) {
+        int width=widths[mode]*z, height=80*z;
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,width));
+        for (int i=0; i<3; ++i) {
+            const sb_command *image=command(view,ids[i],SB_IMAGE);
+            if (image->x!=i*(iw+gap)*z || image->y!=0 || image->w!=iw*z || image->h!=height)
+                fprintf(stderr,"definite stretch %d z%d item%d: %d,%d %dx%d expected %d,0 %dx%d\n",
+                        mode,z,i,image->x,image->y,image->w,image->h,i*(iw+gap)*z,iw*z,height);
+            assert(image->x==i*(iw+gap)*z && image->y==0 && image->w==iw*z && image->h==height);
+        }
+        for (int scale=1; scale<=2; ++scale) {
+            int stride=width*scale+3;
+            uint32_t *pixels=malloc((size_t)stride*height*scale*sizeof *pixels);
+            assert(pixels);
+            for (size_t i=0; i<(size_t)stride*height*scale; ++i) pixels[i]=0xaaaaaaaa;
+            struct desk_canvas canvas;
+            assert(!desk_canvas_init_scaled(&canvas,pixels,width,height,stride,scale));
+            assert(!sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0));
+            for (int y=0; y<height*scale; ++y) for (int x=0; x<stride; ++x) {
+                uint32_t expected=x>=width*scale ? 0xaaaaaaaa : 0xffffff;
+                if (x<width*scale) for (int i=0; i<3; ++i)
+                    if (x/scale>=i*(iw+gap)*z && x/scale<(i*(iw+gap)+iw)*z) expected=0x11aa22;
+                assert(pixels[(size_t)y*stride+x]==expected);
+                if (scale==1 && x<width) {
+                    size_t hit=sb_view_link_at(view,x,y);
+                    assert(hit && !strcmp(sb_view_link_href(view,hit),"gallery"));
+                }
+            }
+            free(pixels);
+        }
+    }
+    sb_view_destroy(view);
+}
+static void direct_definite_center(int mode) {
+    char html[700];
+    int len=snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:flex;width:300px;height:80px}img{align-self:center;%s}</style>"
+        "<a id=g href=gallery><img id=ia src=tile.bmp><img id=ib src=tile.bmp>"
+        "<img id=ic src=tile.bmp></a>",mode ? "flex:1;min-width:0" : "");
+    assert(len>0 && (size_t)len<sizeof html);
+    const char *ids[]={"ia","ib","ic"};
+    sb_view *view=load_site(html,0,3);
+    int iw=mode ? 100 : 64, ih=iw/2, y=(80-ih)/2;
+    for (int z=1; z<=2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,300*z));
+        for (int i=0; i<3; ++i) {
+            const sb_command *image=command(view,ids[i],SB_IMAGE);
+            assert(image->x==i*iw*z && image->y==y*z && image->w==iw*z && image->h==ih*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void direct_definite_edges(void) {
+    const char *html="<style>body{margin:0}#g{display:flex;width:300px;height:80px}"
+        "img{padding:5px;border:2px solid;margin:3px}</style>"
+        "<a id=g href=gallery><img id=ia src=tile.bmp><img id=ib src=tile.bmp>"
+        "<img id=ic src=tile.bmp></a>";
+    const char *ids[]={"ia","ib","ic"};
+    sb_view *view=load_site(html,0,3);
+    for (int z=1; z<=2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,300*z));
+        for (int i=0; i<3; ++i) {
+            const sb_command *image=command(view,ids[i],SB_IMAGE);
+            assert(image->x==(10+140*i)*z && image->y==10*z && image->w==120*z && image->h==60*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
 static void direct_flex_edges(void) {
     const char *html="<style>body{margin:0}#g{display:flex;width:300px;align-items:flex-start}"
         "img{flex:1;min-width:0;padding:5px;border:2px solid;margin:3px}</style>"
@@ -428,6 +513,10 @@ static void direct_mixed_and_fallback(void) {
 }
 
 int main(void) {
+    direct_definite_center(0);
+    direct_definite_center(1);
+    direct_definite_edges();
+    for (int mode=0; mode<10; ++mode) direct_definite_stretch(mode);
     for (int mode=0; mode<11; ++mode) direct_flexing(mode);
     direct_flex_edges();
     direct_stretch_edges();

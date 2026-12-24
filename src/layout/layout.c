@@ -2688,9 +2688,8 @@ static int snap_flex_size(int size, int fraction, bounds limits, bool reverse, i
 static bool fixed_flex_image(const flow *f, const sb_node *n, const sb_style *container) {
     const sb_style *s = &n->style;
     bool stretch = item_alignment(container, s) == SB_ITEM_STRETCH && !s->height;
-    /* A definite container cross size transfers through an auto-width
-     * image's aspect ratio before flexing; bounded stretch also needs a
-     * separate max-height clamp. Both remain on the existing fallback. */
+    /* Multi-line cross sizes and max-height stretch clamps remain on
+     * the existing fallback. */
     if (container->flex_column || !n->tag || strcmp(n->tag, "img") || !n->pixels ||
         n->image_width <= 0 || n->image_height <= 0 ||
         s->position != SB_STATIC || s->float_side || s->clear_side || s->flex || s->flex_basis ||
@@ -2702,7 +2701,8 @@ static bool fixed_flex_image(const flow *f, const sb_node *n, const sb_style *co
         s->padding[2] < 0 || s->padding[3] < 0 || s->margin_percent ||
         s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
         s->margin[2] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
-        (stretch && (s->max_height || (f->child_height >= 0 && !s->width)))) return false;
+        (stretch && (s->max_height ||
+                     (f->child_height >= 0 && (!s->width || container->flex_wrap))))) return false;
     /* Natural size is also the automatic minimum. Specified sizes and
      * clipping may permit shrinkage, so require shrink:0 for those. */
     return !s->flex_shrink || (!s->width && !s->height && !s->min_width &&
@@ -2727,7 +2727,20 @@ static bool flexible_flex_image(const flow *f, const sb_node *n, const sb_style 
         s->padding[0] >= 0 && s->padding[1] >= 0 && s->padding[2] >= 0 && s->padding[3] >= 0 &&
         !s->margin_percent && s->margin[0] != SB_MARGIN_AUTO && s->margin[1] != SB_MARGIN_AUTO &&
         s->margin[2] != SB_MARGIN_AUTO && s->margin[3] != SB_MARGIN_AUTO &&
-        !(stretch && f->child_height >= 0);
+        !(stretch && f->child_height >= 0 && container->flex_wrap);
+}
+
+/* A single flex line with definite cross size fills the container. Remove
+ * the item's vertical edges and margins before transferring the size. */
+static int flex_image_cross_size(flow *f, const sb_style *s, int *height) {
+    int padding[4], margins[4], horizontal, vertical;
+    bounds limits;
+    if (box_edges(f->layout, s, f->width, padding, &horizontal, &vertical) ||
+        box_margins(f->layout, s, f->width, margins) ||
+        nonnegative_size(f->layout, (int64_t)f->child_height - vertical - margins[0] - margins[2], height) ||
+        height_bounds(f->layout, s, f->child_height, vertical, &limits)) return -1;
+    *height = constrained(*height, limits);
+    return 0;
 }
 
 /* Validate every child before emitting anything so an unsupported item
@@ -2771,6 +2784,11 @@ static int flex_children(flow *f, size_t node) {
                 signed_coordinate(f->layout, (int64_t)edge + margins[1] + margins[3], &item->extra)) return -1;
             if (flexible_image) {
                 int natural = sb_scaled(f->layout, n->image_width);
+                if (f->child_height >= 0 && item_alignment(style, &n->style) == SB_ITEM_STRETCH) {
+                    int cross;
+                    if (flex_image_cross_size(f, &n->style, &cross) ||
+                        ratio_size(f->layout, cross, n->image_width, n->image_height, &natural)) return -1;
+                }
                 if (width_bounds(f->layout, &n->style, f->width, edge, &item->limits)) return -1;
                 if (!n->style.min_width && (!n->style.clip_overflow || n->style.overflow_clip_only))
                     item->limits.min = natural < item->limits.max ? natural : item->limits.max;
@@ -5029,11 +5047,18 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     }
     if (replaced) {
         if (atomic_dimensions(l, &doc->nodes[node], percentage_basis, height_basis, &image_width, &image_height)) return -1;
-        if (forced_content_width >= 0 && parent && parent->doc->nodes[parent->block].style.flex_row &&
-            flexible_flex_image(parent, &doc->nodes[node], &parent->doc->nodes[parent->block].style)) {
-            image_width = forced_content_width;
-            if (ratio_size(l, image_width, doc->nodes[node].image_height,
-                           doc->nodes[node].image_width, &image_height)) return -1;
+        if (forced_content_width >= 0 && parent && parent->doc->nodes[parent->block].style.flex_row) {
+            const sb_style *container = &parent->doc->nodes[parent->block].style;
+            bool flexible = flexible_flex_image(parent, &doc->nodes[node], container);
+            if (flexible) {
+                image_width = forced_content_width;
+                if (ratio_size(l, image_width, doc->nodes[node].image_height,
+                               doc->nodes[node].image_width, &image_height)) return -1;
+            }
+            if ((flexible || fixed_flex_image(parent, &doc->nodes[node], container)) &&
+                !container->flex_wrap && parent->child_height >= 0 && !style->height &&
+                item_alignment(container, style) == SB_ITEM_STRETCH &&
+                flex_image_cross_size(parent, style, &image_height)) return -1;
         }
         inner_width = image_width;
     } else if (forced_content_width >= 0) {
