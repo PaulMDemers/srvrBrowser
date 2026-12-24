@@ -154,9 +154,35 @@ static void implicit_overflow_rollback(void) {
     sb_view_destroy(view);
 }
 
+static void implicit_ranges(void) {
+    /* Every occurrence grows separately, even beyond eight actual tracks. */
+    const char *html = "<div style='display:grid;width:40px;height:150px;grid-auto-columns:40px;"
+        "grid-auto-rows:minmax(10px,12px) minmax(10px,30px)'>"
+        "<div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div>"
+        "<div id=a style='background:red'></div><div id=b style='background:blue'></div></div>";
+    sb_view *v = page(html);
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v, 100 * z));
+        assert(fill(v,"a")->y == 120*z && fill(v,"a")->h == 12*z &&
+               fill(v,"b")->y == 132*z && fill(v,"b")->h == 18*z);
+    }
+    sb_view_destroy(v);
+    /* The cyclic caps use intrinsic content first. The container keeps that
+     * size when the tracks shrink to their percentage ceilings. */
+    html = "<div id=g style='display:grid;width:max-content;background:red;"
+        "grid-auto-rows:minmax(5px,50%);grid-auto-columns:minmax(0,50%)'>"
+        "<div id=a style='background:green'><div style='width:40px;height:30px'></div></div></div>";
+    v = page(html);
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v, 100 * z));
+        assert(fill(v,"g")->w == 40*z && fill(v,"g")->h == 30*z);
+        assert(fill(v,"a")->w == 20*z && fill(v,"a")->h == 15*z);
+    }
+    sb_view_destroy(v);
+}
 int main(void) {
     pattern(); percent_and_columns(); explicit_and_implicit();
     cyclic_percent_rows(); fractional_gap(); minimum_height_fixed_tracks();
-    implicit_overflow_rollback();
+    implicit_overflow_rollback(); implicit_ranges();
     return 0;
 }

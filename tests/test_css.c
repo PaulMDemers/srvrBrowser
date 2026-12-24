@@ -2491,6 +2491,17 @@ int main(void) {
         assert(nodes[1].style.grid_row_count == 2 && nodes[1].style.grid_rows[0] == -10 &&
                nodes[1].style.grid_row_min[0] == -30 && nodes[1].style.grid_rows[1] == -192 &&
                nodes[1].style.grid_row_min[1] == -96);
+        nodes[1].inline_css = "grid:auto-flow minmax(1.25em, 3em) 2px / minmax(1em, 2em);font-size:10px;"
+                              "grid-auto-rows:minmax(1em,-2px);grid-auto-rows:minmax(1em,20px) bogus;"
+                              "grid-auto-columns:minmax(12.5%,1.5em);grid-auto-columns:minmax(2fr,3em)";
+        nodes[2].inline_css = "grid:inherit;font-size:20px";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_auto_row_count == 2 && nodes[1].style.grid_auto_rows[0] == -30 &&
+               nodes[1].style.grid_auto_rows[SB_GRID_COLUMNS] == SB_GRID_FRACTION - 800000 &&
+               nodes[1].style.grid_auto_rows[1] == -2 && nodes[1].style.grid_auto_rows[SB_GRID_COLUMNS + 1] == 0);
+        assert(nodes[2].style.grid_column_min[0] == -10 && nodes[2].style.grid_columns[0] == -20 &&
+               nodes[2].style.grid_auto_rows[0] == -30 && nodes[2].style.grid_auto_columns[0] == -15 &&
+               nodes[2].style.grid_auto_columns[SB_GRID_COLUMNS] == SB_GRID_PERCENT + 1250);
         nodes[1].inline_css = "grid-template:minmax(20%,10px)/repeat(2,minmax(1%,2px)) minmax(1px,2%);"
                               "grid-template-rows:minmax(1000.01%,1px);grid-template-columns:minmax(2px,1000.01%)";
         nodes[2].inline_css = "grid-template:inherit";

@@ -119,7 +119,8 @@ typedef struct {
     int32_t grid_columns[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
     int32_t grid_rows[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
     int32_t grid_column_min[SB_GRID_COLUMNS], grid_row_min[SB_GRID_COLUMNS]; /* 0 absent, zero, integer/fractional px, percent, or min-content */
-    int32_t grid_auto_rows[SB_GRID_COLUMNS], grid_auto_columns[SB_GRID_COLUMNS];
+    /* The second half holds the optional minimum of each implicit track. */
+    int32_t grid_auto_rows[2 * SB_GRID_COLUMNS], grid_auto_columns[2 * SB_GRID_COLUMNS];
     int32_t grid_row_start, grid_row_end, grid_column_start, grid_column_end;
     int row_gap;
     int order;

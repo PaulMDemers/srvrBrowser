@@ -10,6 +10,8 @@ static const char html[] = "<style>body{margin:0;background:white}"
     "grid-auto-rows:10px 20px;gap:2px;align-content:start;overflow:hidden;background:#eeeeee}"
     ".grid.keep{grid-template:none / none}"
     ".grid.changed{grid-auto-columns:40px;grid-auto-rows:15px 5px}"
+    ".grid.range{--rows:minmax(25%,10px) minmax(0,2em);font-size:10px;"
+    "grid-auto-rows:var(--rows);grid-auto-columns:minmax(75%,2em)}"
     ".grid.reset{grid:none / none;align-content:stretch}"
     "a{display:block}.a{background:#aa0000}.b{background:#0000aa}"
     ".c{background:#008800;width:70px}</style>"
@@ -19,6 +21,8 @@ static const char script[] =
     "let g=document.querySelector('#grid');"
     "function keep(){g.classList.add('keep');return g.classList.contains('keep');}"
     "function change(){g.classList.remove('keep');g.classList.add('changed');return g.classList.contains('changed');}"
+    "function range(){g.classList.add('range');return g.classList.contains('range');}"
+    "function clearRange(){g.classList.remove('range');return g.className==='grid';}"
     "function reset(){g.classList.remove('changed');g.classList.add('reset');return g.classList.contains('reset');}"
     "function restore(){g.classList.remove('reset');return g.className==='grid';}";
 static void stage(sb_script_realm *realm,const char *name) {
@@ -36,10 +40,10 @@ static void check(sb_view *v,int mode,int zoom,int scale) {
     struct desk_canvas canvas;
     assert(!desk_canvas_init_scaled(&canvas,pixels,width,height,stride,scale));
     assert(!sb_srvrui_paint(v,&canvas,(struct desk_rect){0,0,width,height},0));
-    int col=(mode==2 ? 40 : mode==3 ? 60 : 30)*zoom;
-    int row0=(mode==2 ? 15 : mode==3 ? 20 : 10)*zoom;
+    int col=(mode==2 ? 40 : mode==3 ? 60 : mode==4 ? 45 : 30)*zoom;
+    int row0=(mode==2 ? 15 : mode==3 ? 20 : mode==4 ? 16 : 10)*zoom;
     int row1=(mode==2 ? 5 : 20)*zoom;
-    int row2=(mode==2 ? 15 : mode==3 ? 20 : 10)*zoom;
+    int row2=(mode==2 ? 15 : mode==3 ? 20 : mode==4 ? 16 : 10)*zoom;
     int ys[]={0,row0+gap,row0+row1+2*gap};
     int hs[]={row0,row1,row2};
     const uint32_t colors[]={0xaa0000,0x0000aa,0x008800};
@@ -76,5 +80,7 @@ int main(void) {
     stage(realm,"change"); check(v,1,1,1); assert(sb_script_dom_flush(realm)==SB_SCRIPT_OK); all(v,2);
     stage(realm,"reset"); check(v,2,1,1); assert(sb_script_dom_flush(realm)==SB_SCRIPT_OK); all(v,3);
     stage(realm,"restore"); check(v,3,1,1); assert(sb_script_dom_flush(realm)==SB_SCRIPT_OK); all(v,0);
+    stage(realm,"range"); check(v,0,1,1); assert(sb_script_dom_flush(realm)==SB_SCRIPT_OK); all(v,4);
+    stage(realm,"clearRange"); check(v,4,1,1); assert(sb_script_dom_flush(realm)==SB_SCRIPT_OK); all(v,0);
     assert(sb_script_realm_destroy(realm)==SB_SCRIPT_OK); sb_view_destroy(v); return 0;
 }

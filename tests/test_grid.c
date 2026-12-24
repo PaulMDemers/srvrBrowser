@@ -202,7 +202,9 @@ static void justify_checks(void) {
                            "<div id=b style='background:#00aa00'>B</div></div>";
     v = sb_view_create(measure, NULL, NULL);
     assert(v && !sb_view_load_html(v, overflow, strlen(overflow)) && !sb_view_layout(v, 100));
-    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == 0 && fill(v, by_id(v, "b"), 0x00aa00)->x == 20);
+    /* End alignment keeps the final edge at 20px even when 35px of
+     * tracks and gap overflow the grid's starting edge. */
+    assert(fill(v, by_id(v, "a"), 0xaa0000)->x == -15 && fill(v, by_id(v, "b"), 0x00aa00)->x == 5);
     sb_view_destroy(v);
 }
 static void align_content_checks(void) {

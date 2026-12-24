@@ -2719,7 +2719,25 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     }
     return 0;
 }
-/* Nonnegative absolute or percentage track size, including signed zero. */
+/* Keep em/rem after the largest fr value and below percentage tags until
+ * the element's computed font is known. All three use four decimal places. */
+enum { GRID_EM = 32768 * SB_FLEX_ONE, GRID_REM = 2 * GRID_EM };
+_Static_assert(3 * GRID_EM < SB_GRID_PERCENT, "relative track tags overlap percentages");
+
+static void grid_relative(int32_t *tracks, int count, int font, int root) {
+    for (int i = 0; i < count; ++i) {
+        int value = tracks[i];
+        if (value < GRID_EM || value >= SB_GRID_PERCENT) continue;
+        int unit = value >= GRID_REM ? GRID_REM : GRID_EM;
+        int64_t length = (int64_t)(value - unit) * (unit == GRID_REM ? root : font);
+        if (length > 32767 * SB_FLEX_ONE) length = 32767 * SB_FLEX_ONE;
+        if (!length) tracks[i] = SB_GRID_ZERO;
+        else if (length % SB_FLEX_ONE == 0) tracks[i] = -(int)(length / SB_FLEX_ONE);
+        else tracks[i] = SB_GRID_FRACTION - (int)(length * SB_GRID_SCALE / SB_FLEX_ONE);
+    }
+}
+
+/* Nonnegative fixed track size, including signed zero. */
 static int grid_fixed_track(const char **cursor, int32_t *out) {
     const char *p = *cursor, *end;
     bool negative = *p == '-';
@@ -2738,9 +2756,12 @@ static int grid_fixed_track(const char **cursor, int32_t *out) {
             else if (num % den == 0) *out = -(int)(num / den);
             else *out = SB_GRID_FRACTION - (int)(num * SB_GRID_SCALE / den);
         } else {
-            int zero;
-            if (!flex_factor_end(p, &end, &zero) || zero) return 0;
-            *out = SB_GRID_ZERO;
+            int length;
+            if (!flex_factor_end(p, &end, &length) || (negative && length)) return 0;
+            if (css_word(&end, "em")) *out = GRID_EM + length;
+            else if (css_word(&end, "rem")) *out = GRID_REM + length;
+            else if (!length) *out = SB_GRID_ZERO;
+            else return 0;
             p = end;
         }
     }
@@ -2906,11 +2927,17 @@ static int grid_value(sb_arena *a, decl **first, int prop, const char *text, int
     return set_declaration(a, first, prop, count, imp, tracks);
 }
 /* Implicit patterns store intrinsic keywords directly alongside fixed sizes. */
-static int grid_auto_track(const char **cursor, int32_t *out) {
+static int grid_auto_track(const char **cursor, int32_t *out, int32_t *minimum) {
     const char *p = *cursor;
     if (css_word(&p, "min-content")) *out = SB_GRID_MIN_CONTENT;
     else if (css_word(&p, "max-content")) *out = SB_GRID_MAX_CONTENT;
-    else if (!grid_fixed_track(&p, out)) return 0;
+    else if (css_word(&p, "minmax")) {
+        p = *cursor;
+        if (!grid_track(&p, out, minimum) ||
+            *minimum == SB_GRID_AUTO || *minimum == SB_GRID_MIN_CONTENT || *minimum == SB_GRID_MAX_CONTENT ||
+            *out == SB_GRID_MIN_CONTENT || *out == SB_GRID_MAX_CONTENT ||
+            (*out >= 0 && *out < GRID_EM)) return 0;
+    } else if (!grid_fixed_track(&p, out)) return 0;
     if (*p && !ws(*p)) return 0;
     *cursor = p;
     return 1;
@@ -2928,7 +2955,7 @@ static int grid_auto_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS]
                 (!*auto_end || ws(*auto_end))) {
                 tracks[count] = SB_GRID_AUTO;
                 p = auto_end;
-            } else if (!grid_auto_track(&p, &tracks[count])) return 0;
+            } else if (!grid_auto_track(&p, &tracks[count], &tracks[count + SB_GRID_COLUMNS])) return 0;
             ++count;
             while (ws(*p)) ++p;
         }
@@ -2969,7 +2996,7 @@ static int grid_flow_arm(char *text, int32_t *tracks, int *count, int *dense_out
     *count = 0;
     while (*text) {
         char *word = text;
-        while (*text && !ws(*text)) ++text;
+        text = delimiter(text, " \t\n\r\f");
         if (*text) *text++ = 0;
         while (ws(*text)) ++text;
         if (eq_ascii(word, "auto-flow")) {
@@ -2985,7 +3012,7 @@ static int grid_flow_arm(char *text, int32_t *tracks, int *count, int *dense_out
                 have_auto = 1;
             } else {
                 const char *p = word;
-                if (!grid_auto_track(&p, &tracks[*count]) || *p) return 0;
+                if (!grid_auto_track(&p, &tracks[*count], &tracks[*count + SB_GRID_COLUMNS]) || *p) return 0;
                 ++*count;
             }
         }
@@ -7156,6 +7183,14 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             if (indent_raw != INDENT_INHERIT)
                 computed_indent(s, indent_raw, i ? root_font : s->font_size);
             int box_root = i ? root_font : s->font_size;
+            grid_relative(s->grid_columns, s->grid_count, s->font_size, box_root);
+            grid_relative(s->grid_column_min, s->grid_count, s->font_size, box_root);
+            grid_relative(s->grid_rows, s->grid_row_count, s->font_size, box_root);
+            grid_relative(s->grid_row_min, s->grid_row_count, s->font_size, box_root);
+            grid_relative(s->grid_auto_rows, s->grid_auto_row_count, s->font_size, box_root);
+            grid_relative(s->grid_auto_rows + SB_GRID_COLUMNS, s->grid_auto_row_count, s->font_size, box_root);
+            grid_relative(s->grid_auto_columns, s->grid_auto_column_count, s->font_size, box_root);
+            grid_relative(s->grid_auto_columns + SB_GRID_COLUMNS, s->grid_auto_column_count, s->font_size, box_root);
             s->width = box_relative(s->width, s->font_size, box_root, 1);
             s->min_width = box_relative(s->min_width, s->font_size, box_root, 1);
             s->max_width = box_relative(s->max_width, s->font_size, box_root, 1);

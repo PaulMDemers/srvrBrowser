@@ -54,7 +54,7 @@ static int selected(const char *classes) {
 }
 /* The implicit-track fixtures supply their own sizing rules. Reuse the
  * original support stylesheet and a one-em advance for Ahem. Select the
- * fixed and intrinsic cases, excluding implicit minmax() for now. */
+ * fixed, ranged and intrinsic cases. */
 typedef enum { EXPLICIT, IMPLICIT, AUTO_FLOW } fixture;
 static int run(const char *root, const char *path, fixture kind) {
     bool implicit = kind != EXPLICIT, flow = kind == AUTO_FLOW;
@@ -84,7 +84,7 @@ static int run(const char *root, const char *path, fixture kind) {
             const sb_node *grid = &v->doc.nodes[i];
             if (!grid->tag || strcmp(grid->tag, "div")) continue;
             if (implicit) {
-                if (!strstr(grid->classes, "grid gridAutoMinMaxContent") &&
+                if (!strstr(grid->classes, "grid gridAutoMinMax") &&
                     !strstr(grid->classes, "grid gridAutoFixedFixed")) continue;
             } else if (!selected(grid->classes)) continue;
             ++grids;
@@ -119,8 +119,8 @@ static int run(const char *root, const char *path, fixture kind) {
             assert(count == expected_count);
         }
         if (!implicit) assert(grids == 5 && items == 10);
-        else if (flow) assert(grids == 8 && items == 16);
-        else assert(grids == 2 && items == 2);
+        else if (flow) assert(grids == 12 && items == 24);
+        else assert(grids == 3 && items == 3);
     }
     sb_view_destroy(v);
     return errors;
@@ -131,6 +131,6 @@ int main(int argc, char **argv) {
     errors += run(argv[1], "css/css-grid/implicit-grids/grid-auto-columns-rows-resolution-001.html", IMPLICIT);
     errors += run(argv[1], "css/css-grid/implicit-grids/grid-auto-columns-rows-auto-flow-resolution-001.html", AUTO_FLOW);
     if (errors) fprintf(stderr, "%d WPT implicit-grid geometry mismatches\n", errors);
-    else puts("WPT implicit-grid subset: 15 grids, 28 items at 100% and 200%");
+    else puts("WPT implicit-grid subset: 20 grids, 37 items at 100% and 200%");
     return errors ? 1 : 0;
 }
