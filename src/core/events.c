@@ -113,9 +113,10 @@ int sb_view_required(const sb_view *v, size_t target) {
     return (n->field || n->checkbox || n->choice) && n->required;
 }
 
-int sb_view_value_missing(const sb_view *v, size_t target) {
-    if (!sb_view_required(v, target)) return 0;
-    const sb_node *n = &v->doc.nodes[target];
+static int document_value_missing(const sb_document *doc, size_t target) {
+    if (!doc || !target || target >= doc->count) return 0;
+    const sb_node *n = &doc->nodes[target];
+    if (!(n->field || n->checkbox || n->choice) || !n->required) return 0;
     if (n->disabled || n->readonly) return 0;
     if (n->field) return !n->field->data[0];
     if (n->checkbox) return !n->checked;
@@ -123,6 +124,9 @@ int sb_view_value_missing(const sb_view *v, size_t target) {
     if (choice->selected >= choice->count) return 1;
     return choice->selected == 0 && choice->options[0].value &&
            !choice->options[0].value[0];
+}
+int sb_view_value_missing(const sb_view *v, size_t target) {
+    return v ? document_value_missing(&v->doc, target) : 0;
 }
 
 /* Field values are valid UTF-8. Count supplementary scalars as two UTF-16
@@ -134,22 +138,35 @@ static int utf16_length(const char *text) {
     }
     return units;
 }
-static const sb_field *length_field(const sb_view *v, size_t target) {
-    if (!v || !target || target >= v->doc.count) return NULL;
-    const sb_node *n = &v->doc.nodes[target];
+static const sb_field *length_field(const sb_document *doc, size_t target) {
+    if (!doc || !target || target >= doc->count) return NULL;
+    const sb_node *n = &doc->nodes[target];
     return n->field && !n->disabled && !n->readonly && n->field->user_edited ? n->field : NULL;
 }
-int sb_view_value_too_short(const sb_view *v, size_t target) {
-    const sb_field *f = length_field(v, target);
+static int document_value_too_short(const sb_document *doc, size_t target) {
+    const sb_field *f = length_field(doc, target);
     return f && f->data[0] && f->min_length >= 0 && utf16_length(f->data) < f->min_length;
 }
-int sb_view_value_too_long(const sb_view *v, size_t target) {
-    const sb_field *f = length_field(v, target);
+static int document_value_too_long(const sb_document *doc, size_t target) {
+    const sb_field *f = length_field(doc, target);
     return f && f->max_length >= 0 && utf16_length(f->data) > f->max_length;
 }
+int sb_view_value_too_short(const sb_view *v, size_t target) {
+    return v ? document_value_too_short(&v->doc, target) : 0;
+}
+int sb_view_value_too_long(const sb_view *v, size_t target) {
+    return v ? document_value_too_long(&v->doc, target) : 0;
+}
 static bool value_invalid(const sb_view *v, size_t target) {
-    return sb_view_value_missing(v, target) || sb_view_value_too_short(v, target) ||
-           sb_view_value_too_long(v, target);
+    return sb_document_value_invalid(&v->doc, target);
+}
+
+/* Read represented live controls from a document, including query snapshots
+ * whose node array may differ from the view's published document. Eligibility
+ * and group aggregation are handled by the caller. */
+bool sb_document_value_invalid(const sb_document *doc, size_t target) {
+    return document_value_missing(doc, target) || document_value_too_short(doc, target) ||
+           document_value_too_long(doc, target);
 }
 
 /* Used by hosts which submit directly, without synthesizing view events. */

@@ -155,24 +155,39 @@ static int replacement(const sb_view *v, const sb_field *source, const char *tex
         *inserted = count;
     return 0;
 }
-static void commit(sb_view *v, sb_field *field, const sb_field *candidate) {
+static int commit(sb_view *v, sb_field *field, sb_field *candidate) {
     bool changed = strcmp(field->data, candidate->data) != 0;
+    if (changed) {
+        candidate->dirty = true;
+        candidate->user_edited = true;
+    }
+    if (changed && v->doc.has_validity) {
+        sb_control_transaction tx;
+        v->dispatching = true;
+        if (sb_field_begin(v, candidate, &tx)) {
+            v->dispatching = false;
+            return -1;
+        }
+        /* Input observes the new value and its style, even if the new
+         * style removes focus and causes a subsequent change event. */
+        v->composing = false;
+        sb_field_scroll(v);
+        sb_field_input(v);
+        sb_control_end(v, &tx, true);
+        return 0;
+    }
     *field = *candidate;
     v->composing = false;
     sb_field_scroll(v);
-    if (changed) {
-        field->dirty = true;
-        field->user_edited = true;
-        sb_field_input(v);
-    }
+    if (changed) sb_field_input(v);
+    return 0;
 }
 int sb_view_field_insert(sb_view *v, const char *text) {
     sb_field *f = focused_field(v), next;
     if (!f || sb_view_field_readonly(v, v->focused) || !text ||
         replacement(v, f, text, &next, NULL))
         return -1;
-    commit(v, f, &next);
-    return 0;
+    return commit(v, f, &next);
 }
 int sb_view_ax_set_text(sb_view *v, sb_ax_handle handle, const char *text) {
     sb_ax_node node;
@@ -185,8 +200,7 @@ int sb_view_ax_set_text(sb_view *v, sb_ax_handle handle, const char *text) {
     source.focus = field_length(field);
     if (replacement(v, &source, text, &candidate, NULL))
         return -1;
-    commit(v, field, &candidate);
-    return 0;
+    return commit(v, field, &candidate);
 }
 int sb_view_field_preedit(sb_view *v, const char *text) {
     sb_field *f = focused_field(v), next;
@@ -233,8 +247,7 @@ int sb_view_field_edit(sb_view *v, sb_field_action action, int extend) {
         sb_field candidate;
         if (replacement(v, &next, "", &candidate, NULL))
             return -1;
-        commit(v, f, &candidate);
-        return 0;
+        return commit(v, f, &candidate);
     }
     size_t at = f->focus;
     if (action == SB_FIELD_HOME)

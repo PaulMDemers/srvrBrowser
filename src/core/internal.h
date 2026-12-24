@@ -244,7 +244,7 @@ typedef struct {
     sb_node *nodes;
     size_t count, capacity;
     const char *title;
-    int has_media, has_checked;
+    int has_media, has_checked, has_validity;
 } sb_document;
 
 /* Class writes do not alter descendants, link destinations or cached control
@@ -424,11 +424,12 @@ typedef struct {
     size_t target;
     size_t old_anchor, old_focus;
     size_t old_selected;
-    bool choice, old_checked, old_has_checked, clear_selection, active;
+    bool choice, old_checked, old_has_checked, old_has_validity, clear_selection, active;
 } sb_control_transaction;
 
 int sb_checkbox_begin(sb_view *view, size_t target, sb_control_transaction *transaction);
 int sb_choice_begin(sb_view *view, size_t target, size_t selected, sb_control_transaction *transaction);
+int sb_field_begin(sb_view *view, sb_field *candidate, sb_control_transaction *transaction);
 void sb_control_end(sb_view *view, sb_control_transaction *transaction, bool commit);
 
 /* All allocation is zeroed, naturally aligned and released with the arena.
@@ -470,6 +471,7 @@ typedef struct {
 int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
                  const sb_selector_query *query, size_t *found);
 
+bool sb_document_value_invalid(const sb_document *doc, size_t target);
 int sb_style_document(sb_document *doc);
 int sb_style_for_viewport(sb_document *doc, int width, int zoom);
 int sb_build_layout(sb_layout *layout, const sb_document *doc);

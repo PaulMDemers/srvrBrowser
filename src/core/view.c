@@ -288,14 +288,14 @@ static void publish_layout(sb_view *v, sb_layout next, bool check_visibility) {
     if (next.width) ++v->reflows;
 }
 
-/* Install a candidate layout for the pre-activation click. Keep the old
- * styles and layout alive until default prevention is known. */
+/* Publish the candidate only after its style and layout succeed. A checkbox
+ * click may still be cancelled. Text edits and choices always commit. */
 static int control_state_begin(sb_view *v, size_t target, bool choice, size_t selected,
-                               sb_control_transaction *tx) {
+                               sb_field *edit, sb_control_transaction *tx) {
     *tx = (sb_control_transaction){.scratch = {.view = v}, .target = target, .choice = choice};
     tx->old_checked = v->doc.nodes[target].checked;
     if (choice) tx->old_selected = v->doc.nodes[target].choice->selected;
-    if (!v->doc.has_checked) {
+    if (!edit && !v->doc.has_checked && !v->doc.has_validity) {
         if (choice) v->doc.nodes[target].choice->selected = selected;
         else v->doc.nodes[target].checked = !tx->old_checked;
         return 0;
@@ -309,20 +309,23 @@ static int control_state_begin(sb_view *v, size_t target, bool choice, size_t se
     if (!shadow.nodes) goto fail;
     memcpy(shadow.nodes, v->doc.nodes, v->doc.count * sizeof(*shadow.nodes));
     sb_choice proposed;
-    if (choice) {
+    if (edit) shadow.nodes[target].field = edit;
+    else if (choice) {
         proposed = *shadow.nodes[target].choice;
         proposed.selected = selected;
         shadow.nodes[target].choice = &proposed;
     } else shadow.nodes[target].checked = !tx->old_checked;
     if (sb_style_for_viewport(&shadow, next.width, next.zoom) ||
         (next.width && prepare_layout(&next, &shadow)) || v->error) goto fail;
-    if (choice) shadow.nodes[target].choice = v->doc.nodes[target].choice;
+    if (edit) shadow.nodes[target].field = v->doc.nodes[target].field;
+    else if (choice) shadow.nodes[target].choice = v->doc.nodes[target].choice;
     tx->clear_selection = selection_hidden(v, &shadow) ||
         v->layout.text_length != next.text_length ||
         (next.text_length && memcmp(v->layout.plain_text, next.plain_text, next.text_length));
     tx->previous = v->layout;
     tx->old_nodes = shadow.nodes;
     tx->old_has_checked = v->doc.has_checked;
+    tx->old_has_validity = v->doc.has_validity;
     tx->old_anchor = v->anchor;
     tx->old_focus = v->focus;
     if (tx->clear_selection) v->anchor = v->focus = 0;
@@ -331,9 +334,11 @@ static int control_state_begin(sb_view *v, size_t target, bool choice, size_t se
         v->doc.nodes[i].style = shadow.nodes[i].style;
         shadow.nodes[i].style = old;
     }
-    if (choice) v->doc.nodes[target].choice->selected = selected;
+    if (edit) *v->doc.nodes[target].field = *edit;
+    else if (choice) v->doc.nodes[target].choice->selected = selected;
     else v->doc.nodes[target].checked = !tx->old_checked;
     v->doc.has_checked = shadow.has_checked;
+    v->doc.has_validity = shadow.has_validity;
     v->layout = next;
     tx->active = true;
     return 0;
@@ -344,11 +349,15 @@ fail:
 }
 
 int sb_checkbox_begin(sb_view *v, size_t target, sb_control_transaction *tx) {
-    return control_state_begin(v, target, false, 0, tx);
+    return control_state_begin(v, target, false, 0, NULL, tx);
 }
 
 int sb_choice_begin(sb_view *v, size_t target, size_t selected, sb_control_transaction *tx) {
-    return control_state_begin(v, target, true, selected, tx);
+    return control_state_begin(v, target, true, selected, NULL, tx);
+}
+
+int sb_field_begin(sb_view *v, sb_field *candidate, sb_control_transaction *tx) {
+    return control_state_begin(v, v->focused, false, 0, candidate, tx);
 }
 
 void sb_control_end(sb_view *v, sb_control_transaction *tx, bool commit) {
@@ -368,6 +377,7 @@ void sb_control_end(sb_view *v, sb_control_transaction *tx, bool commit) {
         if (tx->choice) v->doc.nodes[tx->target].choice->selected = tx->old_selected;
         else v->doc.nodes[tx->target].checked = tx->old_checked;
         v->doc.has_checked = tx->old_has_checked;
+        v->doc.has_validity = tx->old_has_validity;
         if (tx->clear_selection) {
             v->anchor = tx->old_anchor;
             v->focus = tx->old_focus;
@@ -477,6 +487,7 @@ int sb_document_update_many(sb_view *v, const sb_document_change *changes, size_
     memcpy(v->doc.nodes, shadow.nodes, v->doc.count * sizeof(*shadow.nodes));
     v->doc.has_media = shadow.has_media;
     v->doc.has_checked = shadow.has_checked;
+    v->doc.has_validity = shadow.has_validity;
     sb_release(&scratch);
     sb_arena previous = v->replacements;
     v->replacements = replacements;
@@ -521,9 +532,11 @@ static int reflow(sb_view *v, int width, int zoom) {
     }
     if (prepare_layout(&next, document) || v->error) goto fail;
     bool check_visibility = document == &shadow;
-    if (check_visibility)
+    if (check_visibility) {
         for (size_t i = 0; i < v->doc.count; i++) v->doc.nodes[i].style = shadow.nodes[i].style;
-    if (check_visibility) v->doc.has_checked = shadow.has_checked;
+        v->doc.has_checked = shadow.has_checked;
+        v->doc.has_validity = shadow.has_validity;
+    }
     sb_release(&scratch);
     publish_layout(v, next, check_visibility);
     return 0;

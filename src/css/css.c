@@ -29,7 +29,7 @@ enum {
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
-    TERM_CHECKED, TERM_DEFAULT, TERM_INDETERMINATE,
+    TERM_CHECKED, TERM_DEFAULT, TERM_INDETERMINATE, TERM_VALID, TERM_INVALID,
     TERM_READ_ONLY, TERM_READ_WRITE, TERM_DEFINED,
     TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
@@ -3393,6 +3393,16 @@ static bool selector_has_checked(const selector *sel) {
     }
     return false;
 }
+static bool selector_has_validity(const selector *sel) {
+    for (int i = 0; i < sel->term_count; ++i) {
+        const term *t = &sel->terms[i];
+        if (t->kind == TERM_VALID || t->kind == TERM_INVALID) return true;
+        if (list_kind(t->kind))
+            for (const logical_branch *b = t->list->branches; b; b = b->next)
+                if (selector_has_validity(&b->sel)) return true;
+    }
+    return false;
+}
 static relation_kind combinator(char c) {
     return c == '>' ? REL_CHILD : c == '+' ? REL_ADJACENT :
            c == '~' ? REL_SUBSEQUENT : REL_DESCENDANT;
@@ -3558,6 +3568,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     {"checked", TERM_CHECKED},
                     {"default", TERM_DEFAULT},
                     {"indeterminate", TERM_INDETERMINATE},
+                    {"valid", TERM_VALID}, {"invalid", TERM_INVALID},
                     {"required", TERM_REQUIRED}, {"optional", TERM_OPTIONAL},
                     {"read-only", TERM_READ_ONLY}, {"read-write", TERM_READ_WRITE},
                     {"defined", TERM_DEFINED},
@@ -3856,8 +3867,10 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         int selector_count = parse_group(a, prelude, selectors, false);
         if (selector_count < 0) return -1;
         if (selector_count) {
-            for (int j = 0; j < selector_count; ++j)
+            for (int j = 0; j < selector_count; ++j) {
                 if (selector_has_checked(&selectors[j])) doc->has_checked = 1;
+                if (selector_has_validity(&selectors[j])) doc->has_validity = 1;
+            }
             comments(open + 1);
             decl *ds = declarations(a, open + 1, &failed);
             if (failed)
@@ -4064,6 +4077,7 @@ typedef struct {
     const unsigned char *structure;
     const unsigned char *defaults;
     const unsigned char *indeterminate;
+    const unsigned char *validity; /* 0 excluded, 1 valid, 2 invalid */
     const sb_css_position *positions;
     const sb_document *doc;
     size_t scope, count;
@@ -4240,7 +4254,7 @@ static int selector_form_owner(sb_document *doc, const sb_node *n, sb_arena *scr
                                sb_view *view, sb_style_budget *budget, default_id **ids,
                                size_t *id_count, size_t *form) {
     const char *explicit_owner = NULL;
-    if (n->form_override) {
+    if (n->form_override || (n->tag && !strcmp(n->tag, "textarea"))) {
         for (const sb_attr *a = n->attributes; a; a = a->next) {
             if (budget && style_charge(view, budget)) return -1;
             if (!strcmp(a->name, "form")) { explicit_owner = a->value; break; }
@@ -4265,7 +4279,7 @@ static int selector_form_owner(sb_document *doc, const sb_node *n, sb_arena *scr
     return 0;
 }
 
-typedef struct { const char *name; size_t node, form; bool checked; } radio_entry;
+typedef struct { const char *name; size_t node, form; bool checked, required; } radio_entry;
 
 static int radio_compare(sb_view *view, sb_style_budget *budget,
                          const radio_entry *a, const radio_entry *b, int *out) {
@@ -4333,6 +4347,67 @@ static int disabled_state(sb_view *view, sb_style_budget *budget, const selector
         branch = parent;
     }
     return 0;
+}
+
+/* Return 0 for a barred/non-control element, 1 for valid and 2 for invalid.
+ * The radio group result is prepared once for the whole selector evaluation. */
+static int validity_control(sb_view *view, sb_style_budget *budget, const selector_state *state,
+                            const unsigned char *radio_missing, size_t index) {
+    const sb_document *doc = state->doc;
+    const sb_node *node = &doc->nodes[index];
+    const char *tag = node->tag;
+    if (!tag || (strcmp(tag, "input") && strcmp(tag, "button") &&
+                 strcmp(tag, "select") && strcmp(tag, "textarea"))) return 0;
+    int disabled = disabled_state(view, budget, state, index);
+    if (disabled < 0) return -1;
+    if (disabled) return 0;
+    for (size_t ancestor = node->parent; ancestor; ancestor = doc->nodes[ancestor].parent) {
+        if (budget && style_charge(view, budget)) return -1;
+        const char *parent_tag = doc->nodes[ancestor].tag;
+        if (parent_tag && !strcmp(parent_tag, "datalist")) return 0;
+    }
+    bool input = !strcmp(tag, "input"), textarea = !strcmp(tag, "textarea");
+    const char *type = node->type;
+    if (input && type && (eq_ascii(type, "hidden") || eq_ascii(type, "button") ||
+                          eq_ascii(type, "reset") || eq_ascii(type, "image"))) return 0;
+    if (!strcmp(tag, "button") && type && (eq_ascii(type, "button") || eq_ascii(type, "reset"))) return 0;
+    bool required = node->required, readonly = node->readonly;
+    if (textarea) {
+        for (const sb_attr *a = node->attributes; a; a = a->next) {
+            if (budget && style_charge(view, budget)) return -1;
+            if (!strcmp(a->name, "required")) required = true;
+            if (!strcmp(a->name, "readonly")) readonly = true;
+        }
+    }
+    if ((input || textarea) && readonly) return 0;
+    if (input && type && eq_ascii(type, "radio"))
+        return radio_missing && radio_missing[index] ? 2 : 1;
+    if (textarea && required) {
+        for (size_t child = node->first; child; child = doc->nodes[child].next) {
+            if (budget && style_charge(view, budget)) return -1;
+            const sb_node *text = &doc->nodes[child];
+            if (!text->tag && text->text && *text->text) return 1;
+        }
+        return 2;
+    }
+    if (node->choice && required) {
+        const sb_choice *choice = node->choice;
+        if (choice->selected >= choice->count) return 2;
+        bool single = !node->multiple && (!node->select_size || strtol(node->select_size, NULL, 10) <= 1);
+        if (single && choice->selected == 0 && choice->options[0].value && !choice->options[0].value[0]) return 2;
+        return 1;
+    }
+    if (node->field && budget)
+        for (size_t i = 0; node->field->data[i]; ++i)
+            if (!(i % 64) && style_charge(view, budget)) return -1;
+    if (sb_document_value_invalid(doc, index)) return 2;
+    /* Other input types retain their initial value even when the host does
+     * not yet provide an editing model. */
+    if (input && !node->field && !node->checkbox && required &&
+        (!type || (!eq_ascii(type, "range") && !eq_ascii(type, "color") &&
+                   !eq_ascii(type, "submit"))) &&
+        (!node->value || !*node->value)) return 2;
+    return 1;
 }
 
 /* Buttons and input types for which HTML ignores required still match
@@ -4455,6 +4530,9 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_CHECKED: matched = checked_state(view, budget, state, index); break;
         case TERM_DEFAULT: matched = default_state(view, budget, state, index); break;
         case TERM_INDETERMINATE: matched = indeterminate_state(view, budget, state, index); break;
+        case TERM_VALID: case TERM_INVALID:
+            matched = state->validity && state->validity[index] == (t->kind == TERM_VALID ? 1 : 2);
+            break;
         case TERM_ENABLED: case TERM_DISABLED: {
             int disabled = disabled_state(view, budget, state, index);
             if (disabled < 0) return -1;
@@ -4648,7 +4726,7 @@ static int relative_selector(sb_document *doc, const selector *sel, unsigned cha
 }
 
 enum { NEED_STRUCTURE = 1, NEED_POSITIONS = 2, NEED_TYPES = 4, NEED_FORWARD = 8,
-       NEED_DEFAULT = 16, NEED_INDETERMINATE = 32 };
+       NEED_DEFAULT = 16, NEED_INDETERMINATE = 32, NEED_VALIDITY = 64 };
 static int selector_needs(const selector *sel) {
     int needs = sel->uses_siblings ? NEED_FORWARD : 0;
     for (int j = 0; j < sel->term_count; ++j) {
@@ -4665,6 +4743,8 @@ static int selector_needs(const selector *sel) {
             needs |= NEED_DEFAULT;
         else if (kind == TERM_INDETERMINATE)
             needs |= NEED_INDETERMINATE;
+        else if (kind == TERM_VALID || kind == TERM_INVALID)
+            needs |= NEED_VALIDITY;
         else if (kind == TERM_FIRST_OF_TYPE || kind == TERM_LAST_OF_TYPE ||
                  kind == TERM_ONLY_OF_TYPE || kind == TERM_NTH_OF_TYPE || kind == TERM_NTH_LAST_OF_TYPE)
             needs |= NEED_TYPES | NEED_POSITIONS;
@@ -5620,6 +5700,7 @@ static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
     rule *r;
     size_t i;
     unsigned char *structure = NULL;
+    unsigned char *radio_missing = NULL;
     sb_css_position *positions = NULL;
     default_id *ids = NULL;
     size_t id_count = 0;
@@ -5645,7 +5726,7 @@ static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
         } while (node);
         state->defaults = defaults;
     }
-    if ((needs & NEED_INDETERMINATE) && doc->count) {
+    if ((needs & (NEED_INDETERMINATE | NEED_VALIDITY)) && doc->count) {
         size_t radio_count = 0;
         for (size_t node = 0; node < doc->count; ++node) {
             if (budget && style_charge(view, budget)) return -1;
@@ -5656,10 +5737,12 @@ static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
             return sb_fail(view, "radio selector limit exceeded");
         if (radio_count) {
             unsigned char *indeterminate = sb_alloc(scratch, doc->count);
+            if (needs & NEED_VALIDITY) radio_missing = sb_alloc(scratch, doc->count);
             radio_entry *radios = sb_alloc(scratch, radio_count * sizeof(*radios));
             radio_entry *work = sb_alloc(scratch, radio_count * sizeof(*work));
-            if (!indeterminate || !radios || !work) return -1;
+            if (!indeterminate || ((needs & NEED_VALIDITY) && !radio_missing) || !radios || !work) return -1;
             memset(indeterminate, 0, doc->count);
+            if (radio_missing) memset(radio_missing, 0, doc->count);
             size_t count = 0;
             for (size_t node = 0; node < doc->count; ++node) {
                 if (budget && style_charge(view, budget)) return -1;
@@ -5670,10 +5753,14 @@ static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
                     if (budget && style_charge(view, budget)) return -1;
                     if (!strcmp(a->name, "name")) { name = a->value; break; }
                 }
-                if (!name || !*name) { indeterminate[node] = !n->checked; continue; }
+                if (!name || !*name) {
+                    indeterminate[node] = !n->checked;
+                    if (radio_missing) radio_missing[node] = n->required && !n->checked;
+                    continue;
+                }
                 size_t form = 0;
                 if (selector_form_owner(doc, n, scratch, view, budget, &ids, &id_count, &form)) return -1;
-                radios[count++] = (radio_entry){name, node, form, n->checked};
+                radios[count++] = (radio_entry){name, node, form, n->checked, n->required};
             }
             for (size_t width = 1; width < count;) {
                 for (size_t lo = 0; lo < count;) {
@@ -5696,18 +5783,51 @@ static int prepare_selectors(sb_document *doc, rule *rules, sb_arena *scratch,
             for (size_t start = 0; start < count;) {
                 size_t end = start + 1;
                 bool checked = radios[start].checked;
+                bool required = radios[start].required;
                 while (end < count) {
                     int cmp;
                     if (radio_compare(view, budget, &radios[start], &radios[end], &cmp)) return -1;
                     if (cmp) break;
-                    checked |= radios[end++].checked;
+                    checked |= radios[end].checked;
+                    required |= radios[end++].required;
                 }
                 if (!checked)
-                    for (size_t i = start; i < end; ++i) indeterminate[radios[i].node] = 1;
+                    for (size_t i = start; i < end; ++i) {
+                        indeterminate[radios[i].node] = 1;
+                        if (radio_missing && required) radio_missing[radios[i].node] = 1;
+                    }
                 start = end;
             }
             state->indeterminate = indeterminate;
         }
+    }
+    if ((needs & NEED_VALIDITY) && doc->count) {
+        unsigned char *validity = sb_alloc(scratch, doc->count);
+        if (!validity) return -1;
+        memset(validity, 0, doc->count);
+        for (size_t node = 1; node < doc->count; ++node) {
+            if (budget && style_charge(view, budget)) return -1;
+            const char *tag = doc->nodes[node].tag;
+            if (tag && (!strcmp(tag, "form") || !strcmp(tag, "fieldset"))) validity[node] = 1;
+        }
+        for (size_t node = 1; node < doc->count; ++node) {
+            if (budget && style_charge(view, budget)) return -1;
+            int result = validity_control(view, budget, state, radio_missing, node);
+            if (result < 0) return -1;
+            if (!result) continue;
+            validity[node] = (unsigned char)result;
+            if (result != 2) continue;
+            size_t form = 0;
+            if (selector_form_owner(doc, &doc->nodes[node], scratch, view, budget,
+                                    &ids, &id_count, &form)) return -1;
+            if (form && form < doc->count) validity[form] = 2;
+            for (size_t parent = doc->nodes[node].parent; parent; parent = doc->nodes[parent].parent) {
+                if (budget && style_charge(view, budget)) return -1;
+                const char *tag = doc->nodes[parent].tag;
+                if (tag && !strcmp(tag, "fieldset")) validity[parent] = 2;
+            }
+        }
+        state->validity = validity;
     }
     if ((needs & NEED_STRUCTURE) && doc->count) {
         structure = sb_alloc(scratch, doc->count);
@@ -5878,6 +5998,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     selector_state state = {0};
     doc->has_media = 0;
     doc->has_checked = 0;
+    doc->has_validity = 0;
     for (i = 0; i < doc->count; i++) {
         sb_node *n = &doc->nodes[i];
         char *sheet;
