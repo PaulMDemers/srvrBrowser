@@ -28,7 +28,8 @@ enum {
     TERM_TYPE = 1, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
-    TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
+    TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
+    TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
 };
 typedef enum { ATTR_PRESENT, ATTR_EQUAL, ATTR_WORD, ATTR_DASH, ATTR_PREFIX, ATTR_SUFFIX, ATTR_SUBSTRING } attr_op;
@@ -3277,6 +3278,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                 static const struct { const char *name; unsigned char kind; } pseudos[] = {
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED}, {"lang", TERM_LANG},
                     {"enabled", TERM_ENABLED}, {"disabled", TERM_DISABLED},
+                    {"required", TERM_REQUIRED}, {"optional", TERM_OPTIONAL},
                     {"is", TERM_IS}, {"where", TERM_WHERE}, {"not", TERM_NOT},
                     {"has", TERM_HAS},
                     {"root", TERM_ROOT}, {"scope", TERM_SCOPE},
@@ -3841,6 +3843,28 @@ static int disabled_state(sb_view *view, sb_style_budget *budget, const selector
     return 0;
 }
 
+/* Buttons and input types for which HTML ignores required still match
+ * :optional. A textarea retains its attributes even though it is not yet an
+ * editable host control. */
+static int required_state(sb_view *view, sb_style_budget *budget, const sb_node *node) {
+    const char *tag = node->tag;
+    if (!strcmp(tag, "button")) return 0;
+    if (!strcmp(tag, "input")) {
+        const char *type = node->type;
+        if (type && (eq_ascii(type, "hidden") || eq_ascii(type, "button") || eq_ascii(type, "submit") ||
+                     eq_ascii(type, "reset") || eq_ascii(type, "image") || eq_ascii(type, "range") ||
+                     eq_ascii(type, "color"))) return 0;
+        return node->required ? 1 : 0;
+    }
+    if (!strcmp(tag, "select")) return node->required ? 1 : 0;
+    if (strcmp(tag, "textarea")) return 2; /* Neither state applies. */
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (budget && style_charge(view, budget)) return -1;
+        if (!strcmp(a->name, "required")) return 1;
+    }
+    return 0;
+}
+
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
                             size_t index, const selector_state *state, const selector *sel, int part) {
     sb_node staged;
@@ -3877,6 +3901,12 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
             int disabled = disabled_state(view, budget, state, index);
             if (disabled < 0) return -1;
             matched = disabled != 2 && (t->kind == TERM_DISABLED ? disabled : !disabled);
+            break;
+        }
+        case TERM_REQUIRED: case TERM_OPTIONAL: {
+            int required = required_state(view, budget, node);
+            if (required < 0) return -1;
+            matched = required != 2 && (t->kind == TERM_REQUIRED ? required : !required);
             break;
         }
         /* Treat all hyperlinks as unvisited, independent of host history. */

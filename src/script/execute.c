@@ -401,10 +401,10 @@ static bool execute(program *p) {
                 if (!source->initialized || !cursor->initialized || cursor->value.kind != SB_SCRIPT_NUMBER)
                     return js_fail(&p->s, SB_SCRIPT_INVALID, code->offset, "invalid iterator");
                 bool has; js_value value;
-                if (!js_iteration_next(p, source->value, (uint32_t)cursor->value.number,
-                                             code->offset, &has, &value)) return false;
+                uint32_t index = (uint32_t)cursor->value.number;
+                if (!js_iteration_next(p, source->value, &index, code->offset, &has, &value)) return false;
                 if (!has) { f->pc = code->for_of.target; break; }
-                cursor->value.number += 1;
+                cursor->value.number = index;
                 if (binding->initialized) js_release(p, binding->value);
                 binding->value = value;
                 binding->initialized = true;

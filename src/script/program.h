@@ -139,7 +139,7 @@ void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
 bool js_new_array(program *p, size_t offset, js_value *out);
 bool js_is_array(js_value value);
-bool js_iteration_next(program *p, js_value source, uint32_t index, size_t offset, bool *has, js_value *out);
+bool js_iteration_next(program *p, js_value source, uint32_t *index, size_t offset, bool *has, js_value *out);
 bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset);

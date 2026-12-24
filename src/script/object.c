@@ -328,22 +328,45 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bo
     return ok;
 }
 
-bool js_iteration_next(program *p, js_value source, uint32_t index,
+bool js_iteration_next(program *p, js_value source, uint32_t *index,
                        size_t offset, bool *has, js_value *out) {
-    if (js_is_array(source)) {
-        *has = index < source.object->array_length;
+    if (source.kind == SB_SCRIPT_STRING) {
+        const js_string *text = source.string;
+        if (text->length > UINT32_MAX)
+            return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long to iterate");
+        *has = *index < text->length;
         if (!*has) return true;
-        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = index};
-        return js_read_computed(p, offset, source, key, false, out);
+        uint16_t units[2] = {text->units[*index], 0};
+        size_t count = 1;
+        if (units[0] >= 0xd800 && units[0] <= 0xdbff && (size_t)*index + 1 < text->length) {
+            uint16_t next = text->units[(size_t)*index + 1];
+            if (next >= 0xdc00 && next <= 0xdfff) { units[1] = next; count = 2; }
+        }
+        js_string *value = js_create_string(p, count, offset);
+        if (!value) return false;
+        memcpy(value->units, units, count * sizeof(*units));
+        *index += (uint32_t)count;
+        *out = (js_value){.kind = SB_SCRIPT_STRING, .string = value};
+        return true;
+    }
+    if (js_is_array(source)) {
+        *has = *index < source.object->array_length;
+        if (!*has) return true;
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = *index};
+        if (!js_read_computed(p, offset, source, key, false, out)) return false;
+        ++*index;
+        return true;
     }
     size_t id = js_host_id(source);
     if (!id || !p->host.iterable_length || !p->host.read_index)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported iterable");
     uint32_t length;
     if (!p->host.iterable_length(p, source, offset, &length)) return false;
-    *has = index < length;
+    *has = *index < length;
     if (!*has) return true;
-    return p->host.read_index(p, offset, id, source, index, out);
+    if (!p->host.read_index(p, offset, id, source, *index, out)) return false;
+    ++*index;
+    return true;
 }
 
 bool js_write_computed(program *p, size_t offset, js_value base, js_value key, js_value value) {
