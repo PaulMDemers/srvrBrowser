@@ -174,7 +174,31 @@ static void flexible(void) {
     sb_view_destroy(v);
 }
 
+/* Logical and physical sizes share a cascade slot in horizontal flow. */
+static void logical_sizes(void) {
+    const char html[] =
+        "<style>body{margin:0}div{background:green}"
+        "#a{width:60px;inline-size:50%;block-size:40px;height:30px}"
+        "#b{inline-size:100%;max-inline-size:90px;block-size:10px;min-block-size:22px}"
+        "#c{inline-size:40px;min-inline-size:74px;aspect-ratio:2;max-block-size:28px}"
+        "#d{width:24px!important;inline-size:44px;block-size:var(--h,12px)}"
+        "#e{inline-size:calc(50% - 4px);aspect-ratio:2}</style>"
+        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v,100*z) && !sb_view_layout(v,200*z));
+        dimensions(v,"a",100,30,z);
+        dimensions(v,"b",90,22,z);
+        dimensions(v,"c",74,28,z);
+        dimensions(v,"d",24,12,z);
+        dimensions(v,"e",96,48,z);
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    logical_sizes();
     flexible();
     intrinsic();
     sizing();

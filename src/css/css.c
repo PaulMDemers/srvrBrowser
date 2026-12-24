@@ -1567,6 +1567,14 @@ static int property(const char *s) {
                  {"text-align-last", TEXT_ALIGN_LAST},
                  {"vertical-align", VERTICAL_ALIGN},
                  {"text-indent", TEXT_INDENT},
+                 /* The supported horizontal writing mode maps logical and
+                  * physical sizes to the same cascade slots. */
+                 {"inline-size", WIDTH},
+                 {"min-inline-size", MIN_WIDTH},
+                 {"max-inline-size", MAX_WIDTH},
+                 {"block-size", HEIGHT},
+                 {"min-block-size", MIN_HEIGHT},
+                 {"max-block-size", MAX_HEIGHT},
                  {"width", WIDTH},
                  {"min-width", MIN_WIDTH},
                  {"max-width", MAX_WIDTH},
