@@ -3292,15 +3292,12 @@ static bool grid_auto_floor(int track, int minimum) {
     return minimum == SB_GRID_AUTO || (!minimum && flexible_track(track));
 }
 
-/* Keep a fractional track's share as a CSS pixel value, accumulating
- * shares before truncating a line to 1/64px. Keep the checked integer
- * allocation authoritative if float precision cannot represent that
- * resolution or would move the already snapped line. */
-static int8_t grid_line_offset(int64_t ticks, int64_t snapped, int64_t allocated, double shares) {
+/* Keep the checked integer allocation authoritative if the flexible
+ * track shares lose more than one subpixel or move a snapped line. */
+static int8_t grid_line_offset(int64_t ticks, int64_t snapped, int64_t allocated, int64_t shares) {
     int64_t units = ticks / (GRID_UNITS / 64);
     if (allocated) {
-        double edge = (ticks - allocated) / (double)(GRID_UNITS / 64) + shares * 64;
-        int64_t candidate = (int64_t)edge;
+        int64_t candidate = (ticks - allocated) / (GRID_UNITS / 64) + shares;
         if (candidate >= units - 1 && candidate <= units + 1 && (candidate + 32) / 64 == snapped)
             units = candidate;
     }
@@ -3448,7 +3445,12 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
     int scale = partial ? SB_FLEX_ONE : 1;
     int64_t spare = partial ? remaining * (SB_FLEX_ONE - (int)total) : total ? 0 : remaining;
     int64_t cursor = 0, previous = 0, stretched = 0;
-    double shares = 0;
+    /* Resolve one common fr size in 1/64px units. Carry the leftover
+     * fractional part into each successive unfrozen track, including
+     * across changes in weight. This keeps adjacent line edges shared. */
+    float per_fr = total ? (float)((double)remaining / (GRID_UNITS / 64) * SB_FLEX_ONE / total) : 0;
+    float carry = 0;
+    int64_t shares = 0;
     int auto_count = 0;
     for (int i = 0; i < length; ++i) {
         int track = i - axis->leading;
@@ -3475,7 +3477,7 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             stretched = through;
         }
         int64_t before = previous;
-        double prior_shares = shares;
+        int64_t prior_shares = shares;
         if (explicit_track && flexible_track(value) && !(frozen & (1u << track))) {
             if (partial) size = remaining * value;
             else {
@@ -3483,7 +3485,10 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
                 prefix += (unsigned)value;
                 int64_t through = (int64_t)weighted_share(remaining, prefix, total, &rest);
                 size = through - previous;
-                shares += (float)((double)remaining * value / total / GRID_UNITS);
+                float share = per_fr * ((float)value / SB_FLEX_ONE) + carry;
+                int64_t whole = (int64_t)share;
+                shares += whole;
+                carry = share - whole;
                 previous = through;
             }
         }

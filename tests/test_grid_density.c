@@ -160,7 +160,29 @@ static void check(int mode, int zoom, int density) {
     free(partial); free(translated); free(full); sb_view_destroy(view);
     printf("mode=%d zoom=%d density=%d: pixels, scroll, damage and hits pass\n",mode,zoom,density);
 }
+/* The weighted tracks share one fr unit. At 200% zoom, the centered
+ * item's final y edge is 197.75, landing at physical pixel 396 on 2x. */
+static void weighted_tracks(void) {
+    const char html[] = "<style>body{margin:0}.g{display:grid;width:97px;height:103px;"
+        "grid-template-columns:1fr 7fr 2fr;grid-template-rows:1fr 7fr 2fr;background:red}"
+        ".a{grid-column:3;grid-row:3;width:60%;height:60%;justify-self:center;"
+        "align-self:center;background:green}</style><div class=g><div class=a></div></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)));
+    assert(!sb_view_set_zoom(v, 200) && !sb_view_layout(v, 194));
+    uint32_t *pixels = malloc(388 * 412 * sizeof *pixels);
+    struct desk_canvas canvas;
+    assert(pixels && !desk_canvas_init_scaled(&canvas, pixels, 194, 206, 388, 2));
+    assert(!sb_srvrui_paint(v, &canvas, canvas.clip, 0));
+    for (int y = 0; y < 412; ++y) for (int x = 0; x < 388; ++x) {
+        bool green = x >= 326 && x < 372 && y >= 346 && y < 396;
+        assert(pixels[y * 388 + x] == (green ? 0x008000 : 0xff0000));
+    }
+    free(pixels);
+    sb_view_destroy(v);
+}
 int main(void) {
+    weighted_tracks();
     for(int mode=0;mode<3;++mode) for(int z=1;z<=2;++z) for(int d=1;d<=2;++d) check(mode,z,d);
     return 0;
 }
