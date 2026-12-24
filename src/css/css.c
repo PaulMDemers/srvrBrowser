@@ -3959,30 +3959,186 @@ static int media_feature(const char **cursor, int width, int zoom, int *matched)
     *cursor = p;
     return 1;
 }
-static int media_alternative(char *text, int width, int zoom) {
-    const char *p = text;
+/* Unknown features remain unknown under negation; true OR unknown and
+ * false AND unknown are the only combinations that resolve them. */
+typedef enum { MEDIA_UNKNOWN = -1, MEDIA_FALSE = 0, MEDIA_TRUE = 1 } media_truth;
+enum { MEDIA_CONDITION_DEPTH = 16 };
+static media_truth media_not(media_truth value) {
+    return value == MEDIA_UNKNOWN ? MEDIA_UNKNOWN : value == MEDIA_TRUE ? MEDIA_FALSE : MEDIA_TRUE;
+}
+static media_truth media_and(media_truth a, media_truth b) {
+    return a == MEDIA_FALSE || b == MEDIA_FALSE ? MEDIA_FALSE :
+           a == MEDIA_UNKNOWN || b == MEDIA_UNKNOWN ? MEDIA_UNKNOWN : MEDIA_TRUE;
+}
+static media_truth media_or(media_truth a, media_truth b) {
+    return a == MEDIA_TRUE || b == MEDIA_TRUE ? MEDIA_TRUE :
+           a == MEDIA_UNKNOWN || b == MEDIA_UNKNOWN ? MEDIA_UNKNOWN : MEDIA_FALSE;
+}
+static bool media_function_start(const char *p) {
+    if (!*p || !ident_start(p, p[1] ? 2 : 1)) return false;
+    while (ident(*p)) ++p;
+    return *p == '(';
+}
+/* A general-enclosed block must be balanced; unmatched closing brackets do
+ * not become unknown values that could be rescued by a true OR operand. */
+static int media_general_end(const char **cursor) {
+    const char *p = *cursor;
+    char closes[MEDIA_CONDITION_DEPTH + 1];
+    size_t depth = 0;
+    if (*p++ != '(') return 0;
+    closes[depth++] = ')';
+    char quote = 0;
+    while (*p) {
+        char c = *p++;
+        if (c == '\\') {
+            if (!*p) return 0;
+            ++p;
+            continue;
+        }
+        if (quote) {
+            if (c == quote) quote = 0;
+            else if (c == '\n' || c == '\r' || c == '\f') return 0;
+            continue;
+        }
+        if (c == '\'' || c == '"') { quote = c; continue; }
+        if (c == '(' || c == '[' || c == '{') {
+            if (depth == sizeof closes) return -1;
+            closes[depth++] = c == '(' ? ')' : c == '[' ? ']' : '}';
+        } else if (c == ')' || c == ']' || c == '}') {
+            if (!depth || closes[depth - 1] != c) return 0;
+            if (!--depth) { *cursor = p; return 1; }
+        }
+    }
+    return 0;
+}
+static int media_condition(const char **cursor, int width, int zoom, int depth,
+                           bool allow_or, media_truth *out);
+static int media_operand(const char **cursor, int width, int zoom, int depth, media_truth *out) {
+    if (depth > MEDIA_CONDITION_DEPTH) return -1;
+    const char *p = *cursor, *next = p;
+    int matched;
+    if (*p == '(' && media_feature(&next, width, zoom, &matched)) {
+        *out = matched ? MEDIA_TRUE : MEDIA_FALSE;
+        *cursor = next;
+        return 1;
+    }
+    if (*p == '(') {
+        next = p + 1;
+        media_truth nested;
+        int status = media_condition(&next, width, zoom, depth + 1, true, &nested);
+        if (status < 0) return status;
+        media_space(&next);
+        if (status && *next == ')') {
+            *out = nested;
+            *cursor = next + 1;
+            return 1;
+        }
+    } else if (media_function_start(p)) {
+        while (ident(*p)) ++p;
+    } else return 0;
+    /* A balanced general-enclosed expression is syntactically valid but
+     * unknown to this engine. */
+    int status = media_general_end(&p);
+    if (status <= 0) return status;
+    *out = MEDIA_UNKNOWN;
+    *cursor = p;
+    return 1;
+}
+static int media_condition(const char **cursor, int width, int zoom, int depth,
+                           bool allow_or, media_truth *out) {
+    if (depth > MEDIA_CONDITION_DEPTH) return -1;
+    const char *p = *cursor;
     media_space(&p);
-    int matches = width > 0;
-    if (css_word(&p, "screen") || css_word(&p, "all")) {
-        media_space(&p);
-        if (!*p)
-            return matches;
-        if (!css_word(&p, "and") || *p == '(')
-            return 0;
-        media_space(&p);
+    const char *probe = p;
+    if (css_word(&probe, "not") && *probe != '(') {
+        media_space(&probe);
+        media_truth value;
+        int status = media_operand(&probe, width, zoom, depth, &value);
+        if (status <= 0) return status;
+        media_space(&probe);
+        *out = media_not(value);
+        *cursor = probe;
+        return 1;
     }
+    media_truth value;
+    int status = media_operand(&p, width, zoom, depth, &value);
+    if (status <= 0) return status;
+    int previous = 0;
     for (;;) {
-        int ok;
-        if (!media_feature(&p, width, zoom, &ok))
-            return 0;
-        matches &= ok;
         media_space(&p);
-        if (!*p)
-            return matches;
-        if (!css_word(&p, "and") || *p == '(')
+        probe = p;
+        int operation = css_word(&probe, "and") ? 1 : css_word(&probe, "or") ? 2 : 0;
+        if (!operation) break;
+        if ((operation == 2 && !allow_or) || (previous && previous != operation) || *probe == '(')
             return 0;
-        media_space(&p);
+        media_space(&probe);
+        media_truth right;
+        status = media_operand(&probe, width, zoom, depth, &right);
+        if (status <= 0) return status;
+        value = operation == 1 ? media_and(value, right) : media_or(value, right);
+        previous = operation;
+        p = probe;
     }
+    *out = value;
+    *cursor = p;
+    return 1;
+}
+static bool media_type_is(const char *start, const char *end, const char *name) {
+    const char *p = start;
+    return css_word(&p, name) && p == end;
+}
+static bool media_type_word(const char **cursor, bool *matched) {
+    const char *p = *cursor, *end = p;
+    if (!*p || !ident_start(p, p[1] ? 2 : 1)) return false;
+    while (ident(*end)) ++end;
+    if (media_type_is(p, end, "not") || media_type_is(p, end, "only") ||
+        media_type_is(p, end, "and") || media_type_is(p, end, "or") ||
+        media_type_is(p, end, "layer")) return false;
+    *matched = media_type_is(p, end, "screen") || media_type_is(p, end, "all");
+    *cursor = end;
+    return true;
+}
+static int media_alternative(char *text, int width, int zoom) {
+    const char *p = text, *probe;
+    media_space(&p);
+    bool negate_type = false, modifier = false;
+    probe = p;
+    if (css_word(&probe, "only") && *probe != '(') {
+        modifier = true;
+        p = probe;
+        media_space(&p);
+    } else {
+        probe = p;
+        if (css_word(&probe, "not") && *probe != '(') {
+            const char *after = probe;
+            media_space(&after);
+            if (*after != '(' && !media_function_start(after)) {
+                negate_type = modifier = true;
+                p = after;
+            }
+        }
+    }
+    media_truth value;
+    probe = p;
+    bool starts_not = css_word(&probe, "not");
+    if (!modifier && (*p == '(' || media_function_start(p) || starts_not)) {
+        if (media_condition(&p, width, zoom, 0, true, &value) <= 0) return 0;
+    } else {
+        bool type_matches;
+        if (!media_type_word(&p, &type_matches)) return 0;
+        value = type_matches ? MEDIA_TRUE : MEDIA_FALSE;
+        media_space(&p);
+        if (*p) {
+            if (!css_word(&p, "and") || *p == '(') return 0;
+            media_space(&p);
+            media_truth condition;
+            if (media_condition(&p, width, zoom, 0, false, &condition) <= 0) return 0;
+            value = media_and(value, condition);
+        }
+        if (negate_type) value = media_not(value);
+    }
+    media_space(&p);
+    return !*p && width > 0 && value == MEDIA_TRUE;
 }
 static int media_matches(char *text, int width, int zoom) {
     int any = 0;
@@ -4015,6 +4171,48 @@ static char *prelude_end(char *s) {
         } else if (*s == '\\' && s[1] && s[1] != '\n' && s[1] != '\r' && s[1] != '\f') ++s;
         else if (*s == '\'' || *s == '"') quote = *s;
         else if (*s == '{' || *s == ';' || *s == '}') return s;
+    }
+    return s;
+}
+/* Unlike selectors, media conditions can contain nested simple blocks in
+ * general-enclosed terms. Keep those braces inside the media prelude. */
+static bool media_prelude(const char *s) {
+    for (;;) {
+        while (ws(*s)) ++s;
+        if (s[0] != '/' || s[1] != '*') break;
+        s += 2;
+        while (*s && !(s[0] == '*' && s[1] == '/')) ++s;
+        if (!*s) return false;
+        s += 2;
+    }
+    if (*s++ != '@') return false;
+    return css_word(&s, "media");
+}
+static char *media_prelude_end(char *s) {
+    int parens = 0, brackets = 0, braces = 0;
+    char quote = 0;
+    for (; *s; ++s) {
+        if (quote) {
+            if (*s == '\\' && s[1]) ++s;
+            else if (*s == quote) quote = 0;
+        } else if (*s == '/' && s[1] == '*') {
+            s += 2;
+            while (*s && !(s[0] == '*' && s[1] == '/')) ++s;
+            if (!*s) return s;
+            ++s;
+        } else if (*s == '\\' && s[1]) ++s;
+        else if (*s == '\'' || *s == '"') quote = *s;
+        else if (*s == '(') ++parens;
+        else if (*s == ')' && parens) --parens;
+        else if (*s == '[') ++brackets;
+        else if (*s == ']' && brackets) --brackets;
+        else if (*s == '{') {
+            if (!parens && !brackets && !braces) return s;
+            ++braces;
+        } else if (*s == '}') {
+            if (!braces) return s;
+            --braces;
+        } else if (*s == ';' && !parens && !brackets && !braces) return s;
     }
     return s;
 }
@@ -4052,7 +4250,7 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
     int depth = 0, active = 1;
     if (!s) return -1;
     for (;;) {
-        char *open = prelude_end(s);
+        char *open = media_prelude(s) ? media_prelude_end(s) : prelude_end(s);
         char *close;
         int failed = 0;
         rule *r;

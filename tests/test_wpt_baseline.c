@@ -548,6 +548,8 @@ static const pair cases[] = {
     {"css/CSS2/visufx/visibility-descendants-002.html",
      "css/CSS2/visufx/visibility-descendants-002-ref.html",
      PASS, NULL, visibility_descendant, 0, 0, 0, 0},
+    {"css/mediaqueries/mq-range-001.html", "css/reference/ref-filled-green-100px-square.xht",
+     PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100},
     NTH_GREEN("nth-child-of-attribute"),
     NTH_GREEN("nth-child-of-classname-002"),
     NTH_GREEN("nth-child-of-has"),
