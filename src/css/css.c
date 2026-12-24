@@ -4456,6 +4456,17 @@ static int layer_register(sb_arena *arena, layer_registry *layers, int parent, l
     return layers->count;
 }
 
+/* Anonymous declarations always create a fresh layer, even when their
+ * parent or their named children are shared with another declaration. */
+static int layer_anonymous(sb_arena *arena, layer_registry *layers, int parent) {
+    int depth = parent ? layers->names[parent - 1].depth + 1 : 1;
+    if (depth > LAYER_DEPTH) return sb_fail(arena->view, "CSS layer depth limit exceeded");
+    if (arena->view->style_budget && style_charge(arena->view, arena->view->style_budget)) return -1;
+    if (layers->count == LAYER_LIMIT) return sb_fail(arena->view, "CSS layer limit exceeded");
+    layers->names[layers->count++] = (layer_name){.parent = parent, .depth = depth};
+    return layers->count;
+}
+
 static int layer_path_register(sb_arena *arena, layer_registry *layers, int parent,
                                const layer_paths *paths, int first, int end) {
     for (int i = first; i < end; ++i) {
@@ -4547,14 +4558,18 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
             if (!media && !supports) layer_rule = css_word(&rest, "layer");
             int next_layer = layer;
             if (layer_rule) {
-                layer_paths paths;
-                int parsed = layer_names(a, (char *)rest, false, &paths);
-                if (parsed < 0) return -1;
-                if (!parsed) { s = close + 1; continue; }
-                if (active) {
-                    next_layer = layer_path_register(a, layers, layer, &paths, 0, paths.ends[0]);
-                    if (next_layer < 0) return -1;
+                size_t offset = 0, rest_length = strlen(rest);
+                selector_trivia(rest, rest_length, &offset, NULL);
+                if (offset == rest_length) {
+                    if (active) next_layer = layer_anonymous(a, layers, layer);
+                } else {
+                    layer_paths paths;
+                    int parsed = layer_names(a, (char *)rest, false, &paths);
+                    if (parsed < 0) return -1;
+                    if (!parsed) { s = close + 1; continue; }
+                    if (active) next_layer = layer_path_register(a, layers, layer, &paths, 0, paths.ends[0]);
                 }
+                if (next_layer < 0) return -1;
                 condition = true;
             }
             if (media || supports || layer_rule) {
