@@ -1586,9 +1586,9 @@ static int ordered_label(sb_layout *layout, const sb_node *item, int64_t *number
     *number += direction;
     return 0;
 }
-/* Lay out a single text child in its own formatting context. Keep the
+/* Lay out a text run and its inline descendants in a separate context. Keep the
  * commands with its fragment until wrapping and baseline alignment determine
- * the origin. No descendant layers or external command indices are possible. */
+ * the origin. Style resolution has excluded descendant layers and block content. */
 static int inline_text_box(flow *f, size_t node) {
     sb_layout *l = f->layout;
     const sb_style *s = &f->doc->nodes[node].style;

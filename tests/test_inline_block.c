@@ -235,7 +235,45 @@ static void middle(void) {
     sb_view_destroy(v);
 }
 
+static void nested(void) {
+    const char html[] =
+        "<style>body{margin:0;font-size:10px;line-height:10px}"
+        "a{display:inline-block;padding:2px;max-width:16px}"
+        ".wide{max-width:50px}b{background:red;color:blue}.row{display:block}</style>"
+        "X<a id=outer href=go><em>aa</em> <span id=inner><b>bb</b></span></a>Y";
+    sb_view *v = sb_view_create(measure,NULL,NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,60));
+    size_t outer = find_node(v,"outer"), inner = find_node(v,"inner");
+    for (int i = 0; i < 3; ++i) {
+        if (i) assert(!sb_document_update(v,outer,i == 1 ? "wide" : "",NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v,z*100) && !sb_view_layout(v,60*z));
+            assert(v->doc.nodes[outer].style.display == SB_INLINE_BLOCK);
+            assert(!strcmp(sb_view_text(v),"Xaa bbY"));
+            const sb_command *a = word(v,"aa"), *b = word(v,"bb");
+            assert(a->x == 7*z && a->y == 2*z && a->text_offset == 1);
+            assert(b->x == (i == 1 ? 22 : 7)*z && b->y == (i == 1 ? 2 : 12)*z);
+            assert(b->color == 0x0000ff && b->text_offset == 4);
+            assert(word(v,"Y")->x == (i == 1 ? 34 : 25)*z && word(v,"Y")->y == b->y);
+            assert(sb_view_link_at(v,b->x,b->y) == outer && sb_view_link_at(v,5*z,0) == outer);
+        }
+    }
+    assert(!sb_document_update(v,inner,"row",NULL));
+    assert(v->doc.nodes[outer].style.display == SB_INLINE);
+    assert(!sb_document_update(v,inner,"",NULL));
+    assert(v->doc.nodes[outer].style.display == SB_INLINE_BLOCK);
+    const char br[] = "<style>body{margin:0;font-size:10px;line-height:10px}"
+                      "div{display:inline-block;width:25px}</style>"
+                      "X<div><span>first</span><br><span>last</span></div>Y";
+    assert(!sb_view_set_zoom(v,100) && !sb_view_load_html(v,br,strlen(br)) && !sb_view_layout(v,60));
+    assert(!strcmp(sb_view_text(v),"Xfirst\nlastY"));
+    assert(word(v,"first")->y == 0 && word(v,"last")->y == 10);
+    assert(word(v,"X")->y == 10 && word(v,"Y")->x == 30);
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    nested();
     middle();
     shifts();
     alignment();

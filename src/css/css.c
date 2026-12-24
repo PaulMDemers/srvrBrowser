@@ -5422,6 +5422,40 @@ int sb_css_query(sb_document *doc, sb_arena *scratch, char *text,
     return 1;
 }
 
+static sb_display default_box_display(const char *tag) {
+    static const char *const blocks[] = {
+        "html",   "body", "div",   "p",          "h1",      "h2",         "h3",
+        "h4",     "h5",   "h6",    "pre",        "ul",      "ol",         "li",
+        "dl",     "dt",   "dd",    "main",       "article", "section",    "header",
+        "footer", "nav",  "aside", "blockquote", "figure",  "figcaption", "form",
+        "plaintext", "center"};
+    for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); ++b)
+        if (!strcmp(tag, blocks[b])) return SB_BLOCK;
+    return SB_INLINE;
+}
+
+/* An atomic fragment owns its command range until the outer line is
+ * placed. Only ordinary inline descendants can be moved as a unit without
+ * relocating a layer. Automatic widths also require uniform text metrics. */
+static int check_inline_contents(sb_document *doc, size_t root, sb_style_budget *budget) {
+    sb_node *box = &doc->nodes[root];
+    const sb_style *s = &box->style;
+    for (size_t i = box->first; i; i = sb_next_node(doc, root, i)) {
+        if (budget && style_charge(doc->arena.view, budget)) return -1;
+        const sb_node *n = &doc->nodes[i];
+        if (!n->tag) continue;
+        const sb_style *c = &n->style;
+        if (c->display != SB_INLINE || c->position != SB_STATIC || sb_control_node(n) ||
+            !strcmp(n->tag, "img") || !strcmp(n->tag, "wbr") ||
+            (!s->width && (!strcmp(n->tag, "br") || c->font_size != s->font_size ||
+             s->pre || s->pre_line || c->pre || c->pre_line || s->nowrap != c->nowrap))) {
+            box->style.display = default_box_display(box->tag);
+            break;
+        }
+    }
+    return 0;
+}
+
 int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     sb_view *view = doc->arena.view;
     sb_style_budget *budget = view ? view->style_budget : NULL;
@@ -5442,7 +5476,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         if (parse_sheet(doc, &scratch, sheet, &tail, &count, width, zoom) < 0) goto done;
     }
     if (prepare_selectors(doc, rules, &scratch, &state)) goto done;
-    bool uses_custom = false;
+    bool uses_custom = false, check_inline = false;
     for (r = rules; r && !uses_custom; r = r->next)
         for (decl *d = r->decls; d; d = d->next)
             if (d->prop == -1 || d->has_pending) {
@@ -5502,15 +5536,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->line_height = doc->nodes[n->parent].style.line_height;
         }
         if (n->tag) {
-            static const char *const blocks[] = {
-                "html",   "body", "div",   "p",          "h1",      "h2",         "h3",
-                "h4",     "h5",   "h6",    "pre",        "ul",      "ol",         "li",
-                "dl",     "dt",   "dd",    "main",       "article", "section",    "header",
-                "footer", "nav",  "aside", "blockquote", "figure",  "figcaption", "form",
-                "plaintext", "center"};
-            for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); ++b)
-                if (!strcmp(n->tag, blocks[b]))
-                    s->display = SB_BLOCK;
+            s->display = default_box_display(n->tag);
             sb_display default_display = s->display;
             if (!strcmp(n->tag, "h1") || !strcmp(n->tag, "h2"))
                 s->font_size = 20;
@@ -5662,13 +5688,11 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                                                  : box_relative(raw, s->font_size, box_root, 0);
                 }
             }
-            /* Plain text can form an independent line box. Descendant
-             * elements may require positioned layers or nested formatting. */
-            if (s->display == SB_INLINE_BLOCK &&
-                ((n->first && (doc->nodes[n->first].tag || doc->nodes[n->first].next)) ||
-                 s->position != SB_STATIC ||
-                 !strcmp(n->tag, "img") || !strcmp(n->tag, "br") || sb_control_node(n)))
-                s->display = default_display;
+            if (s->display == SB_INLINE_BLOCK) {
+                if (s->position != SB_STATIC || !strcmp(n->tag, "img") ||
+                    !strcmp(n->tag, "br") || sb_control_node(n)) s->display = default_display;
+                else if (n->first) check_inline = true;
+            }
             if (s->position == SB_ABSOLUTE) s->float_side = SB_FLOAT_NONE;
             if ((s->float_side != SB_FLOAT_NONE || s->position == SB_ABSOLUTE ||
                  (i && (doc->nodes[n->parent].style.flex_row ||
@@ -5698,6 +5722,12 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             }
         }
         if (environments) environments[i] = custom.head;
+    }
+    /* Check parents before children once display and position have been
+     * computed. Stopping at a nested atomic box keeps the walk linear. */
+    if (check_inline) for (i = 0; i < doc->count; ++i) {
+        if (doc->nodes[i].style.display == SB_INLINE_BLOCK &&
+            check_inline_contents(doc, i, budget)) goto done;
     }
     result = 0;
 done:
