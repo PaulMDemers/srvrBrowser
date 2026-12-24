@@ -4444,18 +4444,54 @@ static char *prelude_end(char *s) {
 }
 /* Unlike selectors, conditional rules can contain nested simple blocks in
  * general-enclosed terms. Keep those braces inside the condition prelude. */
-static bool conditional_prelude(const char *s) {
+enum { AT_UNKNOWN, AT_MEDIA, AT_SUPPORTS, AT_LAYER };
+/* Identify a complete at-keyword using the selector identifier decoder. Scan
+ * only the token, not the remainder of the sheet, so many rules stay linear. */
+static int at_keyword(sb_arena *arena, const char *s, const char **rest) {
     for (;;) {
         while (ws(*s)) ++s;
         if (s[0] != '/' || s[1] != '*') break;
         s += 2;
         while (*s && !(s[0] == '*' && s[1] == '/')) ++s;
-        if (!*s) return false;
+        if (!*s) return AT_UNKNOWN;
         s += 2;
     }
-    if (*s++ != '@') return false;
-    const char *probe = s;
-    return css_word(&probe, "media") || css_word(&s, "supports");
+    if (*s++ != '@') return AT_UNKNOWN;
+    const char *start = s;
+    size_t next_charge = 0;
+    while (*s) {
+        size_t offset = (size_t)(s - start);
+        if (arena->view->style_budget && offset >= next_charge) {
+            if (style_charge(arena->view, arena->view->style_budget)) return -1;
+            next_charge = offset + 64;
+        }
+        if (ident(*s) || (unsigned char)*s >= 0x80) { ++s; continue; }
+        if (*s != '\\') break;
+        ++s;
+        if (!*s) break;
+        if (*s == '\n' || *s == '\r' || *s == '\f') return AT_UNKNOWN;
+        if (hex(*s) < 0) { ++s; continue; }
+        int digits = 0;
+        while (digits < 6 && hex(*s) >= 0) { ++s; ++digits; }
+        if (ws(*s)) {
+            if (*s++ == '\r' && *s == '\n') ++s;
+        }
+    }
+    size_t length = (size_t)(s - start), cursor = 0, decoded_length;
+    const char *decoded;
+    int parsed = selector_name(arena, start, length, &cursor, &decoded, &decoded_length);
+    if (parsed == -2) return -1;
+    if (parsed <= 0 || cursor != length) return AT_UNKNOWN;
+    static const struct { const char *name; int kind; } keywords[] = {
+        {"media", AT_MEDIA}, {"supports", AT_SUPPORTS}, {"layer", AT_LAYER}
+    };
+    for (size_t i = 0; i < sizeof keywords / sizeof keywords[0]; ++i) {
+        size_t n = strlen(keywords[i].name), j = 0;
+        if (n != decoded_length) continue;
+        while (j < n && ascii_lower((unsigned char)decoded[j]) == keywords[i].name[j]) ++j;
+        if (j == n) { *rest = s; return keywords[i].kind; }
+    }
+    return AT_UNKNOWN;
 }
 static char *conditional_prelude_end(char *s) {
     int parens = 0, brackets = 0, braces = 0;
@@ -4615,7 +4651,10 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
     int depth = 0, active = 1, layer = 0;
     if (!s) return -1;
     for (;;) {
-        char *open = conditional_prelude(s) ? conditional_prelude_end(s) : prelude_end(s);
+        const char *at_rest = NULL;
+        int at = at_keyword(a, s, &at_rest);
+        if (at < 0) return -1;
+        char *open = at == AT_MEDIA || at == AT_SUPPORTS ? conditional_prelude_end(s) : prelude_end(s);
         char *close;
         int failed = 0;
         rule *r;
@@ -4631,20 +4670,14 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         if (*open != '{') {
             if (*open == ';' && active) {
                 *open = 0;
-                size_t offset = 0;
-                selector_trivia(s, strlen(s), &offset, NULL);
-                char *prelude = s + offset;
-                if (*prelude == '@') {
-                    const char *rest = prelude + 1;
-                    if (css_word(&rest, "layer")) {
-                        layer_paths paths;
-                        int parsed = layer_names(a, (char *)rest, true, &paths);
-                        if (parsed < 0) return -1;
-                        if (parsed) for (int i = 0, first = 0; i < paths.count; ++i) {
-                            int end = paths.ends[i];
-                            if (layer_path_register(a, layers, layer, &paths, first, end) < 0) return -1;
-                            first = end;
-                        }
+                if (at == AT_LAYER) {
+                    layer_paths paths;
+                    int parsed = layer_names(a, (char *)at_rest, true, &paths);
+                    if (parsed < 0) return -1;
+                    if (parsed) for (int i = 0, first = 0; i < paths.count; ++i) {
+                        int end = paths.ends[i];
+                        if (layer_path_register(a, layers, layer, &paths, first, end) < 0) return -1;
+                        first = end;
                     }
                 }
             }
@@ -4663,13 +4696,10 @@ static int parse_sheet(sb_document *doc, sb_arena *a, char *s, rule ***tail, siz
         selector_trivia(prelude, strlen(prelude), &offset, NULL);
         prelude += offset;
         if (*prelude == '@') {
-            const char *layer_probe = prelude + 1;
-            bool raw_layer = css_word(&layer_probe, "layer");
-            if (!raw_layer) comments(prelude);
-            const char *rest = prelude + 1;
-            bool media = css_word(&rest, "media"), supports = false, layer_rule = false, condition = false;
-            if (!media) supports = css_word(&rest, "supports");
-            if (!media && !supports) layer_rule = css_word(&rest, "layer");
+            if (at != AT_LAYER) comments(prelude);
+            const char *rest = at_rest;
+            bool media = at == AT_MEDIA, supports = at == AT_SUPPORTS, layer_rule = at == AT_LAYER;
+            bool condition = false;
             int next_layer = layer;
             if (layer_rule) {
                 size_t offset = 0, rest_length = strlen(rest);

@@ -89,6 +89,16 @@ static const layer_case cases[] = {
     {"@layer a.b{.x{color:red}} @layer \\61/**/.\\62 {.x{color:green}}", "", 0x008000},
     {"@layer a./**/b{.x{color:green}}", "", 0x008000},
     {"@layer a/**/ .b{.x{color:red}} .x{color:green}", "", 0x008000},
+    {"@\\6c ayer a {.x{color:green}}", "", 0x008000},
+    {"@L\\61 yer a,b; @layer b {.x{color:green}} @layer a {#box{color:red}}", "", 0x008000},
+    {"@\\6d edia (width >= 100px) {.x{color:green}}", "", 0x008000},
+    {"@\\73 upports (display:grid) {.x{color:green}}", "", 0x008000},
+    {"@\\73 upports (foo{bar}) or (display:grid) {.x{color:green}}", "", 0x008000},
+    {"@\\6c ayer /**/ {.x{color:green}}", "", 0x008000},
+    {"@\\6c ayerx a{.x{color:red}} .x{color:green}", "", 0x008000},
+    {"@\\6d ediafoo (width >= 1px){.x{color:red}} .x{color:green}", "", 0x008000},
+    {"@\\73 upports (display:nonsense){.x{color:red}} .x{color:green}", "", 0x008000},
+    {"@\\6c ayer a,; @layer b{.x{color:red}} @layer a{.x{color:green}}", "", 0x008000},
 };
 
 static void matrix(void) {
@@ -146,7 +156,7 @@ static void cross_sheet_and_media(void) {
 
 static void anonymous_media_paint(void) {
     const char html[] = "<style>body{margin:0}"
-        "@media (width >= 120px){@layer { @layer theme {"
+        "@\\6d edia (width >= 120px){@\\6c ayer { @layer theme {"
         ".card:has(>span.active) a{--c:red!important;--w:40px!important}}}}"
         "@layer { @layer theme {.card a{--c:blue!important;--w:20px!important}}}"
         ".card a{display:block;width:var(--w);height:20px;background:var(--c)}"
