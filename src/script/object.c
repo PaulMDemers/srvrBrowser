@@ -286,7 +286,8 @@ static unsigned array_method_key(const js_string *key) {
         {"includes", JS_INTRINSIC_ARRAY_INCLUDES}, {"indexOf", JS_INTRINSIC_ARRAY_INDEX_OF},
         {"slice", JS_INTRINSIC_ARRAY_SLICE}, {"join", JS_INTRINSIC_ARRAY_JOIN},
         {"at", JS_INTRINSIC_ARRAY_AT}, {"reverse", JS_INTRINSIC_ARRAY_REVERSE},
-        {"concat", JS_INTRINSIC_ARRAY_CONCAT}, {"fill", JS_INTRINSIC_ARRAY_FILL}
+        {"concat", JS_INTRINSIC_ARRAY_CONCAT}, {"fill", JS_INTRINSIC_ARRAY_FILL},
+        {"lastIndexOf", JS_INTRINSIC_ARRAY_LAST_INDEX_OF}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -559,6 +560,48 @@ static bool array_search(program *p, js_object *object, unsigned method, const j
     return true;
 }
 
+/* Unlike includes, lastIndexOf skips holes and uses strict equality. */
+static bool array_last_index(program *p, const js_object *object, const js_value *args,
+                             size_t argc, size_t offset, js_value *out) {
+    *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = -1};
+    uint32_t length = object->array_length;
+    if (!length) return true;
+    double from = (double)length - 1;
+    if (argc > 1) {
+        from = 0;
+        switch (args[1].kind) {
+            case SB_SCRIPT_NUMBER: from = args[1].number; break;
+            case SB_SCRIPT_BOOLEAN: from = args[1].number != 0; break;
+            case SB_SCRIPT_NULL: case SB_SCRIPT_UNDEFINED: break;
+            case SB_SCRIPT_STRING:
+                if (!js_string_number(p, args[1].string, offset, &from)) return false;
+                break;
+            default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+        }
+    }
+    if (isnan(from)) from = 0;
+    else if (isinf(from)) { if (from < 0) return true; from = (double)length - 1; }
+    else from = trunc(from);
+    if (from >= length) from = (double)length - 1;
+    if (from < 0) { from += length; if (from < 0) return true; }
+    uint32_t index = (uint32_t)from;
+    js_value search = argc ? args[0] : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    for (;;) {
+        if (!js_step(&p->s, offset)) return false;
+        for (const property *f = object->fields; f; f = f->next) {
+            if (!js_step(&p->s, offset)) return false;
+            uint32_t candidate;
+            if (!stored_array_index(p, f, &candidate) || candidate != index) continue;
+            bool equal;
+            if (!array_search_equal(p, search, f->value, false, offset, &equal)) return false;
+            if (equal) *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
+            break;
+        }
+        if (out->number >= 0 || !index) return true;
+        --index;
+    }
+}
+
 static bool slice_index(program *p, js_value value, uint32_t length, size_t offset, uint32_t *out) {
     double n = 0;
     switch (value.kind) {
@@ -811,6 +854,8 @@ bool js_array_method(program *p, js_value callee, const js_value *args, size_t a
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_LAST_INDEX_OF)
+        return array_last_index(p, object, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_FILL)
         return array_fill(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_CONCAT)
@@ -920,6 +965,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "reverse")) method = JS_INTRINSIC_ARRAY_REVERSE;
         else if (js_matches(p, key->offset, key->name.length, "concat")) method = JS_INTRINSIC_ARRAY_CONCAT;
         else if (js_matches(p, key->offset, key->name.length, "fill")) method = JS_INTRINSIC_ARRAY_FILL;
+        else if (js_matches(p, key->offset, key->name.length, "lastIndexOf")) method = JS_INTRINSIC_ARRAY_LAST_INDEX_OF;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
