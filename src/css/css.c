@@ -168,9 +168,10 @@ static bool sizing_property(int p) { return p >= WIDTH && p <= MAX_HEIGHT; }
 static bool spacing_property(int p) {
     return (p >= MARGIN_TOP && p <= MARGIN_LEFT) || (p >= PADDING_TOP && p <= PADDING_LEFT);
 }
+static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == ROW_GAP || p == COLUMN_GAP ||
-           sizing_property(p) || spacing_property(p);
+           sizing_property(p) || spacing_property(p) || inset_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -2180,12 +2181,14 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
-            } else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == GAP_SHORTHAND) && contains_var(v)) {
+            } else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND ||
+                        p == INSET_SHORTHAND || p == GAP_SHORTHAND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
                     int first_property = p == MARGIN_SHORTHAND ? MARGIN_TOP :
-                                         p == PADDING_SHORTHAND ? PADDING_TOP : ROW_GAP;
+                                         p == PADDING_SHORTHAND ? PADDING_TOP :
+                                         p == INSET_SHORTHAND ? INSET_TOP : ROW_GAP;
                     int components = p == GAP_SHORTHAND ? 2 : 4;
                     for (int i = 0; i < components; ++i)
                         if (set_pending(a, &first, first_property + i, imp, v, true)) { *failed = 1; break; }
@@ -3518,8 +3521,10 @@ static int pending_spacing_value(int property, char *text, int *out) {
         *out = values[property - ROW_GAP]; return 1;
     }
     int margin = property >= MARGIN_TOP && property <= MARGIN_LEFT;
-    int first = margin ? MARGIN_TOP : PADDING_TOP;
-    if (!spacing_values(margin ? MARGIN_SHORTHAND : PADDING_SHORTHAND, tokens, count, values)) return 0;
+    int inset = inset_property(property);
+    int first = margin ? MARGIN_TOP : inset ? INSET_TOP : PADDING_TOP;
+    int shorthand = margin ? MARGIN_SHORTHAND : inset ? INSET_SHORTHAND : PADDING_SHORTHAND;
+    if (!spacing_values(shorthand, tokens, count, values)) return 0;
     *out = values[property - first]; return 1;
 }
 
@@ -3572,9 +3577,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             } else if (!expanded || !(d->pending_shorthand
                                       ? pending_spacing_value(d->prop, text, &resolved_value)
                                       : value(d->prop, text, &resolved_value)))
-                resolved_value = 0; /* Invalid at computed-value time uses the initial size. */
+                resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
-                d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
+                !inset_property(d->prop) && d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
@@ -3798,15 +3803,15 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             unsigned side = (unsigned)(d->prop - INSET_TOP);
             unsigned bit = 1u << side;
             s->inset_percent &= ~bit;
-            if (d->value == INT_MIN) {
+            if (resolved_value == INT_MIN) {
                 s->inset_mask &= ~bit;
                 s->inset[side] = 0;
             } else {
                 s->inset_mask |= bit;
-                if (inset_percent_tagged(d->value)) {
+                if (inset_percent_tagged(resolved_value)) {
                     s->inset_percent |= bit;
-                    s->inset[side] = d->value - INSET_PERCENT_TAG - INSET_PERCENT_OFFSET;
-                } else s->inset[side] = d->value;
+                    s->inset[side] = resolved_value - INSET_PERCENT_TAG - INSET_PERCENT_OFFSET;
+                } else s->inset[side] = resolved_value;
             }
             break;
         }
