@@ -255,6 +255,28 @@ static void implicit_content(sb_view *v) {
     }
 }
 
+/* The cyclic maximum first contributes the full line to the grid's
+ * intrinsic width. The resolved cap limits an automatic floor, while an
+ * intrinsic floor can still force the track above that cap. */
+static void percentage_maximum(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:max-content;background:red;grid-template-rows:60px;"
+        "grid-template-columns:minmax(var(--floor,auto),25%) 10px}"
+        "#g.word{--floor:min-content}#g.line{--floor:max-content}"
+        "#g>div{background:green}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    const char *classes[] = {"", "word", "line", ""};
+    const int widths[] = {10, 15, 30, 10};
+    for (int pass = 0; pass < 4; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), classes[pass], NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            assert(fill(v, "g")->w == 40 * z && fill(v, "a")->w == widths[pass] * z);
+            assert(fill(v, "b")->x == widths[pass] * z && fill(v, "b")->w == 10 * z);
+        }
+    }
+}
 int main(void) {
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v);
@@ -264,6 +286,7 @@ int main(void) {
     intrinsic_caps(v);
     measured_height(v);
     content_range(v);
+    percentage_maximum(v);
     fit_columns(v);
     fit_minimum(v);
     implicit_content(v);

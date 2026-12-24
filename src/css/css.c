@@ -2822,8 +2822,6 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
             *out = min_content ? SB_GRID_MIN_CONTENT : SB_GRID_MAX_CONTENT;
         } else {
             if (!grid_fixed_track(&p, out)) return 0;
-            if (*out >= SB_GRID_PERCENT && (!*minimum || *minimum == SB_GRID_MIN_CONTENT ||
-                                             *minimum == SB_GRID_MAX_CONTENT)) return 0;
             /* A fixed track with no minimum has a zero tag. */
             if (!*minimum) *minimum = SB_GRID_AUTO;
         }

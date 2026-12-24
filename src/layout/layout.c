@@ -5111,6 +5111,13 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
                                  &minimum)) return -1;
             bounds *c = &axis->contributions[col];
             if (minimum > c->min) c->min = minimum;
+            if (intrinsic_columns && track_max >= SB_GRID_PERCENT) {
+                int extra, base, preferred;
+                if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, &preferred) ||
+                    nonnegative_size(f->layout, (int64_t)preferred + extra, &maximum)) return -1;
+                if (maximum > c->max) c->max = maximum;
+                if (c->max < c->min) c->max = c->min;
+            }
             continue;
         }
         int extra, base, preferred, minimum, maximum;
@@ -5137,7 +5144,8 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         if (col < SB_GRID_COLUMNS) has_item[col] = true;
         /* A min-content floor and max-content cap need both contributions.
          * A maximum below its minimum is floored in grid_tracks. */
-        bool range = track_min == SB_GRID_MIN_CONTENT && track_max == SB_GRID_MAX_CONTENT;
+        bool range = track_min == SB_GRID_MIN_CONTENT &&
+                     (track_max == SB_GRID_MAX_CONTENT || track_max >= SB_GRID_PERCENT);
         if (track_min == SB_GRID_MAX_CONTENT || (!range && track_max == SB_GRID_MAX_CONTENT)) minimum = maximum;
         if (minimum > c->min) c->min = minimum;
         if ((!content_track || range) && maximum > c->max) c->max = maximum;

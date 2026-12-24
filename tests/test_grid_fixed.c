@@ -183,7 +183,10 @@ static void intrinsic_ranges(void) {
         {"minmax(20%,50%)", 44, 44},
         {"minmax(100%,10px)", 30, 30},
         {"50%", 44, 44},
-        {"0%", 44, 44}
+        {"0%", 44, 44},
+        {"minmax(auto,0%)", 44, 44},
+        {"minmax(min-content,10%)", 44, 44},
+        {"minmax(max-content,10%)", 44, 44}
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         for (int max = 0; max <= 1; ++max) {
@@ -201,6 +204,8 @@ static void intrinsic_ranges(void) {
                 int width = max ? cases[i].maximum : cases[i].minimum;
                 assert(fill(view, "g")->w == width * zoom && fill(view, "b")->w == 20 * zoom);
                 assert(fill(view, "a")->w == fill(view, "b")->x);
+                if (!strcmp(cases[i].range, "minmax(auto,0%)")) assert(!fill(view,"a")->w);
+                if (strstr(cases[i].range, "-content,")) assert(fill(view,"a")->w == 24 * zoom);
             }
             sb_view_destroy(view);
         }
