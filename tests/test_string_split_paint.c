@@ -31,7 +31,8 @@ static const char script_template[] =
     "function failedCopy(){saved[0].className='item wide';return Array(4294967295).toSpliced();}"
     "function failedSplice(){saved[0].className='item wide';return Array(4294967294).splice(0,0,'x');}"
     "function failedFlat(){saved[0].className='item wide';let a=[];a[0]=a;return a.flat(Infinity);}"
-    "function failedSort(){saved[0].className='item wide';return Array(4294967295).toSorted();}";
+    "function failedSort(){saved[0].className='item wide';return Array(4294967295).toSorted();}"
+    "function failedMutatingSort(){saved[0].className='item wide';return Array(4294967295).sort();}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -111,10 +112,12 @@ static void run(const char *label, const char *widen, const char *restore) {
     call(realm, "initial");
     all(view, before, 0);
     if (!strcmp(label, "array toSpliced") || !strcmp(label, "array splice") ||
-        !strcmp(label, "array flat") || !strcmp(label, "array toSorted")) {
+        !strcmp(label, "array flat") || !strcmp(label, "array toSorted") ||
+        !strcmp(label, "array sort")) {
         const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
                            !strcmp(label, "array splice") ? "failedSplice" :
-                           !strcmp(label, "array flat") ? "failedFlat" : "failedSort";
+                           !strcmp(label, "array flat") ? "failedFlat" :
+                           !strcmp(label, "array toSorted") ? "failedSort" : "failedMutatingSort";
         sb_script_result failure = {0};
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == SB_SCRIPT_LIMIT);
         sb_script_result_dispose(&failure);
@@ -232,6 +235,10 @@ int main(void) {
     run("array toSorted", "let n=['wide','item'].toSorted().join(' ');"
                           "saved[0].className=n;saved[1].className=n;",
         "let n=['item','initial'].toSorted().join(' ');"
+        "saved[0].className=n;saved[1].className=n;");
+    run("array sort", "let a=['wide','item'];a.sort();let n=a.join(' ');"
+                      "saved[0].className=n;saved[1].className=n;",
+        "let a=['item','initial'];a.sort();let n=a.join(' ');"
         "saved[0].className=n;saved[1].className=n;");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
