@@ -3842,7 +3842,10 @@ static int measure_column_item(flow *f, const sb_node *container, size_t node,
  * independent formatting contexts. Those need a separate lifecycle. */
 static bool column_ratio_relayout_eligible(const flow *f, const sb_node *container) {
     const sb_style *style = &container->style;
-    if (style->flex_reverse || style->wrap_reverse || f->child_height < 0)
+    bool definite = f->child_height >= 0;
+    if (style->flex_reverse || style->wrap_reverse ||
+        (!definite && (style->display != SB_INLINE_BLOCK || !style->flex_wrap ||
+                       style->height || style->min_height || style->max_height)))
         return false;
     size_t root = (size_t)(container - f->doc->nodes), nodes = 0, items = 0, ratios = 0;
     for (size_t i = container->first; i; i = sb_next_node(f->doc, root, i)) {
@@ -3860,6 +3863,7 @@ static bool column_ratio_relayout_eligible(const flow *f, const sb_node *contain
             s->grid || s->flex_row || s->display == SB_INLINE_BLOCK || sb_control_node(n) ||
             !strcmp(n->tag, "img")) return false;
         if (n->parent != root) continue;
+        if (!definite && (n->first || s->height <= 0)) return false;
         if (++items > 256 || s->display != SB_BLOCK || s->width ||
             s->fit_content_width || intrinsic_width(s) || s->margin_percent ||
             s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
@@ -3879,6 +3883,7 @@ static bool column_ratio_relayout_eligible(const flow *f, const sb_node *contain
  * text offset or clip index escapes the private arena. */
 static int flex_columns_relayout(flow *f, const sb_node *container) {
     const sb_style *style = &container->style;
+    bool definite = f->child_height >= 0;
     sb_layout measured = {.arena.view = f->layout->arena.view, .width = f->layout->width,
                           .zoom = f->layout->zoom, .canvas_source = f->layout->canvas_source};
     flow probe = *f;
@@ -3898,7 +3903,8 @@ static int flex_columns_relayout(flow *f, const sb_node *container) {
         int fraction, advance, outer;
         if (measure_column_item(&probe, container, i, line, remainder, item,
                                 &fraction, &advance, &outer)) goto fail;
-        if (!line || (style->flex_wrap && exceeds_line(line, f->row_gap, advance, height, remainder, fraction))) {
+        if (!line || (style->flex_wrap && definite &&
+                      exceeds_line(line, f->row_gap, advance, height, remainder, fraction))) {
             remainder = 0;
             flex_line *next = sb_alloc(&f->layout->arena, sizeof *next);
             if (!next) goto fail;
@@ -3915,8 +3921,12 @@ static int flex_columns_relayout(flow *f, const sb_node *container) {
         }
         ++line->count;
     }
-    for (line = lines; line; line = line->next) {
+    /* An unconstrained auto-height column has a single natural line; its
+     * items still resolve percentage heights against an indefinite basis. */
+    for (line = lines; line; line = line->next)
         if (line->fixed > natural) natural = (int)line->fixed;
+    if (!definite && resolve_content_height(f, style, natural, &height)) goto fail;
+    for (line = lines; line; line = line->next) {
         int spare;
         if (signed_coordinate(f->layout, (int64_t)height - line->fixed, &spare) ||
             flex_lengths(f, line, &spare)) goto fail;
