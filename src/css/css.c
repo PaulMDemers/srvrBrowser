@@ -164,6 +164,8 @@ enum {
     BORDER_SHORTHAND,
     BORDER_TOP, BORDER_RIGHT, BORDER_BOTTOM, BORDER_LEFT,
     BORDER_WIDTH_ALL, BORDER_STYLE_ALL, BORDER_COLOR_ALL,
+    BORDER_INLINE_WIDTH, BORDER_BLOCK_WIDTH, BORDER_INLINE_STYLE, BORDER_BLOCK_STYLE,
+    BORDER_INLINE_COLOR, BORDER_BLOCK_COLOR, BORDER_INLINE, BORDER_BLOCK,
     DECORATION_SHORTHAND,
     PLACE_ITEMS,
     PLACE_SELF,
@@ -194,7 +196,7 @@ static bool flex_size_property(int p) { return p >= FLEX_GROW && p <= FLEX_BASIS
 static bool alignment_property(int p) { return p >= JUSTIFY_CONTENT && p <= JUSTIFY_SELF; }
 static bool border_longhand(int p) { return p >= BORDER && p <= BORDER_LEFT_COLOR; }
 static bool border_property(int p) {
-    return border_longhand(p) || (p >= BORDER_SHORTHAND && p <= BORDER_COLOR_ALL);
+    return border_longhand(p) || (p >= BORDER_SHORTHAND && p <= BORDER_BLOCK);
 }
 static bool pending_property(int p) {
     return border_longhand(p) || p == DECORATION_LINE || p == DECORATION_COLOR || p == COLOR ||
@@ -1640,6 +1642,18 @@ static int property(const char *s) {
                  {"border-inline-start-width", BORDER_LEFT_WIDTH},
                  {"border-inline-start-style", BORDER_LEFT_STYLE},
                  {"border-inline-start-color", BORDER_LEFT_COLOR},
+                 {"border-block-start", BORDER_TOP},
+                 {"border-inline-end", BORDER_RIGHT},
+                 {"border-block-end", BORDER_BOTTOM},
+                 {"border-inline-start", BORDER_LEFT},
+                 {"border-inline-width", BORDER_INLINE_WIDTH},
+                 {"border-block-width", BORDER_BLOCK_WIDTH},
+                 {"border-inline-style", BORDER_INLINE_STYLE},
+                 {"border-block-style", BORDER_BLOCK_STYLE},
+                 {"border-inline-color", BORDER_INLINE_COLOR},
+                 {"border-block-color", BORDER_BLOCK_COLOR},
+                 {"border-inline", BORDER_INLINE},
+                 {"border-block", BORDER_BLOCK},
                  {"border-top", BORDER_TOP},
                  {"border-top-width", BORDER},
                  {"border-top-style", BORDER_STYLE},
@@ -2482,7 +2496,7 @@ static int radial_header(const char *text, sb_gradient *gradient) {
 
 /* A pending shorthand retains its grammar even if a later declaration
  * wins only one of the twelve independent longhand cascade slots. */
-_Static_assert(BORDER_COLOR_ALL <= UINT8_MAX, "border property must fit pending_shorthand");
+_Static_assert(BORDER_BLOCK <= UINT8_MAX, "border property must fit pending_shorthand");
 typedef struct {
     int values[12];
     color_kind colors[4];
@@ -2490,17 +2504,32 @@ typedef struct {
 static bool border_targets(int p, int prop) {
     if (border_longhand(p)) return prop == p;
     if (p == BORDER_SHORTHAND) return true;
-    if (p >= BORDER_WIDTH_ALL) return (prop - BORDER) / 4 == p - BORDER_WIDTH_ALL;
+    if (p >= BORDER_INLINE_WIDTH && p <= BORDER_BLOCK_COLOR) {
+        int group = (p - BORDER_INLINE_WIDTH) / 2;
+        bool in_line = (p - BORDER_INLINE_WIDTH) % 2 == 0;
+        int side = (prop - BORDER) % 4;
+        return (prop - BORDER) / 4 == group &&
+               (in_line ? side == 3 || side == 1 : side == 0 || side == 2);
+    }
+    if (p == BORDER_INLINE || p == BORDER_BLOCK) {
+        int side = (prop - BORDER) % 4;
+        return p == BORDER_INLINE ? side == 3 || side == 1 : side == 0 || side == 2;
+    }
+    if (p >= BORDER_WIDTH_ALL && p <= BORDER_COLOR_ALL)
+        return (prop - BORDER) / 4 == p - BORDER_WIDTH_ALL;
     return (prop - BORDER) % 4 == p - BORDER_TOP;
 }
 static int parse_border(int p, char *text, border_values *out) {
     char *tokens[4];
     int count = shorthand_tokens(text, tokens, 4);
     if (!count) return 0;
-    if (border_longhand(p) || p >= BORDER_WIDTH_ALL) {
+    bool logical_pair = p >= BORDER_INLINE_WIDTH && p <= BORDER_BLOCK_COLOR;
+    if (border_longhand(p) || (p >= BORDER_WIDTH_ALL && p <= BORDER_COLOR_ALL) || logical_pair) {
         bool all = !border_longhand(p);
         if (!all && count != 1) return 0;
-        int base = all ? BORDER + 4 * (p - BORDER_WIDTH_ALL) : BORDER + ((p - BORDER) / 4) * 4;
+        if (logical_pair && count > 2) return 0;
+        int base = logical_pair ? BORDER + 4 * ((p - BORDER_INLINE_WIDTH) / 2) :
+                   all ? BORDER + 4 * (p - BORDER_WIDTH_ALL) : BORDER + ((p - BORDER) / 4) * 4;
         int values[4] = {0};
         color_kind kinds[4] = {COLOR_EXPLICIT};
         for (int i = 0; i < count; ++i) {
@@ -2514,7 +2543,10 @@ static int parse_border(int p, char *text, border_values *out) {
             else if (!value(base, v, &values[i])) return 0;
         }
         for (int side = 0; side < 4; ++side) {
-            int i = side < count ? side : count == 1 ? 0 : side == 2 ? 0 : 1;
+            bool in_line = logical_pair && (p - BORDER_INLINE_WIDTH) % 2 == 0;
+            int start = in_line ? 3 : 0;
+            int i = logical_pair ? (count == 1 || side == start ? 0 : 1) :
+                    side < count ? side : count == 1 ? 0 : side == 2 ? 0 : 1;
             out->values[base - BORDER + side] = values[i];
             out->colors[side] = kinds[i];
         }
