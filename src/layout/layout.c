@@ -3339,6 +3339,14 @@ static bool grid_relative_simple_subtree(const sb_document *doc, size_t root) {
     return true;
 }
 
+/* Whole ch sizes resolve to whole measured advances. Fractional ch
+ * contributions need subpixel track bases, so retain the fallback. */
+static bool grid_mixed_width_safe(int value) {
+    if (!value || value == INT_MIN) return true;
+    if (value < 0 || value >= SB_WIDTH_CH + 0x10000000) return false;
+    return value < SB_WIDTH_CH || (value - SB_WIDTH_CH) % 100 == 0;
+}
+
 /* Mixed flex placement measures empty or simple text items. Other
  * horizontal contributions need general intrinsic sizing first. */
 static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
@@ -3348,9 +3356,8 @@ static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
          !grid_relative_simple_subtree(f->doc, node)) ||
         s->grid || s->flex_row || s->fit_content_width ||
         s->min_content_width || s->max_content_width ||
-        (s->width && ((s->width < 0 && s->width != INT_MIN) ||
-                      s->width >= SB_WIDTH_CH || !safe_position)) ||
-        (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
+        !grid_mixed_width_safe(s->width) || (s->width && !safe_position) ||
+        !grid_mixed_width_safe(s->min_width) ||
         (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
         s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
         ((s->border || s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) &&
