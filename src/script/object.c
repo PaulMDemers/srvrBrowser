@@ -288,7 +288,8 @@ static unsigned array_method_key(const js_string *key) {
         {"at", JS_INTRINSIC_ARRAY_AT}, {"reverse", JS_INTRINSIC_ARRAY_REVERSE},
         {"concat", JS_INTRINSIC_ARRAY_CONCAT}, {"fill", JS_INTRINSIC_ARRAY_FILL},
         {"lastIndexOf", JS_INTRINSIC_ARRAY_LAST_INDEX_OF}, {"toReversed", JS_INTRINSIC_ARRAY_TO_REVERSED},
-        {"with", JS_INTRINSIC_ARRAY_WITH}, {"copyWithin", JS_INTRINSIC_ARRAY_COPY_WITHIN}
+        {"with", JS_INTRINSIC_ARRAY_WITH}, {"copyWithin", JS_INTRINSIC_ARRAY_COPY_WITHIN},
+        {"shift", JS_INTRINSIC_ARRAY_SHIFT}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -962,12 +963,36 @@ static bool array_copy_within(program *p, js_value array, const js_value *args, 
     return true;
 }
 
+/* Keep the removed value rooted while moving the remaining properties and
+ * shrinking the array. Holes are preserved by the shared copy operation. */
+static bool array_shift(program *p, js_value array, size_t offset, js_value *out) {
+    uint32_t length = array.object->array_length;
+    if (!length) { *out = (js_value){.kind = SB_SCRIPT_UNDEFINED}; return true; }
+    js_value first, zero = {.kind = SB_SCRIPT_NUMBER, .number = 0};
+    if (!js_read_computed(p, offset, array, zero, false, &first)) return false;
+    frame root = {.caller = p->active, .stack = &first, .top = 1};
+    p->active = &root;
+    js_value args[] = {zero, {.kind = SB_SCRIPT_NUMBER, .number = 1}};
+    js_value ignored;
+    bool ok = array_copy_within(p, array, args, 2, offset, &ignored);
+    if (ok) {
+        js_value new_length = {.kind = SB_SCRIPT_NUMBER, .number = length - 1};
+        ok = set_array_length(p, array.object, new_length, offset);
+    }
+    p->active = root.caller;
+    if (!ok) { js_release(p, first); return false; }
+    *out = first;
+    return true;
+}
+
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
                      size_t offset, js_value *out) {
     js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_SHIFT)
+        return array_shift(p, array, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_COPY_WITHIN)
         return array_copy_within(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_TO_REVERSED || callee.method == JS_INTRINSIC_ARRAY_WITH)
@@ -1087,6 +1112,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "toReversed")) method = JS_INTRINSIC_ARRAY_TO_REVERSED;
         else if (js_matches(p, key->offset, key->name.length, "with")) method = JS_INTRINSIC_ARRAY_WITH;
         else if (js_matches(p, key->offset, key->name.length, "copyWithin")) method = JS_INTRINSIC_ARRAY_COPY_WITHIN;
+        else if (js_matches(p, key->offset, key->name.length, "shift")) method = JS_INTRINSIC_ARRAY_SHIFT;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};
