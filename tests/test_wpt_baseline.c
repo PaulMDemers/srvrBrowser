@@ -319,7 +319,23 @@ static void percentage_cards(const pair *p, const uint32_t *ref, int height) {
 #define RATIO_GREEN(kind, number) \
     {"css/css-sizing/aspect-ratio/" kind "-aspect-ratio-" number ".html", \
      "css/reference/ref-filled-green-100px-square.xht", PASS, NULL, green_square_with_ink, 0x008000, 0x008000, 100, 100}
+/* The reference uses positioned boxes. Both content bands and the
+ * entire padded 100px area must survive independently of grid sizing. */
+static void padded_columns(const pair *p, const uint32_t *reference, int height) {
+    assert(height >= p->height);
+    for (int y = 0; y < p->height; ++y) {
+        for (int x = 0; x < p->width; ++x) {
+            bool content = y < 20 && ((x >= 8 && x < 28) || (x >= 48 && x < 88));
+            assert(reference[y * WIDTH + x] == (content ? p->left : p->right));
+        }
+        assert(reference[y * WIDTH + p->width] == 0xffffff);
+    }
+}
+
 static const pair cases[] = {
+    {"css/css-grid/layout-algorithm/grid-max-content-tracks-items-with-paddings-001.html",
+     "css/css-grid/layout-algorithm/grid-max-content-tracks-items-with-paddings-001-ref.html",
+     PASS, NULL, padded_columns, 0x800080, 0x0000ff, 100, 100},
     RATIO_GREEN("flex", "001"),
     RATIO_GREEN("flex", "002"),
     RATIO_GREEN("flex", "005"),
