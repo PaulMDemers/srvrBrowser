@@ -2458,6 +2458,7 @@ typedef struct {
     grid_span local[SB_GRID_COLUMNS], *spans;
     bounds *contributions; /* Immutable across intrinsic and final sizing passes. */
     int count, extent, leading;
+    bool mixed_flex_min;
 } grid_axis;
 
 /* Explicit tracks fit inline. Allocate only when the actual number of
@@ -2468,6 +2469,7 @@ static int grid_axis_init(sb_layout *l, grid_axis *axis, size_t count, int leadi
     axis->count = (int)count;
     axis->leading = leading;
     axis->contributions = NULL;
+    axis->mixed_flex_min = false;
     axis->spans = count <= SB_GRID_COLUMNS ? axis->local :
                   sb_alloc(&l->arena, count * sizeof(grid_span));
     return axis->spans ? 0 : -1;
@@ -2640,6 +2642,8 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             minimum = (int64_t)content * GRID_UNITS;
         } else if (flex && measured && (!minima[i] || (basis < 0 && minima[i] >= SB_GRID_PERCENT)))
             minimum = (int64_t)measured[i] * GRID_UNITS;
+        else if (flex && !measured && axis->mixed_flex_min && !minima[i])
+            minimum = (int64_t)axis->contributions[axis->leading + i].min * GRID_UNITS;
         else minimum = grid_length(l, minima[i], basis);
         if (flex) {
             sizes[i] = minimum;
@@ -3248,15 +3252,20 @@ static int grid_auto_span(int start, int end, unsigned negative) {
     return start < 0 ? -start : end < 0 ? -end : 1;
 }
 
-/* The existing 1fr sizing has no general automatic content minimum.
- * Admit flexible spans only when every item has a zero horizontal floor:
- * empty content, or simple text with an explicit zero minimum. */
+/* Mixed placement uses the existing flex allocator for factors at least
+ * one. Smaller factors have partial-fill behavior kept on the old path. */
+static bool grid_mixed_flex_track(int value) {
+    return flexible_track(value) && value >= SB_FLEX_ONE;
+}
+
+/* Mixed flex placement measures empty or simple text items. Other
+ * horizontal contributions need general intrinsic sizing first. */
 static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
     const sb_style *s = &f->doc->nodes[node].style;
-    if (s->grid || s->flex_row || s->width || (s->min_width && s->min_width != INT_MIN) || s->border ||
+    if (s->grid || s->flex_row || s->width || s->max_width || s->fit_content_width ||
+        s->min_content_width || s->max_content_width || (s->min_width && s->min_width != INT_MIN) || s->border ||
         s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) return false;
-    return zero_intrinsic_content(f->doc, node) ||
-           (s->min_width == INT_MIN && simple_intrinsic_text(f->doc, &f->doc->nodes[node]));
+    return zero_intrinsic_content(f->doc, node) || simple_intrinsic_text(f->doc, &f->doc->nodes[node]);
 }
 
 /* Grid 8.5, steps 1, 2 and 4. For row flow, reserve definite cells,
@@ -3275,7 +3284,7 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     grid_range x_extent = *columns, y_extent = *rows;
     bool has_auto = false, has_fixed = false, has_row = false, has_column = false, has_auto_span = false;
     bool flex_safe = !grid->fit_content_width && !grid->min_content_width && !grid->max_content_width;
-    bool flex_span = false;
+    bool flex_span = false, spanning_text_floor = false;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
         size_t node = item_node(f, pos);
@@ -3289,7 +3298,12 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             if (span > MIXED_COLUMNS) return 0;
             *cell = (grid_cell){.line = INT_MIN, .slot = INT_MIN, .slot_span = span};
             has_auto = true;
-            if (span > 1) has_auto_span = true;
+            if (span > 1) {
+                has_auto_span = true;
+                if (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only) &&
+                    !zero_intrinsic_content(f->doc, node))
+                    spanning_text_floor = true;
+            }
             if (span > x_extent.limit) x_extent.limit = span;
             continue;
         }
@@ -3315,18 +3329,20 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         if (!grid_ranges(grid, s, &x, &y) || x.first < 0 || y.first < 0 ||
             x.limit > MIXED_COLUMNS || y.limit > MIXED_ROWS) return 0;
         /* Mixed spanning placement admits fixed integer tracks and the
-         * bounded 1fr case checked against item minimums below. */
+         * bounded flex case checked against item minimums below. */
         if (x.limit > x.first + 1) for (int j = x.first; j < x.limit; ++j) {
             int value = grid_track_value(j, grid->grid_columns, grid->grid_count,
                                          grid->grid_auto_columns, grid->grid_auto_column_count);
             bool plain = j >= grid->grid_count || !grid->grid_column_min[j];
-            bool flex = j < grid->grid_count && value == SB_FLEX_ONE && plain;
+            bool flex = j < grid->grid_count && grid_mixed_flex_track(value) && plain;
             if (flex) flex_span = true;
             if (!flex && (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))))
                 return 0;
         }
         *cell = (grid_cell){.line = y.first, .slot = x.first,
                             .line_span = y.limit - y.first, .slot_span = x.limit - x.first};
+        if (x.limit > x.first + 1 && s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only) &&
+            !zero_intrinsic_content(f->doc, node)) spanning_text_floor = true;
         has_fixed = true;
         if (x.limit > x_extent.limit) x_extent.limit = x.limit;
         if (y.limit > y_extent.limit) y_extent.limit = y.limit;
@@ -3356,17 +3372,17 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         next[row] = (unsigned char)(col + 1);
     }
     /* Flexible spans need zero item floors; general intrinsic minimums and
-     * non-unit flex factors remain on the existing fallback path. */
+     * sub-unit flex factors remain on the existing fallback path. */
     if (has_auto_span || flex_span) for (int i = 0; i < x_extent.limit; ++i) {
         int value = grid_track_value(i, grid->grid_columns, grid->grid_count,
                                      grid->grid_auto_columns, grid->grid_auto_column_count);
         bool plain = i >= grid->grid_count || !grid->grid_column_min[i];
-        bool flex = i < grid->grid_count && value == SB_FLEX_ONE && plain;
+        bool flex = i < grid->grid_count && grid_mixed_flex_track(value) && plain;
         if (flex) flex_span = true;
         if (!flex && (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))))
             return 0;
     }
-    if (flex_span && !flex_safe) return 0;
+    if (flex_span && (!flex_safe || spanning_text_floor)) return 0;
     int row = 0, col = 0;
     for (size_t i = 0; i < count; ++i) {
         if (cells[i].line != INT_MIN) continue;
@@ -3683,6 +3699,22 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
                              bool numbered, const grid_cell *cells) {
     const sb_style *s = &container->style;
     bool needs_bases = axis->count > s->grid_count && !s->grid_auto_column_count;
+    bool has_mixed_flex_span = false;
+    if (cells) {
+        const grid_cell *cell = cells;
+        for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+            const sb_node *n = &f->doc->nodes[item_node(f, pos)];
+            if (!n->tag || n->style.display == SB_NONE || n->style.position == SB_ABSOLUTE) continue;
+            int first = s->grid_column_flow ? cell->line : cell->slot;
+            int span = s->grid_column_flow ? cell->line_span : cell->slot_span;
+            if (span > 1) for (int i = first; i < first + span; ++i)
+                if (i >= 0 && i < s->grid_count && grid_mixed_flex_track(s->grid_columns[i]) &&
+                    !s->grid_column_min[i]) has_mixed_flex_span = true;
+            ++cell;
+        }
+    }
+    axis->mixed_flex_min = has_mixed_flex_span;
+    if (axis->mixed_flex_min) needs_bases = true;
     for (int i = 0; i < s->grid_count; ++i)
         if (s->grid_columns[i] == SB_GRID_AUTO || s->grid_column_min[i] == SB_GRID_MIN_CONTENT)
             needs_bases = true;
@@ -3740,8 +3772,19 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         }
         int track = (int)col - axis->leading;
         bool content_min = track >= 0 && track < s->grid_count && s->grid_column_min[track] == SB_GRID_MIN_CONTENT;
-        if (span == 1 && !content_min && grid_track_value(track, s->grid_columns, s->grid_count,
+        bool flex_min = axis->mixed_flex_min && track >= 0 && track < s->grid_count &&
+                        grid_mixed_flex_track(s->grid_columns[track]) && !s->grid_column_min[track];
+        if (span == 1 && !content_min && !flex_min && grid_track_value(track, s->grid_columns, s->grid_count,
                                        s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
+        if (flex_min) {
+            int minimum = 0, maximum = 0;
+            if (n->style.min_width != INT_MIN && (!n->style.clip_overflow || n->style.overflow_clip_only) &&
+                !zero_intrinsic_content(f->doc, i) && intrinsic_text_widths(&intrinsic, n, &minimum, &maximum))
+                return -1;
+            bounds *c = &axis->contributions[col];
+            if (minimum > c->min) c->min = minimum;
+            continue;
+        }
         int extra, base, preferred, minimum, maximum;
         if (flex_item_sizes(&intrinsic, i, &extra, &base, NULL, NULL, &preferred) ||
             nonnegative_size(f->layout, (int64_t)base + extra, &minimum) ||

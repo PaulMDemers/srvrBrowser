@@ -1159,9 +1159,9 @@ static int value(int prop, const char *s, int *out) {
             return 1;
         }
         if (eq_ascii(s, "inherit")) { *out = -1; return 1; }
-        if (!eq_ascii(s, "clip") && !eq_ascii(s, "hidden"))
-            return 0;
-        *out = 1;
+        if (eq_ascii(s, "clip")) *out = 2;
+        else if (eq_ascii(s, "hidden")) *out = 1;
+        else return 0;
         return 1;
     }
     if (prop == OBJECT_FIT) {
@@ -3900,6 +3900,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         case OVERFLOW:
             s->clip_overflow = d->value < 0 ? (parent && parent->clip_overflow) : d->value != 0;
+            s->overflow_clip_only = d->value < 0 ? (parent && parent->overflow_clip_only) : d->value == 2;
             s->visible_overflow = !s->clip_overflow;
             break;
         case OBJECT_FIT:

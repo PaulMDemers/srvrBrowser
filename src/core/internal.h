@@ -100,6 +100,7 @@ typedef struct {
     bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
     bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
     bool border_box, overflow_wrap, clip_overflow, visible_overflow, z_index_set;
+    bool overflow_clip_only; /* overflow:clip is non-scrollable, unlike hidden. */
 } sb_style;
 
 static inline bool sb_paints_background(const sb_style *style) {

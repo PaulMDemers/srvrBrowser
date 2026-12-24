@@ -397,9 +397,79 @@ static void flexible_columns(int repeat, int text, int definite) {
     sb_view_destroy(view);
 }
 
+static sb_metrics scaled_measure(void *context, int size, const char *text) {
+    (void)context; return (sb_metrics){(int)strlen(text) * size / 2, size, 0};
+}
+/* A singleton's automatic minimum freezes the first 1fr track at its
+ * 200px min-content size; zero min-width or hidden overflow releases it. */
+static void flexible_minimum(int mode) {
+    char html[1200];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-template-columns:repeat(3,1fr);"
+        "grid-auto-rows:10px;column-gap:4px;font-size:10px;line-height:10px;background:red;%s}"
+        "#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='%s'>WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW</div>"
+        "<div id=b style='grid-column:span 2'></div><div id=c></div></div>",
+        mode == 4 ? "overflow:clip" : mode == 5 ? "overflow:hidden" : "",
+        mode == 1 ? "min-width:0" : mode == 2 ? "overflow:hidden" : mode == 3 ? "overflow:clip" :
+        mode >= 4 ? "overflow:inherit" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int viewport[] = {98,158,308}, flexible[] = {30,50,100}, later[] = {0,0,50};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100) && !sb_view_layout(view, viewport[v] * z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        bool released = mode == 1 || mode == 2 || mode == 5;
+        int first = released ? flexible[v] : 200, other = released ? flexible[v] : later[v];
+        if (a->w != first * z || b->x != (first + 4) * z || b->w != (other * 2 + 4) * z ||
+            c->x != 0 || c->y != 10 * z)
+            fprintf(stderr,"flex min mode%d viewport%d z%d: a %d b %d/%d c %d,%d expected %d %d/%d\n",
+                    mode,viewport[v],z,a->w,b->x,b->w,c->x,c->y,first*z,(first+4)*z,(other*2+4)*z);
+        assert(a->w == first * z && b->x == (first + 4) * z && b->w == (other * 2 + 4) * z &&
+               c->x == 0 && c->y == 10 * z);
+    }
+    sb_view_destroy(view);
+}
+
+static void flexible_unequal(int mode, int first_double) {
+    char html[1200];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-template-columns:%s;"
+        "grid-auto-rows:10px;column-gap:4px;font-size:10px;line-height:10px;background:red}"
+        "#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='%s'>WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW</div>"
+        "<div id=b style='grid-column:span 2'></div><div id=c></div></div>",
+        first_double ? "2fr 1fr 1fr" : "1fr 2fr 1fr",
+        mode == 1 ? "min-width:0" : mode == 2 ? "overflow:hidden" : mode == 3 ? "overflow:clip" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int viewport[] = {108,208,508}, flexible[] = {25,50,125}, later[] = {0,0,300};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100) && !sb_view_layout(view, viewport[v] * z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        bool released = mode == 1 || mode == 2;
+        int first = released ? flexible[v] * (first_double ? 2 : 1) :
+                    first_double && v == 2 ? 250 : 200;
+        int rest = released ? flexible[v] * (first_double ? 2 : 3) :
+                   first_double && v == 2 ? 250 : later[v];
+        if (a->w != first * z || b->x != (first + 4) * z || b->w != (rest + 4) * z ||
+            c->x != 0 || c->y != 10 * z)
+            fprintf(stderr,"unequal min mode%d viewport%d z%d: a %d b %d/%d c %d,%d expected %d %d/%d\n",
+                    mode,viewport[v],z,a->w,b->x,b->w,c->x,c->y,first*z,(first+4)*z,(rest+4)*z);
+        assert(a->w == first * z && b->x == (first + 4) * z && b->w == (rest + 4) * z &&
+               c->x == 0 && c->y == 10 * z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    for (int mode = 0; mode < 4; ++mode)
+        for (int first_double = 0; first_double < 2; ++first_double) flexible_unequal(mode, first_double);
+    for (int mode = 0; mode < 6; ++mode) flexible_minimum(mode);
     for (int repeat = 0; repeat < 2; ++repeat)
         for (int text = 0; text < 2; ++text)
             for (int definite = 0; definite < 2; ++definite) flexible_columns(repeat, text, definite);
