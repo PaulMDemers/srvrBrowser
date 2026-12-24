@@ -236,7 +236,7 @@ static bool computed_key(program *p, size_t offset, js_value base, js_value key,
     return js_normalize_computed_key(p, offset, key, converted);
 }
 
-/* Snapshot indexed arrays and the host's explicitly supported collections.
+/* Snapshot strings, indexed arrays, and explicitly supported collections.
  * The source remains in the caller frame. Root both the destination and each
  * current item while allocation may collect weak host wrappers. */
 bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset, js_value *out) {
@@ -244,22 +244,30 @@ bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset,
     if (argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from mapping");
     js_value source = args[0];
-    bool array = js_is_array(source);
-    size_t id = array ? 0 : js_host_id(source);
-    uint32_t length;
+    bool array = js_is_array(source), string = source.kind == SB_SCRIPT_STRING;
+    size_t id = array || string ? 0 : js_host_id(source);
+    uint32_t length = 0;
     if (array) length = source.object->array_length;
-    else if (!id || !p->host.indexed_length || !p->host.read_index)
-        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
-    else if (!p->host.indexed_length(p, source, offset, &length)) return false;
+    else if (!string) {
+        if (!id || !p->host.indexed_length || !p->host.read_index)
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
+        if (!p->host.indexed_length(p, source, offset, &length)) return false;
+    }
     js_value roots[2] = {{0}, {0}};
     if (!js_new_array(p, offset, &roots[0])) return false;
     frame root = {.caller = p->active, .stack = roots, .top = 2};
     p->active = &root;
     bool ok = true;
-    for (uint32_t i = 0; i < length; ++i) {
+    uint32_t cursor = 0;
+    for (uint32_t i = 0;; ++i) {
+        if (!string && i >= length) break;
         if (!js_step(&p->s, offset)) { ok = false; break; }
         js_value key = {.kind = SB_SCRIPT_NUMBER, .number = i};
-        if (array) ok = js_read_computed(p, offset, source, key, false, &roots[1]);
+        if (string) {
+            bool has;
+            ok = js_iteration_next(p, source, &cursor, offset, &has, &roots[1]);
+            if (!ok || !has) break;
+        } else if (array) ok = js_read_computed(p, offset, source, key, false, &roots[1]);
         else ok = p->host.read_index(p, offset, id, source, i, &roots[1]);
         if (!ok) break;
         ok = js_write_computed(p, offset, roots[0], key, roots[1]);
