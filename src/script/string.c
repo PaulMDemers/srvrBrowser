@@ -239,6 +239,39 @@ done:
     return ok;
 }
 
+/* ECMAScript whitespace is defined over UTF-16 units, not locale whitespace. */
+static bool string_trim(program *p, js_value callee, size_t offset, js_value *out) {
+    const js_string *text = callee.string;
+    size_t start = 0, end = text->length, scanned = 0;
+    if (callee.method != JS_INTRINSIC_STRING_TRIM_END) {
+        while (start < end) {
+            if (!(scanned++ % TEXT_BLOCK) && !js_step(&p->s, offset)) return false;
+            if (!js_ecma_whitespace(text->units[start])) break;
+            ++start;
+        }
+    }
+    if (callee.method != JS_INTRINSIC_STRING_TRIM_START) {
+        while (end > start) {
+            if (!(scanned++ % TEXT_BLOCK) && !js_step(&p->s, offset)) return false;
+            if (!js_ecma_whitespace(text->units[end - 1])) break;
+            --end;
+        }
+    }
+    if (!start && end == text->length) {
+        *out = js_retain((js_value){.kind = SB_SCRIPT_STRING, .string = callee.string});
+        return true;
+    }
+    js_string *trimmed = js_create_string(p, end - start, offset);
+    if (!trimmed) return false;
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = trimmed};
+    for (size_t i = 0; i < end - start; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { js_release(p, value); return false; }
+        trimmed->units[i] = text->units[start + i];
+    }
+    *out = value;
+    return true;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -251,6 +284,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
         callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF)
         return string_search(p, callee, args, argc, offset, out);
+    if (callee.method >= JS_INTRINSIC_STRING_TRIM && callee.method <= JS_INTRINSIC_STRING_TRIM_END)
+        return string_trim(p, callee, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_SPLIT)
         return string_split(p, callee, args, argc, offset, out);
     if (callee.method >= JS_INTRINSIC_STRING_SLICE && callee.method <= JS_INTRINSIC_STRING_CHAR_CODE_AT)

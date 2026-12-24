@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static bool whitespace(uint16_t c) {
+bool js_ecma_whitespace(uint16_t c) {
     return (c >= 0x09 && c <= 0x0d) || c == 0x20 || c == 0xa0 || c == 0x1680 ||
            (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||
            c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff;
@@ -24,8 +24,8 @@ bool js_string_number(program *p, const js_string *s, size_t offset, double *out
     for (size_t i = 0; i < length; ++i)
         if (i % 64 == 0 && !js_step(&p->s, offset)) return false;
     size_t first = 0, end = length;
-    while (first < end && whitespace(u[first])) ++first;
-    while (end > first && whitespace(u[end - 1])) --end;
+    while (first < end && js_ecma_whitespace(u[first])) ++first;
+    while (end > first && js_ecma_whitespace(u[end - 1])) --end;
     if (first == end) { *out = 0.0; return true; }
 
     size_t at = first;

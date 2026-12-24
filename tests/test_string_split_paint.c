@@ -15,18 +15,16 @@ static const char initial[] = STYLE "<div class=grid><div id=a class='item initi
                                     "<div id=b class='item initial'><a href=second></a></div></div>";
 static const char updated[] = STYLE "<div class=grid><div id=a class='item wide'><a href=first></a></div>"
                                     "<div id=b class='item wide'><a href=second></a></div></div>";
-static const char script[] =
+static const char script_template[] =
     "let saved=document.querySelectorAll('.initial');"
     "function initial(){return saved.length===2 && saved[0]===document.getElementById('a') && "
     "saved[1]===document.getElementById('b') && document.querySelectorAll('.wide').length===0;}"
-    "function widen(){let parts='item wide'.split(' ');saved[0].className=parts[0]+' "
-    "'+parts[1];saved[1].className=parts[0]+' '+parts[1];"
+    "function widen(){%s"
     "let q=document.querySelectorAll('.wide');return q.length===2 && q[0]===saved[0] && q[1]===saved[1] && "
     "document.querySelectorAll('.initial').length===0;}"
     "function wide(){let q=document.querySelectorAll('.wide');return saved.length===2 && "
     "q.length===2 && q[0]===saved[0] && q[1]===saved[1] && document.querySelectorAll('.initial').length===0;}"
-    "function restore(){let parts='item initial'.split(' ');saved[0].className=parts[0]+' "
-    "'+parts[1];saved[1].className=parts[0]+' '+parts[1];"
+    "function restore(){%s"
     "return saved.length===2 && document.querySelectorAll('.wide').length===0;}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
@@ -88,7 +86,10 @@ static void all(sb_view *view, sb_view *reference, int wide) {
         for (int density = 1; density <= 2; ++density)
             compare(view, reference, wide, zoom, density);
 }
-int main(void) {
+static void run(const char *label, const char *widen, const char *restore) {
+    char script[2048];
+    int length = snprintf(script, sizeof script, script_template, widen, restore);
+    assert(length > 0 && (size_t)length < sizeof script);
     sb_view *view = page(initial), *before = page(initial), *after = page(updated);
     sb_script_realm *realm = NULL;
     sb_script_result result = {0};
@@ -117,6 +118,13 @@ int main(void) {
     sb_view_destroy(after);
     sb_view_destroy(before);
     sb_view_destroy(view);
-    puts("split class grid mutation and rollback passed");
+    printf("%s class grid mutation and rollback passed\n", label);
+}
+
+int main(void) {
+    run("split", "let p='item wide'.split(' ');saved[0].className=p[0]+' '+p[1];saved[1].className=p[0]+' '+p[1];",
+        "let p='item initial'.split(' ');saved[0].className=p[0]+' '+p[1];saved[1].className=p[0]+' '+p[1];");
+    run("trim", "let n='  item wide  '.trim();saved[0].className=n;saved[1].className=n;",
+        "let n='  item initial  '.trim();saved[0].className=n;saved[1].className=n;");
     return 0;
 }
