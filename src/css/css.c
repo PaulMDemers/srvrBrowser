@@ -5842,7 +5842,12 @@ static int check_inline_contents(sb_document *doc, size_t root, sb_style_budget 
         const sb_style *c = &n->style;
         if (s->flex_row || s->grid) {
             if (c->display == SB_NONE) continue;
-            if (c->display == (n->parent == root ? SB_BLOCK : SB_INLINE) &&
+            /* A normal block inside a flex item moves with that item.
+             * Keep floats and independent formatting contexts out. */
+            bool inner_block = s->flex_row && n->parent != root && c->display == SB_BLOCK &&
+                               doc->nodes[n->parent].style.display == SB_BLOCK &&
+                               !c->float_side && !c->flow_root;
+            if ((inner_block || c->display == (n->parent == root ? SB_BLOCK : SB_INLINE)) &&
                 !c->grid && !c->flex_row && c->position == SB_STATIC && !c->z_index_set &&
                 !sb_control_node(n) && strcmp(n->tag, "img")) continue;
             box->style.display = SB_BLOCK;
