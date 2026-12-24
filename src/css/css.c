@@ -169,9 +169,10 @@ static bool spacing_property(int p) {
     return (p >= MARGIN_TOP && p <= MARGIN_LEFT) || (p >= PADDING_TOP && p <= PADDING_LEFT);
 }
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
+static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == ROW_GAP || p == COLUMN_GAP ||
-           sizing_property(p) || spacing_property(p) || inset_property(p);
+           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -3320,7 +3321,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 }
 
 /* Custom properties are computed per element and live only in this restyle's
- * scratch arena. Color, size, spacing and gap properties support substitution. */
+ * scratch arena. Color, size, spacing, gap, inset and font longhands support substitution. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity, resolving;
@@ -3574,12 +3575,20 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     s->background_transparency = (uint8_t)((uint32_t)color >> 24);
                     s->has_background = s->background_transparency != 255;
                 }
+            } else if (typography_property(d->prop)) {
+                if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset"))
+                    resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
+                else if (eq_ascii(text, "initial"))
+                    resolved_value = d->prop == FONT_SIZE ? 16 : LINE_NORMAL;
+                else if (!value(d->prop, text, &resolved_value))
+                    resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
             } else if (!expanded || !(d->pending_shorthand
                                       ? pending_spacing_value(d->prop, text, &resolved_value)
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
-                !inset_property(d->prop) && d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
+                !inset_property(d->prop) && !typography_property(d->prop) &&
+                d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
@@ -3715,10 +3724,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 ? (parent ? parent->padding[d->prop - PADDING_TOP] : 0) : resolved_value;
             break;
         case FONT_SIZE:
-            s->font_size = computed_font(d->value, parent_font, root_font);
+            s->font_size = computed_font(resolved_value, parent_font, root_font);
             break;
         case LINE_HEIGHT:
-            *line_raw = d->value;
+            *line_raw = resolved_value;
             break;
         case VISIBILITY:
             s->invisible = d->value < 0 ? (parent && parent->invisible) : d->value != 0;
