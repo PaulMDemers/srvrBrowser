@@ -29,7 +29,7 @@ enum {
     TERM_ONLY_CHILD, TERM_EMPTY, TERM_FIRST_OF_TYPE, TERM_LAST_OF_TYPE, TERM_ONLY_OF_TYPE,
     TERM_NTH_CHILD, TERM_NTH_LAST_CHILD, TERM_NTH_OF_TYPE, TERM_NTH_LAST_OF_TYPE,
     TERM_ATTRIBUTE, TERM_LINK, TERM_VISITED, TERM_LANG, TERM_ENABLED, TERM_DISABLED, TERM_REQUIRED, TERM_OPTIONAL,
-    TERM_READ_ONLY, TERM_READ_WRITE,
+    TERM_READ_ONLY, TERM_READ_WRITE, TERM_DEFINED,
     TERM_IS, TERM_WHERE, TERM_NOT, TERM_HAS,
     TERM_FILTERED_CHILD, TERM_FILTERED_LAST_CHILD
 };
@@ -3394,6 +3394,7 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                     {"enabled", TERM_ENABLED}, {"disabled", TERM_DISABLED},
                     {"required", TERM_REQUIRED}, {"optional", TERM_OPTIONAL},
                     {"read-only", TERM_READ_ONLY}, {"read-write", TERM_READ_WRITE},
+                    {"defined", TERM_DEFINED},
                     {"is", TERM_IS}, {"where", TERM_WHERE}, {"not", TERM_NOT},
                     {"has", TERM_HAS},
                     {"root", TERM_ROOT}, {"scope", TERM_SCOPE},
@@ -4018,6 +4019,30 @@ static int read_write_state(sb_view *view, sb_style_budget *budget, const select
     }
 }
 
+/* The host has no custom-element registry. Ordinary HTML elements are
+ * defined; hyphenated custom candidates and parser-time `is` candidates
+ * remain undefined. Reserved SVG names are ordinary HTML elements here. */
+static int defined_state(sb_view *view, sb_style_budget *budget, const sb_node *node) {
+    for (const sb_attr *a = node->attributes; a; a = a->next) {
+        if (budget && style_charge(view, budget)) return -1;
+        if (!strcmp(a->name, "is")) return 0;
+    }
+    size_t length = 0;
+    bool hyphen = false;
+    while (node->tag[length]) {
+        if (budget && !(length % 64) && style_charge(view, budget)) return -1;
+        if (node->tag[length] == '-') hyphen = true;
+        ++length;
+    }
+    if (budget && !(length % 64) && style_charge(view, budget)) return -1;
+    if (!hyphen) return 1;
+    static const char *const reserved[] = {"annotation-xml", "color-profile", "font-face", "font-face-src",
+                                           "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"};
+    for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; ++i)
+        if (strlen(reserved[i]) == length && !memcmp(node->tag, reserved[i], length)) return 1;
+    return 0;
+}
+
 static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_node *node,
                             size_t index, const selector_state *state, const selector *sel, int part) {
     sb_node staged;
@@ -4069,6 +4094,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
             matched = t->kind == TERM_READ_WRITE ? writable : !writable;
             break;
         }
+        case TERM_DEFINED: matched = defined_state(view, budget, node); break;
         /* Treat all hyperlinks as unvisited, independent of host history. */
         case TERM_VISITED: matched = 0; break;
         case TERM_LINK: {
