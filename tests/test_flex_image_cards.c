@@ -236,6 +236,68 @@ static void direct_images(int mode) {
     sb_view_destroy(view);
 }
 
+static void direct_stretch(int mode) {
+    const char *rules[]={"", "#g{height:80px}img{width:64px;flex-shrink:0}",
+                         "img{min-height:40px;flex-shrink:0}"};
+    char html[900];
+    int len=snprintf(html,sizeof html,
+        "<style>body{margin:0;background:white}#g{display:flex;width:300px;background:white}"
+        "#box{width:20px;height:80px;flex-shrink:0;background:red}%s</style>"
+        "<a id=g href=gallery><img id=ia src=tile.bmp><div id=box></div>"
+        "<img id=ib src=tile.bmp></a>",rules[mode]);
+    assert(len>0 && (size_t)len<sizeof html);
+    sb_view *view=load_site(html,0,2);
+    int image_width=mode==2 ? 80 : 64;
+    for (int z=1; z<=2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,300*z));
+        const sb_command *a=command(view,"ia",SB_IMAGE), *b=command(view,"ib",SB_IMAGE);
+        const sb_command *box=command(view,"box",SB_FILL);
+        assert(a->x==0 && a->y==0 && a->w==image_width*z && a->h==80*z);
+        assert(box->x==image_width*z && box->y==0 && box->w==20*z && box->h==80*z);
+        assert(b->x==(image_width+20)*z && b->y==0 && b->w==image_width*z && b->h==80*z);
+        for (int scale=1; scale<=2; ++scale) {
+            int width=300*z, height=80*z, stride=width*scale+3;
+            uint32_t *pixels=malloc((size_t)stride*height*scale*sizeof *pixels);
+            assert(pixels);
+            for (size_t i=0; i<(size_t)stride*height*scale; ++i) pixels[i]=0xaaaaaaaa;
+            struct desk_canvas canvas;
+            assert(!desk_canvas_init_scaled(&canvas,pixels,width,height,stride,scale));
+            assert(!sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0));
+            for (int y=0; y<height*scale; ++y) for (int x=0; x<stride; ++x) {
+                int dx=x/scale;
+                uint32_t expected=x>=width*scale ? 0xaaaaaaaa :
+                    dx<image_width*z || (dx>=(image_width+20)*z && dx<(2*image_width+20)*z) ? 0x11aa22 :
+                    dx<(image_width+20)*z ? 0xff0000 : 0xffffff;
+                assert(pixels[(size_t)y*stride+x]==expected);
+                if (scale==1 && x<width) {
+                    size_t hit=sb_view_link_at(view,x,y);
+                    assert(hit && !strcmp(sb_view_link_href(view,hit),"gallery"));
+                }
+            }
+            free(pixels);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void direct_stretch_edges(void) {
+    const char *html="<style>body{margin:0}#g{display:flex;width:300px}"
+        "img{padding:5px;border:2px solid;margin:3px;flex-shrink:0}"
+        "#box{width:20px;height:80px;flex-shrink:0;background:red}</style>"
+        "<a id=g href=gallery><img id=ia src=tile.bmp><div id=box></div>"
+        "<img id=ib src=tile.bmp></a>";
+    sb_view *view=load_site(html,0,2);
+    for (int z=1; z<=2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,300*z));
+        const sb_command *a=command(view,"ia",SB_IMAGE), *b=command(view,"ib",SB_IMAGE);
+        const sb_command *box=command(view,"box",SB_FILL);
+        assert(a->x==10*z && a->y==10*z && a->w==64*z && a->h==60*z);
+        assert(box->x==84*z && box->y==0 && box->w==20*z && box->h==80*z);
+        assert(b->x==114*z && b->y==10*z && b->w==64*z && b->h==60*z);
+    }
+    sb_view_destroy(view);
+}
+
 static void direct_automatic_minimum(void) {
     const char *html="<style>body{margin:0}#g{display:flex;width:40px;gap:10px;"
         "align-items:flex-start}</style><a id=g href=gallery>"
@@ -258,9 +320,10 @@ static void direct_mixed_and_fallback(void) {
         "#g{align-items:flex-start}img{flex-grow:1}",
         "#g{align-items:flex-start}img{width:80px}",
         "#g{align-items:flex-start}img{width:50%;flex-shrink:0}",
-        "#g{align-items:stretch}"
+        "#g{height:80px;align-items:stretch}",
+        "img{max-height:50px;flex-shrink:0}"
     };
-    for (int mode=0; mode<5; ++mode) {
+    for (int mode=0; mode<6; ++mode) {
         char html[900];
         int len=snprintf(html,sizeof html,
             "<style>body{margin:0}#g{display:flex;width:140px;gap:10px;flex-wrap:wrap}%s</style>"
@@ -298,6 +361,8 @@ static void direct_mixed_and_fallback(void) {
 }
 
 int main(void) {
+    direct_stretch_edges();
+    for (int mode=0; mode<3; ++mode) direct_stretch(mode);
     direct_automatic_minimum();
     direct_mixed_and_fallback();
     for (int mode = 0; mode < 3; ++mode) direct_images(mode);

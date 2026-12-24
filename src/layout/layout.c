@@ -2281,7 +2281,17 @@ static int align_row_item(flow *f, flex_item *item, int end) {
             delta = item->auto_bottom ? spare / 2 : spare;
     } else if (item->stretch && spare > 0) {
         if (spare > INT_MAX) return error(f->layout, "alignment overflow");
-        return stretch_row_item(f->layout, &item->box, (int)spare);
+        if (stretch_row_item(f->layout, &item->box, (int)spare)) return -1;
+        const sb_node *n = &f->doc->nodes[item->node];
+        if (f->doc->nodes[f->block].style.flex_row &&
+            n->tag && !strcmp(n->tag, "img") && n->pixels) {
+            for (size_t i = item->first; i < item->after; ++i) {
+                sb_command *c = &f->layout->commands[i];
+                if (c->node == item->node && c->op == SB_IMAGE &&
+                    add(f->layout, c->h, (int)spare, &c->h)) return -1;
+            }
+        }
+        return 0;
     } else if (item->align == SB_ITEM_END || item->align == SB_ITEM_FLEX_END) delta = spare;
     else if (item->align == SB_ITEM_CENTER) delta = centered_offset(spare);
     return delta ? translate_commands(f->layout, item->first, item->after, 0, delta) : 0;
@@ -2655,8 +2665,12 @@ static int snap_flex_size(int size, int fraction, bounds limits, bool reverse, i
 
 /* Replaced layout currently cannot consume a flexed main size. Accept only
  * images whose used width cannot change during flex distribution. */
-static bool fixed_flex_image(const sb_node *n, const sb_style *container) {
+static bool fixed_flex_image(const flow *f, const sb_node *n, const sb_style *container) {
     const sb_style *s = &n->style;
+    bool stretch = item_alignment(container, s) == SB_ITEM_STRETCH && !s->height;
+    /* A definite container cross size transfers through an auto-width
+     * image's aspect ratio before flexing; bounded stretch also needs a
+     * separate max-height clamp. Both remain on the existing fallback. */
     if (container->flex_column || !n->tag || strcmp(n->tag, "img") || !n->pixels ||
         n->image_width <= 0 || n->image_height <= 0 ||
         s->position != SB_STATIC || s->float_side || s->clear_side || s->flex || s->flex_basis ||
@@ -2668,7 +2682,7 @@ static bool fixed_flex_image(const sb_node *n, const sb_style *container) {
         s->padding[2] < 0 || s->padding[3] < 0 || s->margin_percent ||
         s->margin[0] == SB_MARGIN_AUTO || s->margin[1] == SB_MARGIN_AUTO ||
         s->margin[2] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO ||
-        (item_alignment(container, s) == SB_ITEM_STRETCH && !s->height)) return false;
+        (stretch && (s->max_height || (f->child_height >= 0 && !s->width)))) return false;
     /* Natural size is also the automatic minimum. Specified sizes and
      * clipping may permit shrinkage, so require shrink:0 for those. */
     return !s->flex_shrink || (!s->width && !s->height && !s->min_width &&
@@ -2695,7 +2709,7 @@ static int flex_children(flow *f, size_t node) {
             for (const char *p = n->text; *p; ++p) if (!whitespace((unsigned char)*p)) return 0;
             continue;
         }
-        bool image = fixed_flex_image(n, style);
+        bool image = fixed_flex_image(f, n, style);
         if ((!image && n->style.display != SB_BLOCK) ||
             sb_control_node(n) || (!image && !strcmp(n->tag, "img")) || !strcmp(n->tag, "br") ||
             n->style.flex < 0) return 0;
