@@ -84,6 +84,16 @@ void *js_reserve(program *p, size_t count, size_t stride, size_t offset) {
 
 /* Compound assignments emit two extra instructions. Scan first so small
  * inputs only pay for the storage they can actually consume. */
+/* Count synthetic iterator cells only for lexical for-of headers. */
+static bool for_of_ahead(const js_state *source) {
+    js_state scan = *source; sb_script_result ignored = {0}; scan.result = &ignored;
+    js_token open, declaration, name, word;
+    return js_next(&scan, &open) && open.kind == JS_LPAREN &&
+           js_next(&scan, &declaration) && (declaration.kind == JS_LET || declaration.kind == JS_CONST) &&
+           js_next(&scan, &name) && name.kind == JS_NAME && js_next(&scan, &word) &&
+           word.kind == JS_NAME && word.length == 2 && !memcmp(scan.source + word.offset, "of", 2);
+}
+
 static bool allocate_program(program *p) {
     js_state *s = &p->s;
     /* Stop sizing at a malformed token. Let the parser report syntax
@@ -109,6 +119,11 @@ static bool allocate_program(program *p) {
         if (p->tokens == s->limits.tokens)
             return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "token limit exceeded");
         ++p->tokens;
+        if (t.kind == JS_FOR && for_of_ahead(&scan)) {
+            if (p->slots > s->limits.bindings || s->limits.bindings - p->slots < 2)
+                return js_fail(s, SB_SCRIPT_LIMIT, t.offset, "binding limit exceeded");
+            p->slots += 2;
+        }
         size_t instructions = t.kind == JS_FOR ? 9 :
                               (js_compound_operator(t.kind) || js_logical_assignment(t.kind)) ? 3 :
                               t.kind == JS_COMMA ? 2 : 1;
@@ -430,6 +445,8 @@ static bool compile_unit(sb_script_realm *next, const sb_script_realm *realm,
         if (!js_step(&p->s, start)) return false;
         binding *b = &p->bindings[i];
         *b = old->bindings[i];
+        /* Hidden loop cells have no source name and never enter lookup chains. */
+        if (!b->length) { ++p->used; continue; }
         size_t bucket = (name_hash(p->s.source + b->offset, b->length) + b->scope) % p->slots;
         b->next = p->buckets[bucket];
         p->buckets[bucket] = ++p->used;

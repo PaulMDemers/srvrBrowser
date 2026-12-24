@@ -394,6 +394,22 @@ static bool execute(program *p) {
                 js_release(p, f->completion);
                 f->completion = (js_value){.kind = SB_SCRIPT_UNDEFINED};
                 break;
+            case FOR_OF_NEXT: {
+                cell *source = storage(p, &p->bindings[code->for_of.source]);
+                cell *cursor = storage(p, &p->bindings[code->for_of.cursor]);
+                cell *binding = storage(p, &p->bindings[code->for_of.binding]);
+                if (!source->initialized || !cursor->initialized || cursor->value.kind != SB_SCRIPT_NUMBER)
+                    return js_fail(&p->s, SB_SCRIPT_INVALID, code->offset, "invalid array iterator");
+                bool has; js_value value;
+                if (!js_array_iteration_next(p, source->value, (uint32_t)cursor->value.number,
+                                             code->offset, &has, &value)) return false;
+                if (!has) { f->pc = code->for_of.target; break; }
+                cursor->value.number += 1;
+                if (binding->initialized) js_release(p, binding->value);
+                binding->value = value;
+                binding->initialized = true;
+                break;
+            }
             case JUMP: f->pc = code->target; break;
             case JUMP_FALSE: {
                 js_value test = stack[--f->top];
@@ -458,6 +474,18 @@ static void run_frames(program *p) {
 static void finish(program *p, frame *entry) {
     while (p->active != entry) pop_frame(p);
     clear_values(p, entry);
+    /* An uncaught error or cancellation can bypass block-closing opcodes at
+     * script scope. Those lexical cells can no longer be reached by code;
+     * release them without polling so iterator roots cannot leak on failure. */
+    if (entry == &p->root && p->s.status != SB_SCRIPT_OK) {
+        for (size_t i = 0; i < p->used; ++i) {
+            binding *b = &p->bindings[i];
+            if (b->scope && !b->local && b->global.initialized) {
+                js_release(p, b->global.value);
+                b->global = (cell){0};
+            }
+        }
+    }
     p->active = NULL;
 }
 

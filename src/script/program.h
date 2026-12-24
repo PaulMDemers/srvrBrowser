@@ -7,7 +7,7 @@
  * Execution and cleanup are iterative. A realm keeps the compiled code. */
 typedef enum {
     PUSH, READ_NAME, STORE_NAME, INITIALIZE, UNARY, BINARY, COMPLETE, DISCARD, VALUE_ONLY,
-    ENTER_BLOCK, LEAVE_SCOPES, CLEAR_VALUE, JUMP, JUMP_FALSE, SHORT_CIRCUIT, SHORT_PROPERTY_ASSIGN, SHORT_COMPUTED_ASSIGN,
+    ENTER_BLOCK, LEAVE_SCOPES, CLEAR_VALUE, JUMP, JUMP_FALSE, FOR_OF_NEXT, SHORT_CIRCUIT, SHORT_PROPERTY_ASSIGN, SHORT_COMPUTED_ASSIGN,
     CALL, RETURN_VALUE, RETURN_VOID, THROW_VALUE,
     NEW_OBJECT, NEW_ARRAY, ARRAY_LITERAL_LENGTH, DEFINE_PROPERTY, READ_PROPERTY, READ_PROPERTY_KEEP, STORE_PROPERTY, READ_COMPUTED, READ_COMPUTED_KEEP, STORE_COMPUTED, NORMALIZE_COMPUTED_KEY, DEFINE_COMPUTED, NEW_FUNCTION, UPDATE_NAME, UPDATE_PROPERTY, UPDATE_COMPUTED
 } operation;
@@ -27,6 +27,7 @@ typedef struct {
         reference name;
         struct { size_t parent, first, handler; } block;
         struct { size_t from, until; } unwind;
+        struct { size_t source, cursor, binding, target; } for_of;
         size_t target; /* Zero-based instruction index, or count for exit. */
         size_t argc;
         size_t slot;   /* Zero-based lexical declaration index. */
@@ -137,6 +138,7 @@ void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
 bool js_new_array(program *p, size_t offset, js_value *out);
 bool js_is_array(js_value value);
+bool js_array_iteration_next(program *p, js_value array, uint32_t index, size_t offset, bool *has, js_value *out);
 bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset);

@@ -22,7 +22,7 @@ static bool emit(program *p, instruction code) {
         case INITIALIZE: case COMPLETE: case DISCARD: case JUMP_FALSE: case SHORT_CIRCUIT: case SHORT_PROPERTY_ASSIGN: case SHORT_COMPUTED_ASSIGN: inputs = 1; break;
         case CALL: inputs = code.argc + 1; outputs = 1; break;
         case RETURN_VALUE: case THROW_VALUE: inputs = 1; break;
-        case ENTER_BLOCK: case LEAVE_SCOPES: case CLEAR_VALUE: case JUMP: case RETURN_VOID: break;
+        case ENTER_BLOCK: case LEAVE_SCOPES: case CLEAR_VALUE: case JUMP: case FOR_OF_NEXT: case RETURN_VOID: break;
     }
     if (p->height < inputs)
         return js_fail(&p->s, SB_SCRIPT_INVALID, code.offset, "invalid compiler stack height");
@@ -546,12 +546,66 @@ static bool sequence(program *p, size_t depth, bool mark_value) {
     return !comma || !mark_value || emit(p, (instruction){.op = VALUE_ONLY, .offset = offset});
 }
 
+/* `of` remains an ordinary identifier outside a lexical loop header. */
+static bool lexical_for_of(program *p) {
+    if (p->current.kind != JS_LET && p->current.kind != JS_CONST) return false;
+    js_state scan = p->s; sb_script_result ignored = {0}; scan.result = &ignored;
+    js_token name, word;
+    return js_next(&scan, &name) && name.kind == JS_NAME && js_next(&scan, &word) &&
+           word.kind == JS_NAME && js_matches(p, word.offset, word.length, "of");
+}
+static bool hidden_loop_binding(program *p, size_t offset, size_t *out) {
+    if (p->used >= p->slots) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "binding limit exceeded");
+    size_t slot = p->used++;
+    p->bindings[slot] = (binding){.scope = p->scope};
+    if (p->compiling) p->bindings[slot].local = ++p->compiling->locals;
+    instruction *entry = &p->code[p->scope - 1];
+    p->bindings[slot].sibling = entry->block.first;
+    entry->block.first = slot + 1;
+    *out = slot;
+    return true;
+}
+static bool for_of_loop(program *p, size_t depth, size_t offset, size_t parent, bool immutable) {
+    if (!emit(p, (instruction){.op = ENTER_BLOCK, .offset = offset, .block = {.parent = parent}})) return false;
+    p->scope = p->count;
+    if (!next(p)) return false; /* lexical name */
+    size_t binding, source, cursor;
+    if (!bind_name(p, immutable, false, &binding) || !next(p)) return false;
+    if (p->current.kind != JS_NAME || !js_matches(p, p->current.offset, p->current.length, "of"))
+        return syntax(p, "expected of");
+    if (!hidden_loop_binding(p, offset, &source) || !hidden_loop_binding(p, offset, &cursor) ||
+        !next(p) || !expression(p, PREC_ASSIGN, depth + 1)) return false;
+    if (p->current.kind != JS_RPAREN) return syntax(p, "expected closing parenthesis");
+    if (!emit(p, (instruction){.op = INITIALIZE, .offset = offset, .slot = source}) ||
+        !emit(p, (instruction){.op = PUSH, .offset = offset, .literal = {.kind = SB_SCRIPT_NUMBER, .number = 0}}) ||
+        !emit(p, (instruction){.op = INITIALIZE, .offset = offset, .slot = cursor})) return false;
+    size_t test = p->count;
+    if (!emit(p, (instruction){.op = FOR_OF_NEXT, .offset = offset,
+                               .for_of = {.source = source, .cursor = cursor, .binding = binding}}) || !next(p)) return false;
+    loop_context outer = p->loop;
+    p->loop = (loop_context){.test = test, .scope = p->scope, .active = true};
+    if (!statement(p, depth + 1, false) ||
+        !emit(p, (instruction){.op = JUMP, .offset = offset, .target = test})) return false;
+    p->code[test].for_of.target = p->count;
+    while (p->loop.exits) {
+        instruction *jump = &p->code[p->loop.exits - 1];
+        p->loop.exits = jump->target;
+        jump->target = p->count;
+    }
+    p->loop = outer;
+    if (!emit(p, (instruction){.op = LEAVE_SCOPES, .offset = offset, .unwind = {p->scope, parent}})) return false;
+    p->scope = parent;
+    return true;
+}
+
 static bool for_loop(program *p, size_t depth) {
     size_t offset = p->current.offset, parent = p->scope;
     if (!next(p)) return false;
     if (p->current.kind != JS_LPAREN) return syntax(p, "expected opening parenthesis");
     if (!emit(p, (instruction){.op = CLEAR_VALUE, .offset = offset}) || !next(p)) return false;
     bool lexical = p->current.kind == JS_LET || p->current.kind == JS_CONST;
+    if (lexical && lexical_for_of(p))
+        return for_of_loop(p, depth, offset, parent, p->current.kind == JS_CONST);
     if (lexical) {
         bool immutable = p->current.kind == JS_CONST;
         if (!emit(p, (instruction){.op = ENTER_BLOCK, .offset = offset,

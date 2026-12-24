@@ -328,6 +328,15 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bo
     return ok;
 }
 
+bool js_array_iteration_next(program *p, js_value array, uint32_t index,
+                             size_t offset, bool *has, js_value *out) {
+    if (!js_is_array(array)) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "expected iterable array");
+    *has = index < array.object->array_length;
+    if (!*has) return true;
+    js_value key = {.kind = SB_SCRIPT_NUMBER, .number = index};
+    return js_read_computed(p, offset, array, key, false, out);
+}
+
 bool js_write_computed(program *p, size_t offset, js_value base, js_value key, js_value value) {
     js_value converted;
     if (!computed_key(p, offset, base, key, &converted)) return false;
