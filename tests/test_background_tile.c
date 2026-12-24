@@ -49,7 +49,56 @@ static void check(const char *rules, int tile, int offset, int canvas_source, in
     }
     sb_view_destroy(v);
 }
+/* Distinguish the origin of a half-sized tile from the painting area.
+ * The transparent border is 2px, with a further 4px of padding. */
+static void box_test(const char *declaration, int origin, int clip) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0;background:blue}section{background-origin:content-box}"
+        "div{width:16px;height:8px;border:2px solid transparent;padding:4px;"
+        "background:yellow linear-gradient(red,red);%s;}</style><section><div></div></section>",
+        declaration);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_srvrui_create(NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+        int s = z*d, w = 28*z, h = 20*z, stride = w*d;
+        uint32_t pixels[112*80] = {0};
+        struct desk_canvas canvas;
+        assert(!sb_view_set_zoom(view, z*100) && !sb_view_layout(view, w));
+        assert(!desk_canvas_init_scaled(&canvas, pixels, w, h, stride, d));
+        assert(!sb_srvrui_paint(view, &canvas, (struct desk_rect){0,0,w,h}, 0));
+        for (int y = 0; y < h*d; ++y) for (int x = 0; x < w*d; ++x) {
+            int painted = x >= clip*s && x < (28-clip)*s && y >= clip*s && y < (20-clip)*s;
+            int tile = x >= origin*s && x < 14*s && y >= origin*s && y < 10*s;
+            uint32_t expected = !painted ? 0x0000ff : tile ? 0xff0000 : 0xffff00;
+            if (pixels[y*stride+x] != expected)
+                fprintf(stderr, "%s at %d,%d got %06x expected %06x\n",declaration,x,y,pixels[y*stride+x],expected);
+            assert(pixels[y*stride+x] == expected);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+#define HALF "background-size:50% 50%;background-repeat:no-repeat"
+static void boxes(void) {
+    const char *names[] = {"border-box","padding-box","content-box"};
+    const int inset[] = {0,2,6};
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
+        char rule[192];
+        int n = snprintf(rule, sizeof rule, "background-origin:%s;background-clip:%s;%s",names[i],names[j],HALF);
+        assert(n > 0 && (size_t)n < sizeof rule);
+        box_test(rule, inset[i], inset[j]);
+    }
+    box_test("background-origin:inherit;" HALF,6,0);
+    box_test("background-origin:content-box;background-origin:var(--bad);" HALF,2,0);
+    box_test("background-origin:var(--missing,border-box);" HALF,0,0);
+    box_test("background-origin:content-box;background:yellow linear-gradient(red,red);" HALF,2,0);
+    box_test("background-origin:border-box!important;background:var(--x,yellow linear-gradient(red,red));" HALF,0,0);
+}
+
 int main(void) {
+    boxes();
     check("background-size:50% auto;background-position:25% top",12,3,0,0);
     check("background-size:150%;background-position:center",36,-6,0,0);
     check("background-size:calc(50% - 2px);background-position:calc(50% + 1px) top",10,8,0,0);

@@ -99,7 +99,7 @@ enum { SB_TILE_REPEAT, SB_TILE_ONCE, SB_TILE_SPACE };
 typedef struct {
     /* Pack the bounded layout enums to keep physical border data inline. */
     sb_display display : 3;
-    sb_background_clip background_clip : 3;
+    sb_background_clip background_clip : 3, background_origin : 3;
     unsigned background_repeat : 4; /* Two bits per axis, horizontal first. */
     sb_fit object_fit : 4;
     sb_position position : 3;
@@ -281,7 +281,7 @@ typedef struct {
             union { int font_size, clip_inset; };
             const char *text;
         };
-        /* Padding-box geometry relative to the clipped gradient fill. */
+        /* Positioning area relative to the clipped gradient fill. */
         struct { int x, y, extra_w, extra_h; } gradient;
     };
     bool overflow_visible; /* SB_PUSH_CLIP retains the ancestor clip. */

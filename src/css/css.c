@@ -85,7 +85,7 @@ enum {
     COLOR,
     BACKGROUND,
     BACKGROUND_IMAGE,
-    BACKGROUND_CLIP, BACKGROUND_SIZE, BACKGROUND_POSITION, BACKGROUND_REPEAT,
+    BACKGROUND_CLIP, BACKGROUND_ORIGIN, BACKGROUND_SIZE, BACKGROUND_POSITION, BACKGROUND_REPEAT,
     DISPLAY,
     ROW_GAP,
     COLUMN_GAP,
@@ -191,7 +191,7 @@ static bool border_property(int p) {
 static bool pending_property(int p) {
     return border_longhand(p) || p == DECORATION_LINE || p == DECORATION_COLOR || p == COLOR ||
            p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP ||
-           p == BACKGROUND_SIZE || p == BACKGROUND_POSITION || p == BACKGROUND_REPEAT || p == GRID_AUTO_FLOW ||
+           p == BACKGROUND_SIZE || p == BACKGROUND_POSITION || p == BACKGROUND_REPEAT || p == BACKGROUND_ORIGIN || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER || p == Z_INDEX ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
@@ -1104,8 +1104,10 @@ static int value(int prop, const char *s, int *out) {
         else return repeat_style(s, out);
         return 1;
     }
-    if (prop == BACKGROUND_CLIP) {
-        if (eq_ascii(s, "border-box") || eq_ascii(s, "initial") || eq_ascii(s, "unset")) *out = SB_BACKGROUND_BORDER;
+    if (prop == BACKGROUND_CLIP || prop == BACKGROUND_ORIGIN) {
+        if (eq_ascii(s, "initial") || eq_ascii(s, "unset"))
+            *out = prop == BACKGROUND_ORIGIN ? SB_BACKGROUND_PADDING : SB_BACKGROUND_BORDER;
+        else if (eq_ascii(s, "border-box")) *out = SB_BACKGROUND_BORDER;
         else if (eq_ascii(s, "padding-box")) *out = SB_BACKGROUND_PADDING;
         else if (eq_ascii(s, "content-box")) *out = SB_BACKGROUND_CONTENT;
         else if (eq_ascii(s, "inherit")) *out = -1;
@@ -1392,6 +1394,7 @@ static int property(const char *s) {
                  {"background-image", BACKGROUND_IMAGE},
                  {"background", BACKGROUND_SHORTHAND},
                  {"background-clip", BACKGROUND_CLIP},
+                 {"background-origin", BACKGROUND_ORIGIN},
                  {"background-position", BACKGROUND_POSITION},
                  {"background-size", BACKGROUND_SIZE},
                  {"background-repeat", BACKGROUND_REPEAT},
@@ -1761,16 +1764,17 @@ static int image_declaration(sb_arena *a, decl **first, const char *v, int imp) 
     return set_image_declaration(a, first, inherit, imp, has_image ? &gradient : NULL);
 }
 typedef struct {
-    int color, clip, repeat;
+    int color, clip, origin, repeat;
     color_kind kind;
     bool inherit_image, has_image;
     sb_gradient gradient;
 } background_value;
 /* A single layer can supply an image and a color in either order. */
 static int parse_background_value(const char *v, background_value *out) {
-    *out = (background_value){.color = paint_color_value(0, 255), .clip = SB_BACKGROUND_BORDER};
+    *out = (background_value){.color = paint_color_value(0, 255), .clip = SB_BACKGROUND_BORDER,
+                               .origin = SB_BACKGROUND_PADDING};
     if (eq_ascii(v, "inherit")) {
-        out->kind = COLOR_INHERIT; out->clip = out->repeat = -1; out->inherit_image = true;
+        out->kind = COLOR_INHERIT; out->clip = out->origin = out->repeat = -1; out->inherit_image = true;
         return 1;
     }
     if (eq_ascii(v, "initial") || eq_ascii(v, "unset")) return 1;
@@ -1804,6 +1808,7 @@ static int background_shorthand(sb_arena *a, decl **first, const char *v, int im
     if (set_color_declaration(a, first, BACKGROUND, parsed.color, imp, parsed.kind) ||
         set_image_declaration(a, first, parsed.inherit_image, imp, parsed.has_image ? &parsed.gradient : NULL) ||
         set_declaration(a, first, BACKGROUND_CLIP, parsed.clip, imp, NULL) ||
+        set_declaration(a, first, BACKGROUND_ORIGIN, parsed.origin, imp, NULL) ||
         set_declaration(a, first, BACKGROUND_REPEAT, parsed.repeat, imp, NULL) ||
         set_declaration(a, first, BACKGROUND_SIZE, parsed.inherit_image, imp, NULL) ||
         set_declaration(a, first, BACKGROUND_POSITION, parsed.inherit_image, imp, NULL))
@@ -2778,7 +2783,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
-                    static const int properties[] = {BACKGROUND, BACKGROUND_IMAGE, BACKGROUND_CLIP,
+                    static const int properties[] = {BACKGROUND, BACKGROUND_IMAGE, BACKGROUND_CLIP, BACKGROUND_ORIGIN,
                                                      BACKGROUND_POSITION, BACKGROUND_SIZE, BACKGROUND_REPEAT};
                     for (size_t i = 0; i < sizeof properties / sizeof properties[0]; ++i)
                         if (set_pending(a, &first, properties[i], imp, v, true)) { *failed = 1; break; }
@@ -4237,7 +4242,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             char *text = trim(buffer);
             int color;
             if (d->pending_shorthand && (d->prop == BACKGROUND || d->prop == BACKGROUND_IMAGE ||
-                                         d->prop == BACKGROUND_CLIP || d->prop == BACKGROUND_SIZE ||
+                                         d->prop == BACKGROUND_CLIP || d->prop == BACKGROUND_ORIGIN ||
+                                         d->prop == BACKGROUND_SIZE ||
                                          d->prop == BACKGROUND_POSITION || d->prop == BACKGROUND_REPEAT)) {
                 background_value parsed;
                 if (!expanded || !parse_background_value(text, &parsed))
@@ -4256,6 +4262,9 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 else if (d->prop == BACKGROUND_REPEAT)
                     s->background_repeat = parsed.repeat < 0 ? (parent ? parent->background_repeat : 0)
                                                              : (unsigned)parsed.repeat;
+                else if (d->prop == BACKGROUND_ORIGIN)
+                    s->background_origin = parsed.origin < 0 ? (parent ? parent->background_origin : SB_BACKGROUND_PADDING)
+                                                             : (sb_background_clip)parsed.origin;
                 else
                     s->background_clip = parsed.clip < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                          : (sb_background_clip)parsed.clip;
@@ -4292,6 +4301,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 if (!expanded || !value(BACKGROUND_REPEAT, text, &resolved_value)) resolved_value = 0;
                 s->background_repeat = resolved_value < 0 ? (parent ? parent->background_repeat : 0)
                                                           : (unsigned)resolved_value;
+            } else if (d->prop == BACKGROUND_ORIGIN) {
+                if (!expanded || !value(BACKGROUND_ORIGIN, text, &resolved_value))
+                    resolved_value = SB_BACKGROUND_PADDING;
+                s->background_origin = resolved_value < 0 ? (parent ? parent->background_origin : SB_BACKGROUND_PADDING)
+                                                          : (sb_background_clip)resolved_value;
             } else if (d->prop == BACKGROUND_CLIP) {
                 if (!expanded || !value(BACKGROUND_CLIP, text, &resolved_value))
                     resolved_value = SB_BACKGROUND_BORDER;
@@ -4461,6 +4475,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         case BACKGROUND_REPEAT:
             s->background_repeat = d->value < 0 ? (parent ? parent->background_repeat : 0) : (unsigned)d->value;
+            break;
+        case BACKGROUND_ORIGIN:
+            s->background_origin = d->value < 0 ? (parent ? parent->background_origin : SB_BACKGROUND_PADDING)
+                                                 : (sb_background_clip)d->value;
             break;
         case BACKGROUND_CLIP:
             s->background_clip = d->value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
@@ -4981,6 +4999,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                            parent->nowrap ? SPACE_NOWRAP : parent->pre_line ? SPACE_PRE_LINE : SPACE_NORMAL;
         bool parent_wrap = i && doc->nodes[n->parent].style.overflow_wrap;
         memset(s, 0, sizeof(*s));
+        s->background_origin = SB_BACKGROUND_PADDING;
         apply_tile(s, NULL, BACKGROUND_POSITION, TILE_INITIAL, NULL);
         apply_tile(s, NULL, BACKGROUND_SIZE, TILE_INITIAL, NULL);
         s->display = SB_INLINE;

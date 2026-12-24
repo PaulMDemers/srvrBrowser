@@ -438,29 +438,25 @@ static int emit_background(sb_layout *l, const sb_style *style, size_t node,
  * interaction. Both boxes and the insets have already been bounds checked. */
 static void clip_background(sb_command *fill, const sb_style *style, const int border[4],
                             int x, int y, int width, int height) {
-    sb_background_clip clip = style->background_clip;
+    struct box { int x, y, w, h; };
+    const struct box boxes[] = {
+        [SB_BACKGROUND_BORDER] = {fill->x, fill->y, fill->w, fill->h},
+        [SB_BACKGROUND_PADDING] = {fill->x + border[3], fill->y + border[0],
+                                   fill->w - border[1] - border[3], fill->h - border[0] - border[2]},
+        [SB_BACKGROUND_CONTENT] = {x, y, width, height}
+    };
+    struct box clip = boxes[style->background_clip];
     if (fill->gradient_fill) {
-        /* Keep the sizing area independent of background-clip. Relative
-         * geometry follows later translations and cross-axis stretching. */
-        if (clip != SB_BACKGROUND_PADDING) {
-            fill->gradient.x = border[3];
-            fill->gradient.y = border[0];
-            fill->gradient.extra_w = -border[3] - border[1];
-            fill->gradient.extra_h = -border[0] - border[2];
-            if (clip == SB_BACKGROUND_CONTENT) {
-                fill->gradient.x += fill->x - x;
-                fill->gradient.y += fill->y - y;
-                fill->gradient.extra_w += fill->w - width;
-                fill->gradient.extra_h += fill->h - height;
-            }
-        }
+        /* Position and clip independently. Relative geometry follows later
+         * translations and cross-axis stretching. */
+        struct box area = boxes[style->background_origin];
+        fill->gradient.x = area.x - clip.x;
+        fill->gradient.y = area.y - clip.y;
+        fill->gradient.extra_w = area.w - clip.w;
+        fill->gradient.extra_h = area.h - clip.h;
     }
-    if (clip == SB_BACKGROUND_CONTENT) {
-        fill->x = x; fill->y = y; fill->w = width; fill->h = height;
-    } else if (clip == SB_BACKGROUND_PADDING) {
-        fill->x += border[3]; fill->y += border[0];
-        fill->w -= border[1] + border[3]; fill->h -= border[0] + border[2];
-    }
+    fill->x = clip.x; fill->y = clip.y;
+    fill->w = clip.w; fill->h = clip.h;
 }
 
 /* Reserve consecutive clockwise edges before emitting children. The final
