@@ -236,6 +236,42 @@ static bool computed_key(program *p, size_t offset, js_value base, js_value key,
     return js_normalize_computed_key(p, offset, key, converted);
 }
 
+/* Snapshot indexed arrays and the host's explicitly supported collections.
+ * The source remains in the caller frame. Root both the destination and each
+ * current item while allocation may collect weak host wrappers. */
+bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset, js_value *out) {
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing Array.from source");
+    if (argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from mapping");
+    js_value source = args[0];
+    bool array = js_is_array(source);
+    size_t id = array ? 0 : js_host_id(source);
+    uint32_t length;
+    if (array) length = source.object->array_length;
+    else if (!id || !p->host.indexed_length || !p->host.read_index)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
+    else if (!p->host.indexed_length(p, source, offset, &length)) return false;
+    js_value roots[2] = {{0}, {0}};
+    if (!js_new_array(p, offset, &roots[0])) return false;
+    frame root = {.caller = p->active, .stack = roots, .top = 2};
+    p->active = &root;
+    bool ok = true;
+    for (uint32_t i = 0; i < length; ++i) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = i};
+        if (array) ok = js_read_computed(p, offset, source, key, false, &roots[1]);
+        else ok = p->host.read_index(p, offset, id, source, i, &roots[1]);
+        if (!ok) break;
+        ok = js_write_computed(p, offset, roots[0], key, roots[1]);
+        js_release(p, roots[1]);
+        roots[1] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+        if (!ok) break;
+    }
+    p->active = root.caller;
+    if (ok) *out = roots[0];
+    return ok;
+}
+
 static unsigned array_method_key(const js_string *key) {
     static const struct { const char *name; unsigned method; } names[] = {
         {"push", JS_INTRINSIC_ARRAY_PUSH}, {"pop", JS_INTRINSIC_ARRAY_POP},
@@ -547,9 +583,10 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         bool is_length = js_matches(p, at, length, "length");
         if (base.kind == SB_SCRIPT_FUNCTION) {
             if (base.function == JS_INTRINSIC_FUNCTION && base.method == JS_INTRINSIC_ARRAY &&
-                js_matches(p, at, length, "isArray")) {
+                (js_matches(p, at, length, "isArray") || js_matches(p, at, length, "from"))) {
+                unsigned method = js_matches(p, at, length, "isArray") ? JS_INTRINSIC_IS_ARRAY : JS_INTRINSIC_ARRAY_FROM;
                 *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
-                                  .method = JS_INTRINSIC_IS_ARRAY, .instance = JS_INTRINSIC_IS_ARRAY};
+                                  .method = method, .instance = method};
                 return true;
             }
             if (base.function == JS_INTRINSIC_FUNCTION)

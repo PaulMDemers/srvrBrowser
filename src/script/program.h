@@ -73,7 +73,7 @@ typedef struct {
  * view or its toolkit. */
 /* Reserved internal function IDs are never emitted for script routines. */
 #define JS_INTRINSIC_FUNCTION (SIZE_MAX - 1)
-enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2, JS_INTRINSIC_ARRAY_PUSH = 3, JS_INTRINSIC_ARRAY_POP = 4, JS_INTRINSIC_ARRAY_INCLUDES = 5, JS_INTRINSIC_ARRAY_INDEX_OF = 6, JS_INTRINSIC_ARRAY_SLICE = 7, JS_INTRINSIC_ARRAY_JOIN = 8 };
+enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2, JS_INTRINSIC_ARRAY_PUSH = 3, JS_INTRINSIC_ARRAY_POP = 4, JS_INTRINSIC_ARRAY_INCLUDES = 5, JS_INTRINSIC_ARRAY_INDEX_OF = 6, JS_INTRINSIC_ARRAY_SLICE = 7, JS_INTRINSIC_ARRAY_JOIN = 8, JS_INTRINSIC_ARRAY_FROM = 9 };
 
 typedef struct program program;
 typedef struct js_host {
@@ -88,6 +88,7 @@ typedef struct js_host {
     bool (*read)(program *p, const instruction *key, size_t id, js_value base,
                  void *payload, js_value *out);
     bool (*read_index)(program *p, size_t offset, size_t id, js_value base, uint32_t index, js_value *out);
+    bool (*indexed_length)(program *p, js_value base, size_t offset, uint32_t *out);
     bool (*write)(program *p, const instruction *key, size_t id, js_value value);
     bool (*call)(program *p, js_value callee, const js_value *args, size_t argc,
                  size_t offset, js_value *out);
@@ -136,6 +137,7 @@ void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
 bool js_new_array(program *p, size_t offset, js_value *out);
 bool js_is_array(js_value value);
+bool js_array_from(program *p, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset);
 bool js_error_object(program *p, sb_script_status status, const char *message,

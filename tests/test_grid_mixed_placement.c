@@ -1602,7 +1602,7 @@ static void automatic_content_flex_floor_leading(void) {
     sb_view_destroy(view);
 }
 
-static void automatic_content_subunit(int dense, int released, int alignment, int full) {
+static void automatic_content_subunit(int dense, int released, int alignment, int full, int content_min) {
     char html[1300];
     const char *alignments[] = {"start", "end", "space-between"};
     int n = snprintf(html, sizeof html,
@@ -1614,7 +1614,10 @@ static void automatic_content_subunit(int dense, int released, int alignment, in
         "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
         "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
         dense ? "row dense" : "row", alignments[alignment],
-        full ? ".5fr 1fr 1fr" : ".25fr .25fr .25fr", released ? "overflow:hidden" : "");
+        content_min ? (full ? "minmax(min-content,.5fr) 1fr 1fr" :
+                              "minmax(min-content,.25fr) .25fr .25fr") :
+                      (full ? ".5fr 1fr 1fr" : ".25fr .25fr .25fr"),
+        released ? "overflow:hidden" : "");
     assert(n > 0 && (size_t)n < sizeof html);
     sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, (size_t)n));
@@ -1628,9 +1631,10 @@ static void automatic_content_subunit(int dense, int released, int alignment, in
         assert(!sb_view_set_zoom(view, z * 100) && !sb_view_layout(view, widths[v] * z));
         const int full_first[2][3] = {{200,200,200}, {60,120,200}};
         const int full_other[2][3] = {{50,200,400}, {120,240,400}};
-        int first = full ? full_first[released][v] : released ? free_track[v] : floor_first[v];
-        int other = full ? full_other[released][v] : released ? free_track[v] : floor_other[v];
-        int spare = full ? 0 : released ? free_spare[v] : floor_spare[v];
+        int effective_release = released && !content_min;
+        int first = full ? full_first[effective_release][v] : effective_release ? free_track[v] : floor_first[v];
+        int other = full ? full_other[effective_release][v] : effective_release ? free_track[v] : floor_other[v];
+        int spare = full ? 0 : effective_release ? free_spare[v] : floor_spare[v];
         for (int j = 0; j < 5; ++j) {
             const sb_command *box = fill(view, ids[j]);
             int col = cols[dense][j], offset = alignment == 1 ? spare : 0;
@@ -1754,6 +1758,74 @@ static void percent_flex_minimum_gap(void) {
     sb_view_destroy(view);
 }
 
+static void mixed_flex_min_content(int dense, int mode, int text_span, int text_case) {
+    char html[1400];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;"
+        "grid-template-columns:minmax(min-content,1fr) 1fr 1fr;column-gap:2px;row-gap:4px;"
+        "font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;%s%s'>%s</div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", mode == 1 ? "min-width:0" : mode == 2 ? "overflow:hidden" :
+        mode == 3 ? "overflow:clip" : "", text_span ? ";grid-row:span 2" : "",
+        text_case == 0 ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" :
+        text_case == 1 ? "WWWWWWWWWWWWWWWWWWWW<span>WWWWWWWWWWWWWWWWWWWW</span>" :
+                         "WWWWWWWWWW <span>WWWWWWWWWWWWWWWWWWWW</span>");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int widths[] = {214,304,604}, others[] = {5,50,200}, wrap_others[] = {55,100,200};
+    const int cols[2][2][5] = {{{2,0,1,1,0}, {2,0,1,0,1}},
+                               {{2,0,1,1,1}, {2,0,1,1,0}}};
+    const int ys[2][2][5] = {{{0,47,0,47,84}, {0,0,0,52,52}},
+                             {{0,52,0,52,84}, {0,0,0,52,84}}};
+    const int heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100) && !sb_view_layout(view,widths[v]*z));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int col = cols[text_span][dense][j], other = text_case == 2 ? wrap_others[v] : others[v];
+            int first = text_case == 2 && v < 2 ? 100 : 200;
+            int x = col == 0 ? 0 : first + 2 + (col == 2 ? other + 2 : 0);
+            int w = col == 0 ? first : other;
+            if (box->x != x*z || box->w != w*z || box->y != ys[text_span][dense][j]*z)
+                fprintf(stderr,"min-content dense%d mode%d span%d v%d z%d %s %d,%d %d expected %d,%d %d\n",
+                        dense,mode,text_span,v,z,ids[j],box->x,box->y,box->w,x*z,ys[text_span][dense][j]*z,w*z);
+            assert(box->x == x*z && box->w == w*z && box->y == ys[text_span][dense][j]*z && box->h == heights[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+/* These unsupported items retain the existing fallback and must stay safe. */
+static void mixed_min_content_boundaries(void) {
+    const char *items[] = {
+        "<div style='height:20px;width:50%'>WWWW</div>",
+        "<div style='height:20px;max-width:20px'>WWWW</div>",
+        "<div style='height:20px;min-width:30px'>WWWW</div>",
+        "<div style='height:20px'><span style='font-size:20px'>WWWW</span></div>",
+        "<div style='height:20px;grid-column:span 2'>WWWW</div>",
+        "<div style='height:20px;grid-column:span 2;min-width:0'>WWWW</div>",
+        "<div style='height:20px;grid-column:span 2;overflow:hidden'>WWWW</div>"
+    };
+    for (int i = 0; i < 7; ++i) {
+        char html[1200];
+        int n = snprintf(html, sizeof html,
+            "<style>body{margin:0}#g{display:grid;grid-template-columns:minmax(min-content,1fr) 1fr 1fr;"
+            "column-gap:2px;row-gap:4px;background:red}#g>div{background:blue}</style><div id=g>"
+            "<div style='grid-row:span 2;grid-column:3;height:80px'></div>%s"
+            "<div style='grid-row:1;grid-column:2;height:30px'></div><div style='height:10px'></div></div>", items[i]);
+        assert(n > 0 && (size_t)n < sizeof html);
+        sb_view *view = sb_view_create(measure, NULL, NULL);
+        assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view,214));
+        assert(!sb_view_set_zoom(view,200));
+        sb_view_destroy(view);
+    }
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
@@ -1771,7 +1843,13 @@ int main(void) {
         for (int released = 0; released < 2; ++released)
             for (int alignment = 0; alignment < (released ? 2 : 3); ++alignment)
                 for (int full = 0; full < 2; ++full)
-                    automatic_content_subunit(dense, released, alignment, full);
+                    for (int content = 0; content < 2; ++content)
+                        automatic_content_subunit(dense, released, alignment, full, content);
+    mixed_min_content_boundaries();
+    for (int dense = 0; dense < 2; ++dense)
+        for (int mode = 0; mode < 4; ++mode)
+            for (int span = 0; span < 2; ++span)
+                for (int text = 0; text < 3; ++text) mixed_flex_min_content(dense, mode, span, text);
     percent_flex_minimum_gap();
     for (int dense = 0; dense < 2; ++dense)
         for (int percent = 0; percent < 2; ++percent)

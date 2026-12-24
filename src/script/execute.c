@@ -87,7 +87,9 @@ static bool invoke(program *p, const instruction *code) {
             while (caller->top > base + 1) js_release(p, caller->stack[--caller->top]);
             return true;
         }
-        if (callee.method == JS_INTRINSIC_IS_ARRAY) {
+        if (callee.method == JS_INTRINSIC_ARRAY_FROM) {
+            if (!js_array_from(p, caller->stack + base + 1, code->argc, code->offset, &result)) return false;
+        } else if (callee.method == JS_INTRINSIC_IS_ARRAY) {
             bool array = code->argc && js_is_array(caller->stack[base + 1]);
             result = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
         } else if (callee.method == JS_INTRINSIC_ARRAY_PUSH || callee.method == JS_INTRINSIC_ARRAY_POP ||

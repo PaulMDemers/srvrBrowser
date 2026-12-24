@@ -1021,6 +1021,31 @@ static bool read_index(program *p, size_t offset, size_t id, js_value base, uint
     if (out->kind == SB_SCRIPT_NULL) out->kind = SB_SCRIPT_UNDEFINED;
     return true;
 }
+/* Array.from accepts only collections already exposed as indexed DOM objects. */
+static bool indexed_length(program *p, js_value base, size_t offset, uint32_t *out) {
+    size_t id = js_host_id(base);
+    js_value length;
+    if (id == SIZE_MAX) {
+        void *payload = js_host_payload(base);
+        if (payload_is(payload, DOM_PAYLOAD_NODELIST)) {
+            const dom_node_list *list = payload;
+            if (list->count > UINT32_MAX) return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "collection too large");
+            *out = (uint32_t)list->count; return true;
+        }
+        if (!payload_is(payload, DOM_PAYLOAD_LIVE_COLLECTION))
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
+        if (!live_collection_read(p, payload, offset, LIVE_COLLECTION_COUNT, 0, NULL, &length)) return false;
+    } else if (id >= CHILDREN_BASE && id < CLASSLIST_BASE) {
+        if (!collection_read(p, id, offset, ELEMENT_COUNT, 0, &length)) return false;
+    } else if (id >= CLASSLIST_BASE && id < DATASET_BASE && id - CLASSLIST_BASE < document(p)->count) {
+        if (!class_length(p, id - CLASSLIST_BASE, offset, &length)) return false;
+    } else return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported Array.from source");
+    if (length.kind != SB_SCRIPT_NUMBER || length.number < 0 || length.number > UINT32_MAX)
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "collection too large");
+    *out = (uint32_t)length.number;
+    return true;
+}
+
 static bool item_index(program *p, const js_value *args, size_t argc, size_t offset, uint32_t *out) {
     if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing index");
     double n;
@@ -1692,7 +1717,8 @@ sb_script_status sb_script_dom_create(sb_view *view, const char *source, size_t 
     static const js_host host = {
         .global = global, .attach = attach, .detach = detach,
         .valid = valid, .can_eval = can_eval, .running = running, .flush = flush,
-        .read = read_property, .read_index = read_index, .write = write_property, .call = call_method
+        .read = read_property, .read_index = read_index, .indexed_length = indexed_length,
+        .write = write_property, .call = call_method
     };
     return js_realm_create(source, length, options, &host, view, out, result);
 }
