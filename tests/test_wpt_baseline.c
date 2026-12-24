@@ -281,7 +281,25 @@ static void conic_tiles(const pair *p, const uint32_t *ref, int height) {
     for (int y = 0; y < 200; ++y) for (int x = 0; x < 200; ++x)
         assert(ref[y*WIDTH+x] == (((x/20+y/20)&1) ? 0 : 0xffffff));
 }
+/* Two solid green boxes, then a blue box with a green upper-right
+ * quarter. The collapsed space between siblings depends on the font. */
+static void conic_hint(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    int spacing = 0;
+    while (spacing < 16 && ref[100 + spacing] == 0xffffff) ++spacing;
+    assert(height > 100 && spacing > 0 && spacing < 16);
+    for (int y = 0; y <= 100; ++y) for (int x = 0; x < WIDTH; ++x) {
+        int col = x / (100 + spacing), local = x % (100 + spacing);
+        uint32_t expected = 0xffffff;
+        if (y < 100 && col < 3 && local < 100)
+            expected = col < 2 || (local >= 50 && y < 50) ? 0x00ff00 : 0x0000ff;
+        assert(ref[y*WIDTH+x] == expected);
+    }
+}
 static const pair cases[] = {
+    {"css/css-images/conic-gradient-calc-angle-percentage.html",
+     "css/css-images/conic-gradient-calc-angle-percentage-ref.html",
+     PASS, NULL, conic_hint, 0, 0, 0, 0},
     {"css/css-images/tiled-conic-gradients.html", "css/css-images/tiled-conic-gradients-ref.html",
      PASS, NULL, conic_tiles, 0, 0, 0, 0},
     {"css/css-images/conic-gradient-math-function-percentage.html",

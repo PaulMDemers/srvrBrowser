@@ -37,6 +37,7 @@ typedef struct {
      * Other: nonnegative px, SB_GRADIENT_NEGATIVE plus the magnitude for negative px,
      * -1 minus the percentage, INT16_MIN for omitted, or a signed calc tag. */
     int32_t positions[SB_GRADIENT_STOPS];
+    uint16_t hints; /* Positions without colors, between two color stops. */
     /* Radial axes share the position encoding used for replaced content.
      * A size keyword in radius[0] determines both radii. */
     int32_t center[2], radius[2];
@@ -141,8 +142,8 @@ typedef struct {
     uint32_t border_colors[4]; /* Clockwise, high byte is transparency. */
     uint8_t border_solid, border_current;
     bool border_sides;
+    uint8_t inset_mask; /* One bit per side, clear for auto. */
     int inset[4]; /* top, right, bottom, left in signed CSS px or hundredths of a percent */
-    unsigned inset_mask; /* bit set for a specified length, clear for auto */
     int z_index;
     uint8_t grid_count, grid_row_count, grid_auto_row_count, grid_auto_column_count;
     uint8_t margin_percent; /* Bit per side. Percentages use the containing inline size. */

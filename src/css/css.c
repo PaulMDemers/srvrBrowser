@@ -1724,7 +1724,20 @@ static int gradient_value(const char *s, sb_gradient *out) {
         } else {
             char *name = gradient_token(&stop);
             int color;
-            if (!name || !value(BACKGROUND, name, &color)) return 0;
+            if (!name) return 0;
+            if (!value(BACKGROUND, name, &color)) {
+                /* Hints participate in position fixup. Charge a slot and
+                 * require a color on either side, even after expansion. */
+                int index = gradient.count;
+                if (*stop || !delimiter_char || !index || index >= SB_GRADIENT_STOPS - 1 ||
+                    (gradient.hints & (1u << (index - 1)))) return 0;
+                int32_t hint;
+                if (!(conic ? angular_position(name, &hint, 0) : gradient_position(name, &hint))) return 0;
+                gradient.hints |= 1u << index;
+                gradient.positions[gradient.count++] = hint;
+                part = end + 1;
+                continue;
+            }
             if ((uint32_t)color >> 24) gradient.translucent = true;
             /* A two-position stop expands to two adjacent stops of the
              * same color. Count both against the existing stop bound. */

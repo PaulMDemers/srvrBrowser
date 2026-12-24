@@ -463,8 +463,31 @@ static uint32_t gradient_stop(uint32_t color, uint32_t backdrop) {
 
 /* Axial ramps use hundredths of a physical pixel.
  * Oblique ramps keep two more digits for fractional projections. */
-static uint32_t gradient_average(const sb_gradient *g, const int64_t *stops, int64_t cycle, uint32_t backdrop) {
+static uint32_t gradient_average(const sb_gradient *g, const int64_t *stops, const double *powers,
+                                 int64_t cycle, uint32_t backdrop) {
     uint32_t result = 0;
+    if (g->hints) {
+        /* The mean of x^p over a segment is 1/(p+1). A zero-length
+         * cycle averages adjacent colors without weighting by position. */
+        double totals[3] = {0}, length = 0;
+        int left = 0;
+        for (int i = 1; i < g->count; ++i) {
+            if (g->hints & (1u << i)) continue;
+            double weight = cycle ? (double)(stops[i] - stops[left]) : 1;
+            double blend = cycle ? 1 / (1 + powers[i]) : 0.5;
+            uint32_t a = gradient_stop(g->colors[left], backdrop);
+            uint32_t b = gradient_stop(g->colors[i], backdrop);
+            for (int j = 0; j < 3; ++j) {
+                int from = (a >> (j * 8)) & 255, to = (b >> (j * 8)) & 255;
+                totals[j] += weight * (from + blend * (to - from));
+            }
+            length += weight;
+            left = i;
+        }
+        for (int j = 0; j < 3; ++j)
+            result |= (uint32_t)llround(totals[j] / length) << (j * 8);
+        return result;
+    }
     int64_t denominator = cycle ? 2 * cycle : 2 * (g->count - 1);
     for (int shift = 0; shift < 24; shift += 8) {
         int64_t sum = 0;
@@ -478,25 +501,37 @@ static uint32_t gradient_average(const sb_gradient *g, const int64_t *stops, int
     }
     return result;
 }
-static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, int64_t t, uint32_t backdrop) {
+static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, const double *powers,
+                               int64_t t, uint32_t backdrop) {
     if (g->count == 1) return gradient_stop(g->colors[0], backdrop);
     if (g->repeating) {
         int64_t cycle = stops[g->count - 1] - stops[0];
         if (g->conic) {
             if (!cycle) return gradient_stop(g->colors[g->count - 1], backdrop);
         } else if (cycle < (g->angle || g->radial ? 10000 : 100))
-            return gradient_average(g, stops, cycle, backdrop);
+            return gradient_average(g, stops, powers, cycle, backdrop);
         int64_t offset = (t - stops[0]) % cycle;
         if (offset < 0) offset += cycle;
         t = stops[0] + offset;
     }
     if (t < stops[0]) return gradient_stop(g->colors[0], backdrop);
     for (int i = 1; i < g->count; ++i) {
-        if (t >= stops[i]) continue;
-        int64_t span = stops[i] - stops[i - 1], at = t - stops[i - 1];
-        uint32_t a = gradient_stop(g->colors[i - 1], backdrop);
+        if (t >= stops[i] || (g->hints & (1u << i))) continue;
+        int left = i - ((g->hints & (1u << (i - 1))) ? 2 : 1);
+        int64_t span = stops[i] - stops[left], at = t - stops[left];
+        uint32_t a = gradient_stop(g->colors[left], backdrop);
         uint32_t b = gradient_stop(g->colors[i], backdrop), rgb = 0;
         if (a == b) return a;
+        if (left + 1 != i && powers[i] != 1) {
+            if (!powers[i]) return b;
+            if (isinf(powers[i])) return a;
+            double blend = pow((double)at / span, powers[i]);
+            for (int shift = 0; shift < 24; shift += 8) {
+                int from = (a >> shift) & 255, to = (b >> shift) & 255;
+                rgb |= (uint32_t)llround(from + blend * (to - from)) << shift;
+            }
+            return rgb;
+        }
         for (int shift = 0; shift < 24; shift += 8) {
             int64_t from = (a >> shift) & 255, to = (b >> shift) & 255;
             rgb |= (uint32_t)((from * (span - at) + to * at + span / 2) / span) << shift;
@@ -699,6 +734,16 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                 ((stops[i] - stops[previous]) * j + steps / 2) / steps;
         previous = i;
     }
+    /* CSS Images §3.4. The hint fixes the halfway color. Resolve its
+     * exponent once per tile geometry, after distributing omitted stops. */
+    double powers[SB_GRADIENT_STOPS];
+    if (g->hints) for (int i = 1; i < g->count; ++i) {
+        powers[i] = 1;
+        if (!(g->hints & (1u << (i - 1)))) continue;
+        int64_t from = stops[i - 2], span = stops[i] - from, at = stops[i - 1] - from;
+        if (span && at * 2 != span)
+            powers[i] = !at ? 0 : at == span ? INFINITY : log(0.5) / log((double)at / span);
+    }
     int64_t at = gradient_offset(g->vertical ? r.y : r.x, g->vertical ? ay.origin : ax.origin, period);
     uint32_t *first = canvas->pixels + (size_t)r.y * canvas->stride + r.x;
     if (projected || g->translucent || style->background_repeat) {
@@ -742,16 +787,16 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
                 if (g->translucent && transparency)
                     backdrop = transparency == 255 ? row[x] : composite(base, row[x], transparency);
                 if (radial.flat)
-                    row[x] = g->repeating ? gradient_average(g, stops, stops[g->count - 1] - stops[0], backdrop)
+                    row[x] = g->repeating ? gradient_average(g, stops, powers, stops[g->count - 1] - stops[0], backdrop)
                                           : gradient_stop(g->colors[g->count - 1], backdrop);
-                else row[x] = gradient_color(g, stops, t, backdrop);
+                else row[x] = gradient_color(g, stops, powers, t, backdrop);
                 if (++u >= w) u = 0.5;
             }
         }
     } else if (g->vertical) {
         for (int y = 0; y < r.h; ++y) {
             int64_t t = at * 100 + 50;
-            uint32_t color = gradient_color(g, stops, g->reverse ? period * 100 - t : t, 0);
+            uint32_t color = gradient_color(g, stops, powers, g->reverse ? period * 100 - t : t, 0);
             uint32_t *row = first + (size_t)y * canvas->stride;
             for (int x = 0; x < r.w; ++x) row[x] = color;
             if (++at == period) at = 0;
@@ -759,7 +804,7 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect visible,
     } else {
         for (int x = 0; x < r.w; ++x) {
             int64_t t = at * 100 + 50;
-            first[x] = gradient_color(g, stops, g->reverse ? period * 100 - t : t, 0);
+            first[x] = gradient_color(g, stops, powers, g->reverse ? period * 100 - t : t, 0);
             if (++at == period) at = 0;
         }
         for (int y = 1; y < r.h; ++y)

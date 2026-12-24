@@ -1,6 +1,7 @@
 #include <srvr_browser/srvrui.h>
 #include <assert.h>
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 /* Check a quarter-turn tile with the center displaced to (4, 6).
@@ -40,6 +41,45 @@ static void quarters(const char *image, int turn, int repeat) {
     sb_view_destroy(view);
 }
 
+/* A quarter-distance hint gives a square-root ramp. Verify it at every
+ * sample and as a subpixel repeat whose average intensity is 2/3. */
+static void hints(void) {
+    const char html[] =
+        "<style>body{margin:0}div{height:1px;width:40px}"
+        "#a{background:linear-gradient(to right,black,25%,white)}"
+        "#b{background:repeating-linear-gradient(to right,black,0.25%,white 1%)}"
+        "#c{background:linear-gradient(to right,red,0%,lime 50%,100%,blue)}"
+        "#d{background:linear-gradient(to right,red,50%,blue)}"
+        "#e{background:linear-gradient(to right,red,blue)}"
+        "#f{background:radial-gradient(circle at 0 0,red,0%,lime)}"
+        "#g{background:linear-gradient(to right,red,80%,lime 10%,0%,blue)}"
+        "</style><div id=a></div><div id=b></div><div id=c></div><div id=d></div>"
+        "<div id=e></div><div id=f></div><div id=g></div>";
+    sb_view *view = sb_srvrui_create(NULL);
+    assert(view && !sb_view_load_html(view,html,strlen(html)) && !sb_view_layout(view,40));
+    for (int d = 1; d <= 2; ++d) {
+        int w = 40*d;
+        uint32_t pixels[80*14] = {0};
+        struct desk_canvas canvas;
+        assert(!desk_canvas_init_scaled(&canvas,pixels,40,7,w,d));
+        for (int j = 0; j < 2; ++j) {
+            canvas.clip = (struct desk_rect){j*17,0,j ? 23 : 17,7};
+            assert(!sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,40,7},0));
+        }
+        for (int x = 0; x < w; ++x) {
+            unsigned value = (unsigned)llround(255*sqrt((x+0.5)/w));
+            int row = w*d;
+            assert(pixels[x] == value*0x010101u);
+            assert(pixels[row+x] == 0xaaaaaa);
+            assert(pixels[2*row+x] == 0x00ff00);
+            assert(pixels[3*row+x] == pixels[4*row+x]);
+            assert(pixels[5*row+x] == 0x00ff00);
+            assert(pixels[6*row+x] == (x < 32*d ? 0xff0000u : 0x0000ffu));
+        }
+    }
+    sb_view_destroy(view);
+}
+
 static void invalid(void) {
     const char html[] =
         "<style>body{margin:0}div{height:10px;background:lime;"
@@ -49,6 +89,12 @@ static void invalid(void) {
         "background:conic-gradient(red min(25%,),red);"
         "background:conic-gradient(red clamp(25%,30%),red);"
         "background:conic-gradient(red 12px,red);"
+        "background:conic-gradient(90deg,blue,red);"
+        "background:conic-gradient(red,blue,90deg);"
+        "background:conic-gradient(red,30deg,60deg,blue);"
+        "background:conic-gradient(red,20px,blue);"
+        "background:linear-gradient(red,30%,50%,blue);"
+        "background:radial-gradient(red,45deg,blue);"
         "background:conic-gradient(red 30,red);"
         "background:conic-gradient(from 25%,red,red);"
         "background:conic-gradient(to left,red,red);"
@@ -75,6 +121,9 @@ int main(void) {
     quarters("repeating-conic-gradient(from 180deg at 25% center,red 0 90deg,transparent 0 180deg)",2,1);
     quarters("conic-gradient(at 25% center,red min(100grad,30%),transparent 0 calc(.25turn + 25%),"
              "green 0 clamp(25%,max(100grad,270deg),90%),black 0 calc(2turn - 100%))",0,0);
+    quarters("conic-gradient(at 25% center,red,90deg,transparent 90deg,180deg,"
+             "green 180deg,270deg,black 270deg)",0,0);
+    hints();
     invalid();
     puts("conic gradients passed");
 }
