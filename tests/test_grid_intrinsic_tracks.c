@@ -255,6 +255,55 @@ static void implicit_content(sb_view *v) {
     }
 }
 
+/* The same implicit pattern slot can have a different growth limit at
+ * each occurrence. A narrow fit-content cap cannot erase a long word. */
+static void implicit_limits(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:100px;height:60px;grid:60px / auto-flow "
+        "minmax(5px,max-content) fit-content(20%);grid-auto-columns:var(--tracks,"
+        "minmax(5px,max-content) fit-content(20%))}"
+        "#g.swap{--tracks:minmax(min-content,max-content) minmax(max-content,10px)}"
+        "#g>div{background:green}</style>"
+        "<div id=g><div id=a>aa</div><div id=b>aaa bb</div>"
+        "<div id=c>aaa bb</div><div id=d>aaaaa</div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), pass == 1 ? "swap" : "", NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            int b = pass == 1 ? 30 : 20;
+            assert(fill(v, "a")->w == 10 * z && fill(v, "b")->w == b * z);
+            assert(fill(v, "c")->x == (10 + b) * z && fill(v, "c")->w == 30 * z);
+            assert(fill(v, "d")->x == (40 + b) * z && fill(v, "d")->w == 25 * z);
+        }
+    }
+}
+
+/* A fixed maximum caps the automatic content contribution. It cannot
+ * reduce a specified minimum or discard the item's outer edges. */
+static void automatic_floors(sb_view *v) {
+    const char *styles[] = {"", "min-width:28px;min-height:28px", "padding:4px", "width:23px;height:23px"};
+    const int floors[] = {6, 28, 8, 23};
+    for (int explicit = 0; explicit <= 1; ++explicit) for (int i = 0; i < 4; ++i) {
+        const char *prefix = explicit ? "template" : "auto";
+        char html[512];
+        int n = snprintf(html, sizeof html,
+            "<style>#g{display:grid;width:40px;height:40px;gap:2px;"
+            "grid-%s-columns:minmax(auto,6px) auto;grid-%s-rows:minmax(auto,6px) auto}"
+            "#a{grid-column:1;grid-row:1;%s}#b{grid-column:2;grid-row:2;background:green}</style>"
+            "<div id=g><div id=a><div style='width:35px;height:35px'></div></div><div id=b></div></div>",
+            prefix, prefix, styles[i]);
+        assert(n > 0 && (size_t)n < sizeof html);
+        assert(!sb_view_load_html(v, html, (size_t)n) && !sb_view_layout(v, 160));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *b = fill(v, "b");
+            assert(b->x == (floors[i] + 2) * z && b->y == b->x);
+            assert(b->w == (38 - floors[i]) * z && b->h == b->w);
+        }
+    }
+}
+
 /* The cyclic maximum first contributes the full line to the grid's
  * intrinsic width. The resolved cap limits an automatic floor, while an
  * intrinsic floor can still force the track above that cap. */
@@ -290,6 +339,8 @@ int main(void) {
     fit_columns(v);
     fit_minimum(v);
     implicit_content(v);
+    implicit_limits(v);
+    automatic_floors(v);
     sb_view_destroy(v);
     puts("intrinsic column and row tracks passed");
     return 0;

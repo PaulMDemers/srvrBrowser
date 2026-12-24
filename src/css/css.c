@@ -2930,12 +2930,9 @@ static int grid_auto_track(const char **cursor, int32_t *out, int32_t *minimum) 
     const char *p = *cursor;
     if (css_word(&p, "min-content")) *out = SB_GRID_MIN_CONTENT;
     else if (css_word(&p, "max-content")) *out = SB_GRID_MAX_CONTENT;
-    else if (css_word(&p, "minmax")) {
+    else if (css_word(&p, "minmax") || css_word(&p, "fit-content")) {
         p = *cursor;
-        if (!grid_track(&p, out, minimum) ||
-            *minimum == SB_GRID_AUTO || *minimum == SB_GRID_MIN_CONTENT || *minimum == SB_GRID_MAX_CONTENT ||
-            *out == SB_GRID_MIN_CONTENT || *out == SB_GRID_MAX_CONTENT ||
-            (*out >= 0 && *out < GRID_EM)) return 0;
+        if (!grid_track(&p, out, minimum) || (*out >= 0 && *out < GRID_EM)) return 0;
     } else if (!grid_fixed_track(&p, out)) return 0;
     if (*p && !ws(*p)) return 0;
     *cursor = p;

@@ -3009,6 +3009,7 @@ typedef struct { int start, size; } grid_span;
 typedef struct {
     grid_span local[SB_GRID_COLUMNS], *spans;
     bounds *contributions; /* Immutable across intrinsic and final sizing passes. */
+    int *outer_minimum;
     int count, extent, leading;
     bool auto_floor, intrinsic_minimum;
 } grid_axis;
@@ -3021,6 +3022,7 @@ static int grid_axis_init(sb_layout *l, grid_axis *axis, size_t count, int leadi
     axis->count = (int)count;
     axis->leading = leading;
     axis->contributions = NULL;
+    axis->outer_minimum = NULL;
     axis->auto_floor = axis->intrinsic_minimum = false;
     axis->spans = count <= SB_GRID_COLUMNS ? axis->local :
                   sb_alloc(&l->arena, count * sizeof(grid_span));
@@ -3078,6 +3080,28 @@ static unsigned grid_flex(const int32_t *tracks, const int64_t *bases, int count
 /* Keep gaps in 1/10000px and resolve fixed and percentage track lengths
  * to 1/64px before adding them. Their common unit is 1/40000px. */
 enum { GRID_UNITS = 40000 };
+/* Grid 6.6 limits the content-based part of an automatic minimum.
+ * A specified size, minimum, margin or border can still force the
+ * item above that ceiling. Retain these floors across both passes. */
+static int grid_outer_minimum(sb_layout *l, grid_axis *axis, int i, int minimum) {
+    if (minimum <= 0) return 0;
+    if (!axis->outer_minimum) {
+        axis->outer_minimum = sb_alloc(&l->arena, (size_t)axis->count * sizeof(int));
+        if (!axis->outer_minimum) return -1;
+    }
+    if (minimum > axis->outer_minimum[i]) axis->outer_minimum[i] = minimum;
+    return 0;
+}
+
+static int64_t grid_capped_minimum(const grid_axis *axis, int i, int64_t lower, int64_t cap) {
+    if (lower > cap) lower = cap;
+    if (axis->outer_minimum) {
+        int64_t floor = (int64_t)axis->outer_minimum[i] * GRID_UNITS;
+        if (floor > lower) lower = floor;
+    }
+    return lower;
+}
+
 static int64_t grid_length(sb_layout *l, int value, int basis) {
     if (value == SB_GRID_ZERO || value == SB_GRID_AUTO) return 0;
     if (value < 0) {
@@ -3116,24 +3140,35 @@ static int grid_track_minimum(const sb_style *s, bool row, int track) {
     return period ? grid_pattern(track, count, pattern + SB_GRID_COLUMNS, period) : 0;
 }
 
-static int64_t growth_room(const grid_axis *axis, const int64_t *room, int count, int period, int i) {
+/* Resolve a fixed bound once per pattern slot. The other bound may
+ * depend on the contribution of each occurrence of that slot. */
+typedef struct {
+    int64_t amount;
+    enum { ROOM_FIXED, ROOM_CONTENT, ROOM_FLOOR, ROOM_CAP, ROOM_FIT } kind;
+} grid_room;
+
+static int64_t growth_room(const grid_axis *axis, const grid_room *room, int count, int period, int i) {
     int track = i - axis->leading;
-    if (track >= 0 && track < count) return room[track];
-    if (period) {
-        int slot = SB_GRID_COLUMNS + grid_pattern_index(track, count, period);
-        if (room[slot] >= 0) return room[slot];
-    }
-    /* Implicit auto tracks use their measured limits directly. */
+    if (track >= 0 && track < count) return room[track].amount;
+    grid_room r = period ? room[SB_GRID_COLUMNS + grid_pattern_index(track, count, period)] :
+                           (grid_room){.kind = ROOM_CONTENT};
+    if (r.kind == ROOM_FIXED) return r.amount;
     if (!axis->contributions) return 0;
     bounds c = axis->contributions[i];
-    return (int64_t)(c.max - c.min) * GRID_UNITS;
+    int64_t lower = (int64_t)c.min * GRID_UNITS, upper = (int64_t)c.max * GRID_UNITS;
+    if (r.kind == ROOM_FLOOR) {
+        upper = lower;
+        lower = r.amount;
+    } else if (r.kind == ROOM_CAP || (r.kind == ROOM_FIT && upper > r.amount))
+        upper = r.amount;
+    return upper > lower ? upper - lower : 0;
 }
 
 /* Grid 11.6. Fixed minmax and auto tracks share free space equally
  * until each reaches its own limit. Find the largest whole increment
  * that fits, then hand out remaining subpixel units in physical order.
  * The number of passes is bounded even with many implicit columns. */
-static int64_t grid_growth(const grid_axis *axis, const int64_t *room, int count, int period,
+static int64_t grid_growth(const grid_axis *axis, const grid_room *room, int count, int period,
                            int64_t *space, int64_t *extra) {
     int64_t low = 0, high = *space, used = 0;
     while (low < high) {
@@ -3191,11 +3226,21 @@ static bool grid_cyclic_percentage(int track, int minimum) {
            (track >= SB_GRID_PERCENT || minimum >= SB_GRID_PERCENT);
 }
 
-/* Cyclic bounds need the contribution at this occurrence of the pattern.
- * Other fixed sizes and growth limits depend only on the pattern slot. */
+/* A cyclic percentage maximum behaves like auto during intrinsic sizing.
+ * Each occurrence of a repeated track can have different content. */
 static int64_t implicit_grid_size(sb_layout *l, const grid_axis *axis, const int32_t *pattern,
                                   const int64_t *sizes, int slot, int i, int basis) {
     int high = pattern[slot], low = pattern[slot + SB_GRID_COLUMNS];
+    if (low == SB_GRID_FIT || grid_content_track(low) || low == SB_GRID_AUTO) {
+        bounds c = axis->contributions[i];
+        int64_t lower = (int64_t)c.min * GRID_UNITS;
+        bool cyclic = high >= SB_GRID_PERCENT && (basis < 0 || axis->intrinsic_minimum);
+        if (low == SB_GRID_AUTO && !cyclic) lower = grid_capped_minimum(axis, i, lower, sizes[slot]);
+        if (basis >= 0) return lower;
+        int64_t upper = (int64_t)c.max * GRID_UNITS;
+        if (!cyclic && (low != SB_GRID_FIT || upper > sizes[slot])) upper = sizes[slot];
+        return upper > lower ? upper : lower;
+    }
     if (basis < 0 && high >= SB_GRID_PERCENT && axis->contributions) {
         int64_t content = (int64_t)axis->contributions[i].max * GRID_UNITS;
         return content > sizes[slot] ? content : sizes[slot];
@@ -3207,6 +3252,14 @@ static int64_t implicit_grid_size(sb_layout *l, const grid_axis *axis, const int
         return content < cap ? content : cap;
     }
     return sizes[slot];
+}
+
+static int64_t implicit_content_size(const grid_axis *axis, const grid_room *room, int slot, int i, int basis) {
+    const grid_room *r = &room[SB_GRID_COLUMNS + slot];
+    bounds c = axis->contributions[i];
+    int64_t content = (int64_t)(basis < 0 ? c.max : c.min) * GRID_UNITS;
+    if (r->kind == ROOM_FLOOR && (basis >= 0 || content < r->amount)) return r->amount;
+    return content;
 }
 
 static bool grid_auto_floor(int track, int minimum) {
@@ -3221,7 +3274,8 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
     int length = axis->count;
     if (!length) return 0;
     int automatic = 0;
-    int64_t sizes[SB_GRID_COLUMNS] = {0}, room[2 * SB_GRID_COLUMNS] = {0};
+    int64_t sizes[SB_GRID_COLUMNS] = {0};
+    grid_room room[2 * SB_GRID_COLUMNS] = {0};
     int64_t implicit[SB_GRID_COLUMNS] = {0};
     int64_t flex_bases = 0;
     bool grow = false;
@@ -3234,7 +3288,7 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
         if (tracks[i] == SB_GRID_AUTO) continue;
         bool flex = flexible_track(tracks[i]);
         int64_t minimum;
-        if (minima[i] == SB_GRID_FIT) {
+        if (minima[i] == SB_GRID_FIT || (minima[i] == SB_GRID_AUTO && axis->contributions)) {
             minimum = (int64_t)axis->contributions[axis->leading + i].min * GRID_UNITS;
         } else if (grid_content_track(minima[i])) {
             /* Column contributions include leading implicit tracks. Measured
@@ -3275,11 +3329,12 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
         if (minima[i]) {
             /* Grid §6.6 caps the content-based auto minimum of a unit
              * item at the fixed maximum of its track. */
-            if (minima[i] == SB_GRID_AUTO && minimum > sizes[i]) minimum = sizes[i];
+            if (minima[i] == SB_GRID_AUTO)
+                minimum = grid_capped_minimum(axis, axis->leading + i, minimum, sizes[i]);
             if (sizes[i] < minimum) sizes[i] = minimum;
             /* Indefinite rows and max-content columns reach their limits. */
             if (basis >= 0 && sizes[i] > minimum) {
-                room[i] = sizes[i] - minimum;
+                room[i].amount = sizes[i] - minimum;
                 sizes[i] = minimum;
                 grow = true;
             }
@@ -3299,14 +3354,27 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
      * An auto slot takes its capacity from the individual item instead. */
     for (int j = 0; j < period; ++j) {
         int low = pattern[SB_GRID_COLUMNS + j], high = pattern[j];
-        if (high == SB_GRID_AUTO) { room[SB_GRID_COLUMNS + j] = -1; continue; }
-        if (grid_content_track(high)) continue;
+        if (high == SB_GRID_AUTO) { room[SB_GRID_COLUMNS + j].kind = ROOM_CONTENT; continue; }
+        if (grid_content_track(high)) {
+            grid_room *r = &room[SB_GRID_COLUMNS + j];
+            if (low && !grid_content_track(low)) {
+                r->kind = ROOM_FLOOR;
+                r->amount = grid_length(l, low, basis);
+            } else if (low == SB_GRID_MIN_CONTENT && high == SB_GRID_MAX_CONTENT)
+                r->kind = ROOM_CONTENT;
+            continue;
+        }
         int64_t upper = grid_length(l, high, basis);
+        if (low == SB_GRID_FIT || grid_content_track(low) || low == SB_GRID_AUTO) {
+            implicit[j] = upper;
+            room[SB_GRID_COLUMNS + j] = (grid_room){upper, low == SB_GRID_FIT ? ROOM_FIT : ROOM_CAP};
+            continue;
+        }
         int64_t lower = low ? grid_length(l, low, basis) : upper;
         implicit[j] = lower;
         if (upper > lower) {
             if (basis < 0) implicit[j] = upper;
-            else room[SB_GRID_COLUMNS + j] = upper - lower;
+            else room[SB_GRID_COLUMNS + j].amount = upper - lower;
         }
     }
     for (int i = 0; i < length; ++i) {
@@ -3316,15 +3384,13 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             ++automatic;
             bounds c = axis->contributions[i];
             fixed += (int64_t)(basis < 0 ? c.max : c.min) * GRID_UNITS;
-            if (track >= 0 && track < count) room[track] = (int64_t)(c.max - c.min) * GRID_UNITS;
+            if (track >= 0 && track < count) room[track].amount = (int64_t)(c.max - c.min) * GRID_UNITS;
             if (c.max > c.min) grow = true;
         } else if (track < 0 || track >= count) {
-            if (grid_content_track(value)) fixed += (int64_t)axis->contributions[i].min * GRID_UNITS;
-            else {
-                int j = grid_pattern_index(track, count, period);
-                fixed += implicit_grid_size(l, axis, pattern, implicit, j, i, basis);
-                if (room[SB_GRID_COLUMNS + j]) grow = true;
-            }
+            int slot = grid_pattern_index(track, count, period);
+            fixed += grid_content_track(value) ? implicit_content_size(axis, room, slot, i, basis) :
+                     implicit_grid_size(l, axis, pattern, implicit, slot, i, basis);
+            if (growth_room(axis, room, count, period, i)) grow = true;
         }
         if (fixed > limit) return error(l, "grid track overflow");
     }
@@ -3351,7 +3417,8 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             bounds c = axis->contributions[i];
             size = (int64_t)(basis < 0 ? c.max : c.min) * GRID_UNITS;
         } else if (explicit_track) size = sizes[track];
-        else if (grid_content_track(value)) size = (int64_t)axis->contributions[i].min * GRID_UNITS;
+        else if (grid_content_track(value))
+            size = implicit_content_size(axis, room, grid_pattern_index(track, count, period), i, basis);
         else size = implicit_grid_size(l, axis, pattern, implicit, grid_pattern_index(track, count, period), i, basis);
         if (growth || extra) {
             int64_t capacity = growth_room(axis, room, count, period, i);
@@ -4992,7 +5059,9 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
     for (int i = 0; i < axis->count; ++i) {
         int value = grid_track_value(i - axis->leading, s->grid_columns, s->grid_count,
                                      s->grid_auto_columns, s->grid_auto_column_count);
-        if (value == SB_GRID_AUTO || grid_content_track(value)) needs_bases = true;
+        int low = grid_track_minimum(s, false, i - axis->leading);
+        if (value == SB_GRID_AUTO || grid_content_track(value) || low == SB_GRID_FIT ||
+            grid_content_track(low) || low == SB_GRID_AUTO) needs_bases = true;
     }
     if (intrinsic_columns) for (int j = 0; j < s->grid_auto_column_count; ++j)
         if (grid_cyclic_percentage(s->grid_auto_columns[j], s->grid_auto_columns[j + SB_GRID_COLUMNS]))
@@ -5082,8 +5151,9 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         int track_max = grid_track_value(track, s->grid_columns, s->grid_count,
                                          s->grid_auto_columns, s->grid_auto_column_count);
         bool content_track = grid_content_track(track_min) || grid_content_track(track_max);
-        bool auto_floor = axis->auto_floor && track >= 0 && track < s->grid_count &&
-                        grid_auto_floor(s->grid_columns[track], track_min);
+        bool auto_floor = track_min == SB_GRID_AUTO ||
+                          (axis->auto_floor && track >= 0 && track < s->grid_count &&
+                           grid_auto_floor(s->grid_columns[track], track_min));
         if (span == 1 && !content_track && track_min != SB_GRID_FIT && !auto_floor &&
             track_max != SB_GRID_AUTO && !(intrinsic_columns && grid_cyclic_percentage(track_max, track_min))) continue;
         if (auto_floor) {
@@ -5102,7 +5172,7 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
             } else if (n->style.min_width) minimum = limits.min;
             else if ((!n->style.clip_overflow || n->style.overflow_clip_only) &&
                      !zero_intrinsic_content(f->doc, i)) {
-                if (!numbered && simple_block_children(f->doc, n)) {
+                if ((!numbered || track_min == SB_GRID_AUTO) && simple_block_children(f->doc, n)) {
                     if (block_children_widths(&intrinsic, n, &minimum, &maximum)) return -1;
                 } else if ((numbered || simple_intrinsic_text(f->doc, n)) &&
                            intrinsic_text_widths(&intrinsic, n, &minimum, &maximum)) return -1;
@@ -5110,6 +5180,12 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
             }
             if (nonnegative_size(f->layout, (int64_t)minimum + edge + margins[1] + margins[3],
                                  &minimum)) return -1;
+            if (track_min == SB_GRID_AUTO) {
+                bool definite = n->style.width > 0 || n->style.width == INT_MIN;
+                int floor;
+                if (nonnegative_size(f->layout, (int64_t)limits.min + edge + margins[1] + margins[3], &floor) ||
+                    grid_outer_minimum(f->layout, axis, (int)col, definite ? minimum : floor)) return -1;
+            }
             bounds *c = &axis->contributions[col];
             if (minimum > c->min) c->min = minimum;
             if (intrinsic_columns && track_max >= SB_GRID_PERCENT) {
@@ -5329,6 +5405,9 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
                                     lines > style->grid_row_count;
     if (implicit_rows) for (int j = 0; j < style->grid_auto_row_count; ++j)
         if (style->grid_auto_rows[j] == SB_GRID_AUTO || grid_content_track(style->grid_auto_rows[j]) ||
+            style->grid_auto_rows[j + SB_GRID_COLUMNS] == SB_GRID_FIT ||
+            style->grid_auto_rows[j + SB_GRID_COLUMNS] == SB_GRID_AUTO ||
+            grid_content_track(style->grid_auto_rows[j + SB_GRID_COLUMNS]) ||
             (f->child_height < 0 && grid_cyclic_percentage(style->grid_auto_rows[j],
                                                           style->grid_auto_rows[j + SB_GRID_COLUMNS])))
             plan->content_rows = true;
@@ -5518,24 +5597,31 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
         }
         int value = grid_track_value(y.first, s->grid_rows, s->grid_row_count,
                                      s->grid_auto_rows, s->grid_auto_row_count);
-        if (value == SB_GRID_AUTO || ((y.first < 0 || y.first >= s->grid_row_count) &&
-                                     (grid_content_track(value) || value >= SB_GRID_PERCENT))) {
+        int low = grid_track_minimum(s, true, y.first);
+        bool implicit = y.first < 0 || y.first >= s->grid_row_count;
+        bool automatic_floor = low == SB_GRID_FIT || low == SB_GRID_AUTO;
+        if (value == SB_GRID_AUTO || (!automatic_floor && implicit &&
+            (grid_content_track(low) || grid_content_track(value) || value >= SB_GRID_PERCENT))) {
             bounds *b = &rows->contributions[rows->leading + y.first];
             if (start >= 0 && start < SB_GRID_COLUMNS) occupied[start] = true;
             if (size > b->max) b->min = b->max = size;
-        } else if (y.first >= 0 && y.first < s->grid_row_count && s->grid_row_min[y.first] == SB_GRID_FIT) {
+        } else if (automatic_floor) {
             bounds *b = &rows->contributions[start];
             int minimum = size;
             const sb_style *item = &n->style;
-            if (!has_height(item->height, -1) &&
-                (item->min_height || (item->clip_overflow && !item->overflow_clip_only))) {
-                int padding[4], margins[4], horizontal, edge;
+            bool definite = has_height(item->height, -1);
+            bool limited = !definite && (item->min_height || (item->clip_overflow && !item->overflow_clip_only));
+            if (limited || low == SB_GRID_AUTO) {
+                int padding[4], margins[4], horizontal, edge, floor;
                 bounds limits;
                 if (box_edges(l, item, column.size, padding, &horizontal, &edge) ||
                     box_margins(l, item, column.size, margins) ||
                     height_bounds(l, item, -1, edge, &limits) ||
-                    nonnegative_size(l, (int64_t)limits.min + edge + margins[0] + margins[2], &minimum)) return -1;
+                    nonnegative_size(l, (int64_t)limits.min + edge + margins[0] + margins[2], &floor)) return -1;
+                if (limited) minimum = floor;
+                if (low == SB_GRID_AUTO && grid_outer_minimum(l, rows, start, definite ? size : floor)) return -1;
             }
+            if (!implicit && size > measured[y.first]) measured[y.first] = size;
             if (minimum > b->min) b->min = minimum;
             if (size > b->max) b->max = size;
         } else if (y.first >= 0 && y.first < s->grid_row_count &&
@@ -5574,7 +5660,7 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
  * actual column width before dividing a definite height. Discard the
  * measurement commands so percentage descendants use the final row.
  * Nested grids never enter this measurement pass. */
-static int grid_auto_row_bases(flow *f, const sb_node *container, const grid_plan *plan, int *bases) {
+static int grid_auto_row_bases(flow *f, const sb_node *container, const grid_plan *plan, grid_axis *axis, int *bases) {
     const sb_style *grid = &container->style;
     size_t ordinal = 0;
     for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
@@ -5612,6 +5698,11 @@ static int grid_auto_row_bases(flow *f, const sb_node *container, const grid_pla
         height = constrained(height, limits);
         if (nonnegative_size(f->layout, (int64_t)height + vertical + margins[0] + margins[2], &height))
             return -1;
+        if (grid->grid_row_min[row] == SB_GRID_AUTO) {
+            int floor;
+            if (nonnegative_size(f->layout, (int64_t)limits.min + vertical + margins[0] + margins[2], &floor) ||
+                grid_outer_minimum(f->layout, axis, (int)row, has_height(s->height, -1) ? height : floor)) return -1;
+        }
         if (height > bases[row]) bases[row] = height;
     }
     return 0;
@@ -5666,7 +5757,7 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
     if (definite_rows && !numbered)
         for (i = 0; i < style->grid_row_count; ++i)
             if (grid_auto_floor(style->grid_rows[i], style->grid_row_min[i])) {
-                if (grid_auto_row_bases(f, container, plan, bases)) return -1;
+                if (grid_auto_row_bases(f, container, plan, &y_axis, bases)) return -1;
                 break;
             }
     if (grid_tracks(f->layout, &y_axis, style->grid_rows, style->grid_row_min,

@@ -2510,6 +2510,20 @@ int main(void) {
         assert(nodes[2].style.grid_column_min[0] == -10 && nodes[2].style.grid_columns[0] == -20 &&
                nodes[2].style.grid_auto_rows[0] == -30 && nodes[2].style.grid_auto_columns[0] == -15 &&
                nodes[2].style.grid_auto_columns[SB_GRID_COLUMNS] == SB_GRID_PERCENT + 1250);
+        nodes[1].inline_css = "grid:auto-flow fit-content(1.5em) minmax(5px, max-content) / 20px;font-size:10px;"
+                              "grid-auto-columns:minmax(auto,25%) minmax(min-content,10px);"
+                              "grid-auto-rows:fit-content(2fr);grid-auto-rows:minmax(1px,1fr);"
+                              "grid-auto-columns:fit-content(-2px);grid-auto-columns:minmax(auto,1px) bogus";
+        nodes[2].inline_css = "grid:inherit";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[2].style.grid_auto_row_count == 2 && nodes[2].style.grid_auto_rows[0] == -15 &&
+               nodes[2].style.grid_auto_rows[SB_GRID_COLUMNS] == SB_GRID_FIT &&
+               nodes[2].style.grid_auto_rows[1] == SB_GRID_MAX_CONTENT &&
+               nodes[2].style.grid_auto_rows[SB_GRID_COLUMNS + 1] == -5);
+        assert(nodes[2].style.grid_auto_column_count == 2 && nodes[2].style.grid_auto_columns[0] == SB_GRID_PERCENT + 2500 &&
+               nodes[2].style.grid_auto_columns[SB_GRID_COLUMNS] == SB_GRID_AUTO &&
+               nodes[2].style.grid_auto_columns[1] == -10 &&
+               nodes[2].style.grid_auto_columns[SB_GRID_COLUMNS + 1] == SB_GRID_MIN_CONTENT);
         nodes[1].inline_css = "grid-template:minmax(20%,10px)/repeat(2,minmax(1%,2px)) minmax(1px,2%);"
                               "grid-template-rows:minmax(1000.01%,1px);grid-template-columns:minmax(2px,1000.01%)";
         nodes[2].inline_css = "grid-template:inherit";
