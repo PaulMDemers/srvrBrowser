@@ -148,5 +148,9 @@ int main(void) {
                            "saved[0].classList.add(true,'item','wide');saved[1].classList.add(true,'item','wide');",
         "saved[0].classList.remove('wide');saved[1].classList.remove('wide');"
         "saved[0].classList.add(null,'item','initial');saved[1].classList.add(null,'item','initial');");
+    run("string padding", "saved[0].className='wide'.padStart(9,'item ');"
+                          "saved[1].className='item'.padEnd(9,' wide');",
+        "saved[0].className='initial'.padStart(12,'item ');"
+        "saved[1].className='item'.padEnd(12,' initial');");
     return 0;
 }

@@ -378,6 +378,53 @@ static bool string_replace(program *p, js_value callee, const js_value *args, si
     return ok;
 }
 
+/* padStart/padEnd repeat and truncate the filler in UTF-16 units. */
+static bool string_pad(program *p, js_value callee, const js_value *args, size_t argc,
+                       size_t offset, js_value *out) {
+    const js_string *text = callee.string;
+    double target = 0;
+    if (argc && !string_extract_index(p, args[0], offset, &target)) return false;
+    if (target <= (double)text->length) {
+        *out = js_retain((js_value){.kind = SB_SCRIPT_STRING, .string = callee.string});
+        return true;
+    }
+    const double max_length = 9007199254740991.0;
+    if (target > max_length) target = max_length;
+    const uint16_t space = ' ';
+    const uint16_t *fill = &space;
+    size_t fill_length = 1;
+    js_value filler = {.kind = SB_SCRIPT_UNDEFINED};
+    if (argc > 1 && args[1].kind != SB_SCRIPT_UNDEFINED) {
+        if (!js_property_key(p, args[1], offset, &filler)) return false;
+        fill = filler.string->units;
+        fill_length = filler.string->length;
+    }
+    if (!fill_length) {
+        js_release(p, filler);
+        *out = js_retain((js_value){.kind = SB_SCRIPT_STRING, .string = callee.string});
+        return true;
+    }
+    size_t max_units = (SIZE_MAX - sizeof(js_string)) / sizeof(uint16_t);
+    if (target > (double)max_units) {
+        js_release(p, filler);
+        return js_fail(&p->s, SB_SCRIPT_LIMIT, offset, "string too long");
+    }
+    size_t length = (size_t)target, padding = length - text->length;
+    js_string *result = js_create_string(p, length, offset);
+    if (!result) { js_release(p, filler); return false; }
+    js_value value = {.kind = SB_SCRIPT_STRING, .string = result};
+    bool start = callee.method == JS_INTRINSIC_STRING_PAD_START, ok = true;
+    for (size_t i = 0; i < length; ++i) {
+        if (!(i % TEXT_BLOCK) && !js_step(&p->s, offset)) { ok = false; break; }
+        if (start) result->units[i] = i < padding ? fill[i % fill_length] : text->units[i - padding];
+        else result->units[i] = i < text->length ? text->units[i] : fill[(i - text->length) % fill_length];
+    }
+    js_release(p, filler);
+    if (!ok) { js_release(p, value); return false; }
+    *out = value;
+    return true;
+}
+
 /* at reads one UTF-16 unit; codePointAt combines a leading surrogate pair. */
 bool js_string_method(program *p, js_value callee, const js_value *args, size_t argc,
                       size_t offset, js_value *out) {
@@ -390,6 +437,8 @@ bool js_string_method(program *p, js_value callee, const js_value *args, size_t 
         callee.method == JS_INTRINSIC_STRING_INCLUDES || callee.method == JS_INTRINSIC_STRING_INDEX_OF ||
         callee.method == JS_INTRINSIC_STRING_LAST_INDEX_OF)
         return string_search(p, callee, args, argc, offset, out);
+    if (callee.method == JS_INTRINSIC_STRING_PAD_START || callee.method == JS_INTRINSIC_STRING_PAD_END)
+        return string_pad(p, callee, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_STRING_REPLACE || callee.method == JS_INTRINSIC_STRING_REPLACE_ALL)
         return string_replace(p, callee, args, argc, offset, out);
     if (callee.method >= JS_INTRINSIC_STRING_TRIM && callee.method <= JS_INTRINSIC_STRING_TRIM_END)
