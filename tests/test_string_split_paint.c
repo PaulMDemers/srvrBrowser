@@ -43,7 +43,9 @@ static const char script_template[] =
     "function failedSome(){return Array.from(saved).some(failEach);}"
     "function failedEvery(){return Array.from(saved).every(failEach);}"
     "function failedFind(){return Array.from(saved).find(failEach);}"
-    "function failedFindIndex(){return Array.from(saved).findIndex(failEach);}";
+    "function failedFindIndex(){return Array.from(saved).findIndex(failEach);}"
+    "function failedFindLast(){return Array.from(saved).findLast(failEach);}"
+    "function failedFindLastIndex(){return Array.from(saved).findLastIndex(failEach);}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -127,7 +129,8 @@ static void run(const char *label, const char *widen, const char *restore) {
         !strcmp(label, "array sort") || !strcmp(label, "array forEach") ||
         !strcmp(label, "array map") || !strcmp(label, "array filter") ||
         !strcmp(label, "array some") || !strcmp(label, "array every") ||
-        !strcmp(label, "array find") || !strcmp(label, "array findIndex")) {
+        !strcmp(label, "array find") || !strcmp(label, "array findIndex") ||
+        !strcmp(label, "array findLast") || !strcmp(label, "array findLastIndex")) {
         const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
                            !strcmp(label, "array splice") ? "failedSplice" :
                            !strcmp(label, "array flat") ? "failedFlat" :
@@ -138,12 +141,15 @@ static void run(const char *label, const char *widen, const char *restore) {
                            !strcmp(label, "array filter") ? "failedFilter" :
                            !strcmp(label, "array some") ? "failedSome" :
                            !strcmp(label, "array every") ? "failedEvery" :
-                           !strcmp(label, "array find") ? "failedFind" : "failedFindIndex";
+                           !strcmp(label, "array find") ? "failedFind" :
+                           !strcmp(label, "array findIndex") ? "failedFindIndex" :
+                           !strcmp(label, "array findLast") ? "failedFindLast" : "failedFindLastIndex";
         sb_script_result failure = {0};
         sb_script_status expected = (!strcmp(label, "array forEach") || !strcmp(label, "array map") ||
                                      !strcmp(label, "array filter") || !strcmp(label, "array some") ||
                                      !strcmp(label, "array every") || !strcmp(label, "array find") ||
-                                     !strcmp(label, "array findIndex")) ?
+                                     !strcmp(label, "array findIndex") || !strcmp(label, "array findLast") ||
+                                     !strcmp(label, "array findLastIndex")) ?
                                     SB_SCRIPT_UNCAUGHT : SB_SCRIPT_LIMIT;
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == expected);
         sb_script_result_dispose(&failure);
@@ -296,6 +302,14 @@ int main(void) {
                            "a[a.findIndex(second)].className='item wide';",
         "let a=Array.from(saved);a[a.findIndex(first)].className='item initial';"
         "a[a.findIndex(second)].className='item initial';");
+    run("array findLast", "let a=Array.from(saved);a.findLast(first).className='item wide';"
+                          "a.findLast(second).className='item wide';",
+        "let a=Array.from(saved);a.findLast(first).className='item initial';"
+        "a.findLast(second).className='item initial';");
+    run("array findLastIndex", "let a=Array.from(saved);a[a.findLastIndex(first)].className='item wide';"
+                               "a[a.findLastIndex(second)].className='item wide';",
+        "let a=Array.from(saved);a[a.findLastIndex(first)].className='item initial';"
+        "a[a.findLastIndex(second)].className='item initial';");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"
