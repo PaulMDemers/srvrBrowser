@@ -417,11 +417,13 @@ typedef struct {
     sb_node *old_nodes;
     size_t target;
     size_t old_anchor, old_focus;
-    bool old_checked, old_has_checked, clear_selection, active;
-} sb_checked_transaction;
+    size_t old_selected;
+    bool choice, old_checked, old_has_checked, clear_selection, active;
+} sb_control_transaction;
 
-int sb_checked_begin(sb_view *view, size_t target, sb_checked_transaction *transaction);
-void sb_checked_end(sb_view *view, sb_checked_transaction *transaction, bool commit);
+int sb_checkbox_begin(sb_view *view, size_t target, sb_control_transaction *transaction);
+int sb_choice_begin(sb_view *view, size_t target, size_t selected, sb_control_transaction *transaction);
+void sb_control_end(sb_view *view, sb_control_transaction *transaction, bool commit);
 
 /* All allocation is zeroed, naturally aligned and released with the arena.
  * NULL on failure, view->error set. Strings are terminated by sb_copy. */

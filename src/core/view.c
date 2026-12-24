@@ -290,11 +290,14 @@ static void publish_layout(sb_view *v, sb_layout next, bool check_visibility) {
 
 /* Install a candidate layout for the pre-activation click. Keep the old
  * styles and layout alive until default prevention is known. */
-int sb_checked_begin(sb_view *v, size_t target, sb_checked_transaction *tx) {
-    *tx = (sb_checked_transaction){.scratch = {.view = v}, .target = target};
+static int control_state_begin(sb_view *v, size_t target, bool choice, size_t selected,
+                               sb_control_transaction *tx) {
+    *tx = (sb_control_transaction){.scratch = {.view = v}, .target = target, .choice = choice};
+    tx->old_checked = v->doc.nodes[target].checked;
+    if (choice) tx->old_selected = v->doc.nodes[target].choice->selected;
     if (!v->doc.has_checked) {
-        tx->old_checked = v->doc.nodes[target].checked;
-        v->doc.nodes[target].checked = !tx->old_checked;
+        if (choice) v->doc.nodes[target].choice->selected = selected;
+        else v->doc.nodes[target].checked = !tx->old_checked;
         return 0;
     }
     v->error = NULL;
@@ -305,10 +308,15 @@ int sb_checked_begin(sb_view *v, size_t target, sb_checked_transaction *tx) {
     shadow.nodes = sb_alloc(&tx->scratch, v->doc.count * sizeof(*shadow.nodes));
     if (!shadow.nodes) goto fail;
     memcpy(shadow.nodes, v->doc.nodes, v->doc.count * sizeof(*shadow.nodes));
-    tx->old_checked = shadow.nodes[target].checked;
-    shadow.nodes[target].checked = !tx->old_checked;
+    sb_choice proposed;
+    if (choice) {
+        proposed = *shadow.nodes[target].choice;
+        proposed.selected = selected;
+        shadow.nodes[target].choice = &proposed;
+    } else shadow.nodes[target].checked = !tx->old_checked;
     if (sb_style_for_viewport(&shadow, next.width, next.zoom) ||
         (next.width && prepare_layout(&next, &shadow)) || v->error) goto fail;
+    if (choice) shadow.nodes[target].choice = v->doc.nodes[target].choice;
     tx->clear_selection = selection_hidden(v, &shadow) ||
         v->layout.text_length != next.text_length ||
         (next.text_length && memcmp(v->layout.plain_text, next.plain_text, next.text_length));
@@ -323,7 +331,8 @@ int sb_checked_begin(sb_view *v, size_t target, sb_checked_transaction *tx) {
         v->doc.nodes[i].style = shadow.nodes[i].style;
         shadow.nodes[i].style = old;
     }
-    v->doc.nodes[target].checked = !tx->old_checked;
+    if (choice) v->doc.nodes[target].choice->selected = selected;
+    else v->doc.nodes[target].checked = !tx->old_checked;
     v->doc.has_checked = shadow.has_checked;
     v->layout = next;
     tx->active = true;
@@ -331,12 +340,23 @@ int sb_checked_begin(sb_view *v, size_t target, sb_checked_transaction *tx) {
 fail:
     sb_release(&next.arena);
     sb_release(&tx->scratch);
-    return sb_fail(v, "checkbox style update failed");
+    return sb_fail(v, "control style update failed");
 }
 
-void sb_checked_end(sb_view *v, sb_checked_transaction *tx, bool commit) {
+int sb_checkbox_begin(sb_view *v, size_t target, sb_control_transaction *tx) {
+    return control_state_begin(v, target, false, 0, tx);
+}
+
+int sb_choice_begin(sb_view *v, size_t target, size_t selected, sb_control_transaction *tx) {
+    return control_state_begin(v, target, true, selected, tx);
+}
+
+void sb_control_end(sb_view *v, sb_control_transaction *tx, bool commit) {
     if (!tx->active) {
-        if (!commit) v->doc.nodes[tx->target].checked = tx->old_checked;
+        if (!commit) {
+            if (tx->choice) v->doc.nodes[tx->target].choice->selected = tx->old_selected;
+            else v->doc.nodes[tx->target].checked = tx->old_checked;
+        }
         return;
     }
     if (!commit) {
@@ -345,7 +365,8 @@ void sb_checked_end(sb_view *v, sb_checked_transaction *tx, bool commit) {
         v->layout = tx->previous;
         for (size_t i = 0; i < v->doc.count; ++i)
             v->doc.nodes[i].style = tx->old_nodes[i].style;
-        v->doc.nodes[tx->target].checked = tx->old_checked;
+        if (tx->choice) v->doc.nodes[tx->target].choice->selected = tx->old_selected;
+        else v->doc.nodes[tx->target].checked = tx->old_checked;
         v->doc.has_checked = tx->old_has_checked;
         if (tx->clear_selection) {
             v->anchor = tx->old_anchor;

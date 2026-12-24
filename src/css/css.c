@@ -4028,6 +4028,26 @@ static int language_matches(sb_view *view, sb_style_budget *budget, const select
     }
 }
 
+/* The host's single-select model owns a bounded list of direct option
+ * children. Consult its live selected index rather than the source attribute. */
+static int checked_state(sb_view *view, sb_style_budget *budget, const selector_state *state,
+                         size_t index) {
+    const sb_node *node = &state->doc->nodes[index];
+    if (node->checkbox) return node->checked;
+    if (strcmp(node->tag, "option") || node->parent >= state->doc->count) return 0;
+    const sb_node *select = &state->doc->nodes[node->parent];
+    if (!select->tag || strcmp(select->tag, "select") || !select->choice ||
+        select->choice->selected >= select->choice->count) return 0;
+    size_t ordinal = 0;
+    for (size_t child = select->first; child; child = state->doc->nodes[child].next) {
+        if (budget && style_charge(view, budget)) return -1;
+        const sb_node *candidate = &state->doc->nodes[child];
+        if (!candidate->tag || strcmp(candidate->tag, "option")) continue;
+        if (ordinal++ == select->choice->selected) return child == index;
+    }
+    return 0;
+}
+
 static int disabled_attribute(sb_view *view, sb_style_budget *budget, const sb_node *node) {
     if (node->disabled) return 1;
     for (const sb_attr *a = node->attributes; a; a = a->next) {
@@ -4193,7 +4213,7 @@ static int compound_matches(sb_view *view, sb_style_budget *budget, const sb_nod
         case TERM_CLASS: matched = class_matches(view, budget, node->classes, t); break;
         case TERM_ATTRIBUTE: matched = attribute_matches(view, budget, node, t); break;
         case TERM_LANG: matched = language_matches(view, budget, state, index, t); break;
-        case TERM_CHECKED: matched = node->checkbox && node->checked; break;
+        case TERM_CHECKED: matched = checked_state(view, budget, state, index); break;
         case TERM_ENABLED: case TERM_DISABLED: {
             int disabled = disabled_state(view, budget, state, index);
             if (disabled < 0) return -1;

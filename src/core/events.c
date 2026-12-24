@@ -196,13 +196,13 @@ int sb_view_activate(sb_view *v, size_t target) {
     sb_node *n = &v->doc.nodes[target];
     if (n->checkbox) {
         /* HTML pre-activation exposes the proposed state to click listeners. */
-        sb_checked_transaction transaction;
-        if (sb_checked_begin(v, target, &transaction)) {
+        sb_control_transaction transaction;
+        if (sb_checkbox_begin(v, target, &transaction)) {
             action = -1;
             goto done;
         }
         bool accepted = dispatch(v, target, SB_CLICK);
-        sb_checked_end(v, &transaction, accepted);
+        sb_control_end(v, &transaction, accepted);
         if (accepted) {
             dispatch(v, target, SB_INPUT);
             dispatch(v, target, SB_CHANGE);
@@ -258,8 +258,13 @@ int sb_view_choose(sb_view *v, size_t target, size_t index) {
     sb_choice *c = v->doc.nodes[target].choice;
     if (index >= c->count || c->options[index].disabled) return -1;
     if (c->selected == index) return 0;
-    c->selected = index;
+    sb_control_transaction transaction;
     v->dispatching = true;
+    if (sb_choice_begin(v, target, index, &transaction)) {
+        v->dispatching = false;
+        return -1;
+    }
+    sb_control_end(v, &transaction, true);
     dispatch(v, target, SB_INPUT);
     dispatch(v, target, SB_CHANGE);
     v->dispatching = false;
