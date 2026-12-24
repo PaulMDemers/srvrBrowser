@@ -1748,9 +1748,28 @@ static int absolute_before(flow *f, size_t stop) {
 static bool simple_intrinsic_text(const sb_document *, const sb_node *);
 static int intrinsic_text_widths(flow *f, const sb_node *item, int *min, int *max) {
     const sb_style *s = &item->style;
-    const sb_node *child = &f->doc->nodes[item->first];
+    size_t root = (size_t)(item - f->doc->nodes), length = 0;
     sb_arena scratch = {.view = f->layout->arena.view};
-    char *text = sb_copy(&scratch, child->text, strlen(child->text));
+    for (size_t i = item->first; i; i = sb_next_node(f->doc, root, i)) {
+        const sb_node *n = &f->doc->nodes[i];
+        if (!n->tag) {
+            size_t part = strlen(n->text);
+            if (part > SIZE_MAX - length - 1) return error(f->layout, "intrinsic text overflow");
+            length += part;
+        }
+    }
+    char *text = sb_alloc(&scratch, length + 1), *end = text;
+    if (text) {
+        for (size_t i = item->first; i; i = sb_next_node(f->doc, root, i)) {
+            const sb_node *n = &f->doc->nodes[i];
+            if (!n->tag) {
+                size_t part = strlen(n->text);
+                memcpy(end, n->text, part);
+                end += part;
+            }
+        }
+        *end = 0;
+    }
     int minimum = 0, maximum = 0, result = -1;
     sb_metrics space;
     if (!text || measure(f->layout, s->font_size, " ", &space)) goto done;
@@ -1942,10 +1961,20 @@ static bool simple_intrinsic_text(const sb_document *doc, const sb_node *n) {
     const sb_style *s = &n->style;
     if (!n->first || s->pre || s->pre_line || s->text_indent || s->overflow_wrap ||
         s->grid || s->flex_row) return false;
-    const sb_node *child = &doc->nodes[n->first];
-    if (child->tag || child->next) return false;
-    for (const unsigned char *p = (const unsigned char *)child->text; *p; ++p)
-        if (*p >= 128) return false;
+    size_t root = (size_t)(n - doc->nodes);
+    for (size_t i = n->first; i; i = sb_next_node(doc, root, i)) {
+        const sb_node *child = &doc->nodes[i];
+        if (!child->tag) {
+            for (const unsigned char *p = (const unsigned char *)child->text; *p; ++p)
+                if (*p >= 128) return false;
+        } else {
+            const sb_style *c = &child->style;
+            if (strcmp(child->tag, "span") || c->display != SB_INLINE || c->position != SB_STATIC ||
+                c->float_side || c->font_size != s->font_size || c->pre || c->pre_line ||
+                c->nowrap != s->nowrap || c->overflow_wrap || c->border ||
+                c->padding[1] || c->padding[3] || c->margin[1] || c->margin[3]) return false;
+        }
+    }
     return true;
 }
 /* Only visible in-flow content contributes to the automatic base. */
@@ -2846,6 +2875,13 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
         box_margins(f->layout, s, basis, margins)) return -1;
     int64_t available = s->max_content_width ? INT_MAX : s->min_content_width ? 0 :
                         (int64_t)track - edge - margins[1] - margins[3];
+    if (simple_intrinsic_text(f->doc, item)) {
+        int minimum, maximum;
+        if (intrinsic_text_widths(f, item, &minimum, &maximum)) return -1;
+        if (maximum <= available) *width = maximum;
+        else *width = minimum > available ? minimum : (int)available;
+        return 0;
+    }
     const sb_node *child = &f->doc->nodes[item->first];
     if ((child->tag || child->next) && !s->flex_row && !s->grid) {
         int largest = 0, preferred = 0;
@@ -2877,11 +2913,6 @@ static int fit_auto_width(flow *f, size_t node, int track, int basis, int *width
         else *width = available < preferred ? (int)available : preferred;
         return 0;
     }
-    if (!simple_intrinsic_text(f->doc, item)) return 0;
-    int minimum, maximum;
-    if (intrinsic_text_widths(f, item, &minimum, &maximum)) return -1;
-    if (maximum <= available) *width = maximum;
-    else *width = minimum > available ? minimum : (int)available;
     return 0;
 }
 
