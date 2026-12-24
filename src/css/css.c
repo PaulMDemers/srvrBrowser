@@ -1470,7 +1470,30 @@ static int value(int prop, const char *s, int *out) {
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset") || eq_ascii(s, "normal")) {
             *out = 0; return 1;
         }
-        if (*s == '+') ++s;
+        if (*s == '-') {
+            /* A signed zero is valid, but a tiny negative is still invalid
+             * even if the fixed-point representation would round it to 0. */
+            const char *p = ++s;
+            bool digit = false;
+            while (isdigit((unsigned char)*p)) {
+                digit = true;
+                if (*p++ != '0') return 0;
+            }
+            if (*p == '.') {
+                ++p;
+                if (!isdigit((unsigned char)*p)) return 0;
+                while (isdigit((unsigned char)*p)) {
+                    digit = true;
+                    if (*p++ != '0') return 0;
+                }
+            }
+            if (!digit) return 0;
+            if (!*p) { *out = 0; return 1; }
+            if (*p == '%' && !p[1]) {
+                *out = BOX_PERCENT + BOX_PERCENT_OFFSET;
+                return 1;
+            }
+        } else if (*s == '+') ++s;
         if (*s == '+' || *s == '-') return 0;
         int n;
         if (percent_value(s, 1, out)) return 1;

@@ -118,9 +118,39 @@ static void percentage_geometry(void) {
     }
     sb_view_destroy(v);
 }
+static void signed_zero(void) {
+    const char html[] =
+        "<style>#a{gap:5px;gap:-0px}#b{gap:5px;gap:-.000%}"
+        "#c{gap:5px;gap:-0}#d{gap:5px;gap:-0.00rem}"
+        "#e{gap:5px;gap:-.0000001px}#f{gap:5px;gap:-.001%}"
+        "#g{gap:5px;gap:-.0001em}#h{gap:5px;gap:-0.%}"
+        "#j{gap:5px;gap:--0px}#k{--zero:-0px;gap:var(--zero)}"
+        "#l{gap:inherit}</style>"
+        "<div id=a></div><div id=b><div id=l></div></div>"
+        "<div id=c></div><div id=d></div><div id=e></div><div id=f></div>"
+        "<div id=g></div><div id=h></div><div id=j></div><div id=k></div>";
+    sb_view *v = sb_view_create(measure, NULL, NULL);
+    assert(v && !sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    const char *zeros[] = {"a", "c", "d", "k"};
+    for (size_t i = 0; i < sizeof zeros / sizeof zeros[0]; ++i) {
+        const sb_style *style = &v->doc.nodes[node(v, zeros[i])].style;
+        assert(style->gap == 0 && !style->gap_percent && style->row_gap == 0 && !style->row_gap_percent);
+    }
+    const sb_style *percent = &v->doc.nodes[node(v, "b")].style;
+    const sb_style *inherited = &v->doc.nodes[node(v, "l")].style;
+    assert(percent->gap == 0 && percent->gap_percent && percent->row_gap_percent);
+    assert(inherited->gap == 0 && inherited->gap_percent && inherited->row_gap_percent);
+    const char *invalid[] = {"e", "f", "g", "h", "j"};
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        const sb_style *style = &v->doc.nodes[node(v, invalid[i])].style;
+        assert(style->gap == 5 && !style->gap_percent && style->row_gap == 5 && !style->row_gap_percent);
+    }
+    sb_view_destroy(v);
+}
 int main(void) {
     cascade();
     edge_cases();
+    signed_zero();
     geometry();
     percentage_geometry();
     puts("fractional fixed gaps passed");
