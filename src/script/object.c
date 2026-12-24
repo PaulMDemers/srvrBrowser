@@ -290,7 +290,7 @@ static unsigned array_method_key(const js_string *key) {
         {"lastIndexOf", JS_INTRINSIC_ARRAY_LAST_INDEX_OF}, {"toReversed", JS_INTRINSIC_ARRAY_TO_REVERSED},
         {"with", JS_INTRINSIC_ARRAY_WITH}, {"copyWithin", JS_INTRINSIC_ARRAY_COPY_WITHIN},
         {"shift", JS_INTRINSIC_ARRAY_SHIFT}, {"unshift", JS_INTRINSIC_ARRAY_UNSHIFT},
-        {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}
+        {"toSpliced", JS_INTRINSIC_ARRAY_TO_SPLICED}, {"splice", JS_INTRINSIC_ARRAY_SPLICE}
     };
     for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
         size_t length = strlen(names[n].name), i = 0;
@@ -934,18 +934,28 @@ static bool array_skip_count(program *p, js_value value, uint32_t maximum, size_
     return true;
 }
 
+typedef struct { uint32_t start, skip, inserted, length; } splice_plan;
+static bool plan_splice(program *p, uint32_t length, const js_value *args, size_t argc,
+                        size_t offset, splice_plan *plan) {
+    *plan = (splice_plan){0};
+    if (argc && !slice_index(p, args[0], length, offset, &plan->start)) return false;
+    if (argc == 1) plan->skip = length - plan->start;
+    else if (argc > 1 && !array_skip_count(p, args[1], length - plan->start, offset, &plan->skip)) return false;
+    size_t insertion_count = argc > 2 ? argc - 2 : 0;
+    if (insertion_count > (size_t)UINT32_MAX - (length - plan->skip))
+        return js_raise(&p->s, SB_SCRIPT_RANGE, offset, "array length exceeded");
+    plan->inserted = (uint32_t)insertion_count;
+    plan->length = length - plan->skip + plan->inserted;
+    return true;
+}
+
 /* The copying form materializes holes as undefined, including when no
  * arguments are given. Source and insertion arguments stay in the caller. */
 static bool array_to_spliced(program *p, js_value array, const js_value *args, size_t argc,
                              size_t offset, js_value *out) {
-    uint32_t length = array.object->array_length, start = 0, skip = 0;
-    if (argc && !slice_index(p, args[0], length, offset, &start)) return false;
-    if (argc == 1) skip = length - start;
-    else if (argc > 1 && !array_skip_count(p, args[1], length - start, offset, &skip)) return false;
-    size_t insertion_count = argc > 2 ? argc - 2 : 0;
-    if (insertion_count > (size_t)UINT32_MAX - (length - skip))
-        return js_raise(&p->s, SB_SCRIPT_RANGE, offset, "array length exceeded");
-    uint32_t inserted = (uint32_t)insertion_count, result_length = length - skip + inserted;
+    splice_plan plan;
+    if (!plan_splice(p, array.object->array_length, args, argc, offset, &plan)) return false;
+    uint32_t start = plan.start, skip = plan.skip, inserted = plan.inserted, result_length = plan.length;
     js_value roots[2] = {{0}, {0}};
     if (!js_new_array(p, offset, &roots[0])) return false;
     frame root = {.caller = p->active, .stack = roots, .top = 2};
@@ -971,6 +981,19 @@ static bool array_to_spliced(program *p, js_value array, const js_value *args, s
     return ok;
 }
 
+static bool array_delete_slot(program *p, js_object *object, uint32_t at, size_t offset) {
+    property **link = &object->fields;
+    while (*link) {
+        uint32_t index;
+        if (!js_step(&p->s, offset)) return false;
+        if (stored_array_index(p, *link, &index) && index == at) {
+            property *removed = *link; *link = removed->next; release_field(p, removed); break;
+        }
+        link = &(*link)->next;
+    }
+    return true;
+}
+
 /* Copy in the direction that preserves overlapping sources. Holes delete the
  * destination; completed writes survive cancellation like other JS writes. */
 static bool array_copy_slots(program *p, js_value array, uint32_t from, uint32_t to,
@@ -993,21 +1016,53 @@ static bool array_copy_slots(program *p, js_value array, uint32_t from, uint32_t
             js_release(p, value);
             if (!ok) return false;
         } else {
-            property **link = &array.object->fields;
-            while (*link) {
-                uint32_t index;
-                if (!js_step(&p->s, offset)) return false;
-                if (stored_array_index(p, *link, &index) && index == to) {
-                    property *removed = *link; *link = removed->next; release_field(p, removed); break;
-                }
-                link = &(*link)->next;
-            }
+            if (!array_delete_slot(p, array.object, to, offset)) return false;
         }
         if (i + 1 < count) {
             if (backward) { --from; --to; } else { ++from; ++to; }
         }
     }
     return true;
+}
+
+/* The removed array preserves holes. The original is then changed in spec
+ * order; completed ordinary writes survive a resource interruption. */
+static bool array_splice(program *p, js_value array, const js_value *args, size_t argc,
+                         size_t offset, js_value *out) {
+    uint32_t length = array.object->array_length;
+    splice_plan plan;
+    if (!plan_splice(p, length, args, argc, offset, &plan)) return false;
+    js_value removed;
+    if (plan.skip) {
+        js_value bounds[] = {{.kind = SB_SCRIPT_NUMBER, .number = plan.start},
+                             {.kind = SB_SCRIPT_NUMBER, .number = plan.start + plan.skip}};
+        if (!array_slice(p, array.object, bounds, 2, offset, &removed)) return false;
+    } else if (!js_new_array(p, offset, &removed)) return false;
+    frame root = {.caller = p->active, .stack = &removed, .top = 1};
+    p->active = &root;
+    bool ok = true;
+    uint32_t tail = length - plan.start - plan.skip;
+    if (plan.inserted < plan.skip) {
+        if (tail) ok = array_copy_slots(p, array, plan.start + plan.skip, plan.start + plan.inserted,
+                                       tail, false, offset);
+        for (uint32_t k = length; ok && k > plan.length; --k) {
+            if (!js_step(&p->s, offset) || !array_delete_slot(p, array.object, k - 1, offset)) ok = false;
+        }
+    } else if (plan.inserted > plan.skip && tail) {
+        ok = array_copy_slots(p, array, length - 1, plan.length - 1, tail, true, offset);
+    }
+    for (uint32_t i = 0; ok && i < plan.inserted; ++i) {
+        if (!js_step(&p->s, offset)) { ok = false; break; }
+        js_value key = {.kind = SB_SCRIPT_NUMBER, .number = plan.start + i};
+        ok = js_write_computed(p, offset, array, key, args[2 + i]);
+    }
+    if (ok) {
+        js_value new_length = {.kind = SB_SCRIPT_NUMBER, .number = plan.length};
+        ok = set_array_length(p, array.object, new_length, offset);
+    }
+    p->active = root.caller;
+    if (ok) *out = removed;
+    return ok;
 }
 
 static bool array_copy_within(program *p, js_value array, const js_value *args, size_t argc,
@@ -1075,6 +1130,8 @@ bool js_array_method(program *p, js_value callee, const js_value *args, size_t a
     if (!callee.object_receiver || !js_is_array(array))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
     js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_SPLICE)
+        return array_splice(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_TO_SPLICED)
         return array_to_spliced(p, array, args, argc, offset, out);
     if (callee.method == JS_INTRINSIC_ARRAY_UNSHIFT)
@@ -1203,6 +1260,7 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         else if (js_matches(p, key->offset, key->name.length, "shift")) method = JS_INTRINSIC_ARRAY_SHIFT;
         else if (js_matches(p, key->offset, key->name.length, "unshift")) method = JS_INTRINSIC_ARRAY_UNSHIFT;
         else if (js_matches(p, key->offset, key->name.length, "toSpliced")) method = JS_INTRINSIC_ARRAY_TO_SPLICED;
+        else if (js_matches(p, key->offset, key->name.length, "splice")) method = JS_INTRINSIC_ARRAY_SPLICE;
     }
     *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
            (js_value){.kind = SB_SCRIPT_UNDEFINED};

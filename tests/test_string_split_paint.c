@@ -28,7 +28,8 @@ static const char script_template[] =
     "q.length===2 && q[0]===saved[0] && q[1]===saved[1] && document.querySelectorAll('.initial').length===0 && label.textContent==='42';}"
     "function restore(){%s label.textContent=null;if(label.textContent!=='')return false;label.textContent='old';"
     "return saved.length===2 && document.querySelectorAll('.wide').length===0 && label.textContent==='old';}"
-    "function failedCopy(){saved[0].className='item wide';return Array(4294967295).toSpliced();}";
+    "function failedCopy(){saved[0].className='item wide';return Array(4294967295).toSpliced();}"
+    "function failedSplice(){saved[0].className='item wide';return Array(4294967294).splice(0,0,'x');}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -107,9 +108,10 @@ static void run(const char *label, const char *widen, const char *restore) {
     sb_script_result_dispose(&result);
     call(realm, "initial");
     all(view, before, 0);
-    if (!strcmp(label, "array toSpliced")) {
+    if (!strcmp(label, "array toSpliced") || !strcmp(label, "array splice")) {
+        const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" : "failedSplice";
         sb_script_result failure = {0};
-        assert(sb_script_realm_call(realm, "failedCopy", strlen("failedCopy"), &failure) == SB_SCRIPT_LIMIT);
+        assert(sb_script_realm_call(realm, name, strlen(name), &failure) == SB_SCRIPT_LIMIT);
         sb_script_result_dispose(&failure);
         call(realm, "initial");
         all(view, before, 0);
@@ -213,6 +215,10 @@ int main(void) {
     run("array toSpliced", "let n=['item','old'].toSpliced(1,1,'wide').join(' ');"
                            "saved[0].className=n;saved[1].className=n;",
         "let n=['item','old'].toSpliced(1,1,'initial').join(' ');"
+        "saved[0].className=n;saved[1].className=n;");
+    run("array splice", "let a=['item','old'];let r=a.splice(1,1,'wide');if(r[0]!=='old')return false;"
+                        "let n=a.join(' ');saved[0].className=n;saved[1].className=n;",
+        "let a=['item','old'];a.splice(1,1,'initial');let n=a.join(' ');"
         "saved[0].className=n;saved[1].className=n;");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
