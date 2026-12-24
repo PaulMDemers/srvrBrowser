@@ -3636,8 +3636,11 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
     for (i = 0; i < style->grid_row_count; ++i)
         if (style->grid_rows[i] == SB_GRID_AUTO || style->grid_row_min[i] == SB_GRID_MIN_CONTENT)
             plan->content_rows = true;
-    numbered = numbered && children_count &&
-               (style->grid_auto_row_count || (!placed_rows.first && placed_rows.limit == style->grid_row_count));
+    numbered = numbered && children_count;
+    /* Without a grid-auto-rows pattern, rows outside the explicit template
+     * size to content. Retain their assigned lines when measuring them. */
+    bool implicit_auto = !style->grid_auto_row_count &&
+                         (placed_rows.first || placed_rows.limit > style->grid_row_count);
     if (numbered && f->child_height < 0) {
         for (i = 0; i < style->grid_row_count; ++i)
             if (style->grid_rows[i] >= SB_GRID_PERCENT ||
@@ -3652,6 +3655,7 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
     size_t lines = style->grid_row_count;
     bool by_column = style->grid_column_flow;
     if (numbered) {
+        if (implicit_auto) plan->content_rows = true;
         lines = (size_t)(placed_rows.limit - placed_rows.first);
         columns = (size_t)(placed_columns.limit - placed_columns.first);
     } else if (by_column) {
