@@ -233,7 +233,26 @@ static void tiled_ellipses(const pair *p, const uint32_t *ref, int height) {
         assert(ref[y * WIDTH + x] == (4*u*u + 9*v*v < 57600 ? 0xff0000 : 0x7fffd4));
     }
 }
+/* Check every pixel between the transparent top/bottom borders, including
+ * both black walls, the white gutters and the centered orange-to-blue ramp. */
+static void auto_gradient_height(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height >= 480);
+    for (int y = 0; y < 400; ++y) {
+        unsigned t = 2*y + 1;
+        uint32_t ramp = ((255*(800-t)+400)/800 << 16) | ((165*(800-t)+400)/800 << 8) |
+                        (255*t+400)/800;
+        for (int x = 0; x < 480; ++x) {
+            uint32_t expected = x < 40 || x >= 440 ? 0 : x >= 140 && x < 340 ? ramp : 0xffffff;
+            assert(ref[(y+40)*WIDTH+x] == expected);
+        }
+    }
+}
 static const pair cases[] = {
+    {"css/css-backgrounds/background-size-041.html", "css/css-backgrounds/reference/background-size-041-ref.html",
+     PASS, NULL, auto_gradient_height, 0, 0, 0, 0},
+    {"css/css-backgrounds/background-size-042.html", "css/css-backgrounds/reference/background-size-041-ref.html",
+     PASS, NULL, auto_gradient_height, 0, 0, 0, 0},
     {"css/css-images/tiled-radial-gradients.html",
      "css/css-images/tiled-radial-gradients-ref.html",
      PASS, NULL, tiled_ellipses, 0, 0, 0, 0},
