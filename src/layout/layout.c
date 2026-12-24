@@ -3439,9 +3439,8 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     return 1;
 }
 
-/* Transpose the bounded mixed-placement path for column flow. To avoid
- * changing row intrinsic sizing, every participating row is a fixed integer
- * track; column spans remain on existing paths. */
+/* Transpose the bounded mixed-placement path for column flow. Participating
+ * rows, and columns crossed by a span, use fixed integer tracks. */
 static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t count,
                                    grid_range *columns, grid_range *rows, grid_cell **out) {
     const sb_style *grid = &container->style;
@@ -3487,11 +3486,17 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
             continue;
         }
         if (!grid_ranges(grid, s, &x, &y) || x.first < 0 || y.first < 0 ||
-            x.limit != x.first + 1 || x.limit > GRID_MIXED_MAJOR || y.limit > GRID_MIXED_MINOR) return 0;
+            x.limit > GRID_MIXED_MAJOR || y.limit > GRID_MIXED_MINOR) return 0;
+        if (x.limit > x.first + 1) for (int j = x.first; j < x.limit; ++j) {
+            int value = grid_track_value(j, grid->grid_columns, grid->grid_count,
+                                         grid->grid_auto_columns, grid->grid_auto_column_count);
+            bool plain = j >= grid->grid_count || !grid->grid_column_min[j];
+            if (!plain || (value != SB_GRID_ZERO && !(value < 0 && value > SB_GRID_FRACTION))) return 0;
+        }
         *cell = (grid_cell){.line = x.first, .slot = y.first,
-                            .line_span = 1, .slot_span = y.limit - y.first};
+                            .line_span = x.limit - x.first, .slot_span = y.limit - y.first};
         has_fixed = true;
-        if (y.limit > y.first + 1) has_span = true;
+        if (x.limit > x.first + 1 || y.limit > y.first + 1) has_span = true;
         if (x.limit > x_extent.limit) x_extent.limit = x.limit;
         if (y.limit > y_extent.limit) y_extent.limit = y.limit;
     }

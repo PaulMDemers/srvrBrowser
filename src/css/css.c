@@ -173,11 +173,12 @@ static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIG
 static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
 static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN; }
 static bool grid_track_property(int p) { return grid_template_property(p) || grid_auto_property(p); }
+static bool grid_line_property(int p) { return p >= GRID_ROW_START && p <= GRID_COLUMN_END; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) ||
-           grid_track_property(p);
+           grid_track_property(p) || grid_line_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
 enum { FLOW_NOWRAP, FLOW_WRAP, FLOW_WRAP_REVERSE };
@@ -2168,6 +2169,7 @@ static int set_grid_line(sb_arena *a, decl **first, int prop, int value, int imp
     (*slot)->important = imp;
     (*slot)->color_kind = COLOR_EXPLICIT;
     (*slot)->grid_negative = negative;
+    (*slot)->pending = NULL; (*slot)->has_pending = false; (*slot)->pending_shorthand = false;
     return 0;
 }
 /* Negative line numbers and spans share a value and carry different markers. */
@@ -3681,6 +3683,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->order = o;
         r->color_kind = d->color_kind;
         int resolved_value = d->value;
+        bool resolved_negative = d->grid_negative;
         int32_t pending_tracks[2 * SB_GRID_COLUMNS] = {0};
         if (d->has_pending) {
             char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
@@ -3736,6 +3739,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = SB_BACKGROUND_BORDER;
                 s->background_clip = resolved_value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                         : (sb_background_clip)resolved_value;
+            } else if (grid_line_property(d->prop)) {
+                if (!expanded || !grid_line_value(text, &resolved_value, &resolved_negative, true)) {
+                    resolved_value = 0; resolved_negative = false;
+                }
             } else if (grid_template_property(d->prop) && d->pending_shorthand) {
                 int32_t rows[2 * SB_GRID_COLUMNS], columns[2 * SB_GRID_COLUMNS];
                 int row_count, column_count;
@@ -3766,11 +3773,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
                 !inset_property(d->prop) && !typography_property(d->prop) && !grid_track_property(d->prop) &&
+                !grid_line_property(d->prop) &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
             unsigned bit = 1u << (d->prop - GRID_ROW_START);
-            bool negative = d->value == INT_MIN ? parent && (parent->grid_negative & bit) : d->grid_negative;
+            bool negative = resolved_value == INT_MIN ? parent && (parent->grid_negative & bit) : resolved_negative;
             if (negative) s->grid_negative |= bit;
             else s->grid_negative &= (uint8_t)~bit;
         }
@@ -3837,16 +3845,16 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->grid_dense = d->value < 0 ? (parent && parent->grid_dense) : (d->value & 2) != 0;
             break;
         case GRID_ROW_START:
-            s->grid_row_start = d->value == INT_MIN ? (parent ? parent->grid_row_start : 0) : d->value;
+            s->grid_row_start = resolved_value == INT_MIN ? (parent ? parent->grid_row_start : 0) : resolved_value;
             break;
         case GRID_ROW_END:
-            s->grid_row_end = d->value == INT_MIN ? (parent ? parent->grid_row_end : 0) : d->value;
+            s->grid_row_end = resolved_value == INT_MIN ? (parent ? parent->grid_row_end : 0) : resolved_value;
             break;
         case GRID_COLUMN_START:
-            s->grid_column_start = d->value == INT_MIN ? (parent ? parent->grid_column_start : 0) : d->value;
+            s->grid_column_start = resolved_value == INT_MIN ? (parent ? parent->grid_column_start : 0) : resolved_value;
             break;
         case GRID_COLUMN_END:
-            s->grid_column_end = d->value == INT_MIN ? (parent ? parent->grid_column_end : 0) : d->value;
+            s->grid_column_end = resolved_value == INT_MIN ? (parent ? parent->grid_column_end : 0) : resolved_value;
             break;
         case FLEX_GROW:
             s->flex = d->value < 0 ? (parent ? parent->flex : 0) : d->value;
