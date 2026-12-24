@@ -738,9 +738,19 @@ static int append_line(flow *f, fragment *p) {
             p->metrics.ascent = above;
             p->metrics.descent = below;
         } else {
-            sb_metrics parent;
-            if (measure(f->layout, f->doc->nodes[n->parent].style.font_size, "", &parent)) return -1;
-            above = align == SB_VALIGN_TEXT_TOP ? parent.ascent : height - parent.descent;
+            int size = f->doc->nodes[n->parent].style.font_size;
+            if (align == SB_VALIGN_MIDDLE) {
+                /* Align the midpoint to half the parent's x-height above
+                 * its baseline. Custom metrics without x-height use 0.5em. */
+                const sb_view *view = f->layout->arena.view;
+                int font = sb_scaled(f->layout, size);
+                int ex = view->x_height ? view->x_height(font) : (font + 1) / 2;
+                above = (int)(((int64_t)height + ex) / 2);
+            } else {
+                sb_metrics parent;
+                if (measure(f->layout, size, "", &parent)) return -1;
+                above = align == SB_VALIGN_TEXT_TOP ? parent.ascent : height - parent.descent;
+            }
             below = height - above;
             p->metrics.ascent = above;
             p->metrics.descent = below;

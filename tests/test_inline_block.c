@@ -204,7 +204,39 @@ static void shifts(void) {
     sb_view_destroy(v);
 }
 
+/* SrvrUI's 16px atlas places the lowercase x nine pixels above the
+ * baseline. At 200% zoom the 20px atlas scales that metric to 18px.
+ * The child's own 30px font must not affect its midpoint. */
+static void middle(void) {
+    const char html[] =
+        "<style>body{margin:0;line-height:0;font-size:16px}"
+        "i,a{display:inline-block;width:12px;background:red;height:16px}"
+        "a{font-size:30px;vertical-align:var(--edge,middle);height:13px;background:blue}"
+        ".base{--edge:baseline}</style><i></i><a id=mid href=go></a>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,24));
+    size_t mid = find_node(v,"mid");
+    for (int state = 0; state < 3; ++state) {
+        if (state) assert(!sb_document_update(v,mid,state == 1 ? "base" : "",NULL));
+        for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
+            int scale = z*d, top = state == 1 ? 3 : 5;
+            uint32_t pixels[96*80] = {0};
+            struct desk_canvas canvas;
+            assert(!sb_view_set_zoom(v,z*100) && !sb_view_layout(v,z*24));
+            assert(!desk_canvas_init_scaled(&canvas,pixels,24*z,20*z,24*scale,d));
+            assert(!sb_srvrui_paint(v,&canvas,canvas.clip,0));
+            for (int y = 0; y < 20*scale; ++y) {
+                int inside = y >= top*scale && y < (top+13)*scale;
+                assert(pixels[y*24*scale+12*scale] == (inside ? 0x0000ffu : 0xffffffu));
+                assert(sb_view_link_at(v,12*z,y/d) == (inside ? mid : 0));
+            }
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    middle();
     shifts();
     alignment();
     text_box();

@@ -1135,6 +1135,7 @@ static int value(int prop, const char *s, int *out) {
         else if (eq_ascii(s, "bottom")) *out = SB_VALIGN_BOTTOM;
         else if (eq_ascii(s, "text-top")) *out = SB_VALIGN_TEXT_TOP;
         else if (eq_ascii(s, "text-bottom")) *out = SB_VALIGN_TEXT_BOTTOM;
+        else if (eq_ascii(s, "middle")) *out = SB_VALIGN_MIDDLE;
         else {
             int sign = *s == '-' ? -1 : 1, amount;
             if (*s == '-' || *s == '+') ++s;

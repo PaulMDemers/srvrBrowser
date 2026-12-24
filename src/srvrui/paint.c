@@ -11,11 +11,16 @@ static sb_metrics measure(void *context, int size, const char *text) {
     return sb_atlas_measure(size, text);
 }
 
-sb_view *sb_srvrui_create(const sb_limits *limits) { return sb_view_create(measure, NULL, limits); }
+sb_view *sb_srvrui_create(const sb_limits *limits) {
+    sb_view *view = sb_view_create(measure, NULL, limits);
+    if (view) view->x_height = sb_atlas_x_height;
+    return view;
+}
 
 sb_view *sb_srvrui_with_fallback(const sb_limits *limits, sb_fallback *provider) {
     sb_view *view = sb_view_create(measure, provider, limits);
     if (view) {
+        view->x_height = sb_atlas_x_height;
         view->run_advance = provider->advance;
         view->run_caret = provider->caret;
         view->boundaries = provider->boundaries;

@@ -18,6 +18,10 @@ static const struct desk_glyph *lookup(const struct desk_font *font, uint32_t cp
     return lo < font->count && font->glyphs[lo].codepoint == cp ? &font->glyphs[lo]
                                                                 : &font->glyphs[font->count - 1];
 }
+int sb_atlas_x_height(int size) {
+    const struct desk_glyph *glyph = lookup(base_font(size), 'x');
+    return scaled(-glyph->top, size, base_size(size));
+}
 int sb_atlas_covers(int size, const char *text) {
     const struct desk_font *font = base_font(size);
     while (*text) {

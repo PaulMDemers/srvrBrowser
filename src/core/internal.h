@@ -17,7 +17,7 @@ typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER, SB_FIT_NONE, SB_FIT_SC
 typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
 typedef enum {
-    SB_VALIGN_BASELINE, SB_VALIGN_TOP, SB_VALIGN_BOTTOM, SB_VALIGN_TEXT_TOP, SB_VALIGN_TEXT_BOTTOM,
+    SB_VALIGN_BASELINE, SB_VALIGN_TOP, SB_VALIGN_BOTTOM, SB_VALIGN_TEXT_TOP, SB_VALIGN_TEXT_BOTTOM, SB_VALIGN_MIDDLE,
     SB_VALIGN_PX, SB_VALIGN_PERCENT, SB_VALIGN_EM, SB_VALIGN_REM, SB_VALIGN_INHERIT
 } sb_vertical_align;
 typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT, SB_ALIGN_AUTO } sb_text_align;
@@ -391,6 +391,7 @@ struct sb_view {
     void *context;
     /* Optional whole-run metrics for shaped text. -1/SIZE_MAX requests
      * ordinary prefix measurement. No native toolkit types cross this seam. */
+    int (*x_height)(int size);
     int (*run_advance)(int size, const char *text, size_t bytes);
     size_t (*run_caret)(int size, const char *text, int x);
     int (*boundaries)(const char *text, size_t length, unsigned char *boundaries);
