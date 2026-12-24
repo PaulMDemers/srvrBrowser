@@ -15,7 +15,7 @@ typedef struct decl {
     int prop, value, important;
     color_kind color_kind;
     bool order_inherit, grid_negative, has_pending;
-    uint8_t pending_shorthand; /* 1: ordinary shorthand; 2: grid-area. */
+    uint8_t pending_shorthand; /* 1: ordinary shorthand, 2: grid-area, or the original border property. */
     z_kind z_kind;
     sb_gradient *gradient;
     union { int32_t *tracks; const char *pending; custom_decl *custom; };
@@ -184,8 +184,12 @@ static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIG
 static bool flex_flow_property(int p) { return p == FLEX_DIRECTION || p == FLEX_WRAP; }
 static bool flex_size_property(int p) { return p >= FLEX_GROW && p <= FLEX_BASIS; }
 static bool alignment_property(int p) { return p >= JUSTIFY_CONTENT && p <= JUSTIFY_SELF; }
+static bool border_longhand(int p) { return p >= BORDER && p <= BORDER_LEFT_COLOR; }
+static bool border_property(int p) {
+    return border_longhand(p) || (p >= BORDER_SHORTHAND && p <= BORDER_COLOR_ALL);
+}
 static bool pending_property(int p) {
-    return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
+    return border_longhand(p) || p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
@@ -1793,33 +1797,6 @@ static int place_values(int shorthand, char *tokens[], int count, int values[2])
                        eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
     return value(align, tokens[0], &values[0]) && value(justify, tokens[count - 1], &values[1]);
 }
-/* Validate every component before publishing any declaration. Keep
- * independent cascade ranks for all twelve physical longhands. */
-static int border_components(sb_arena *a, decl **first, int p, char **tokens, int count, int imp) {
-    bool all = p >= BORDER_WIDTH_ALL && p <= BORDER_COLOR_ALL;
-    if (count < 1 || count > (all ? 4 : 1)) return 0;
-    int base = all ? BORDER + 4 * (p - BORDER_WIDTH_ALL) : BORDER + ((p - BORDER) / 4) * 4;
-    int values[4] = {0};
-    color_kind kinds[4] = {COLOR_EXPLICIT};
-    for (int i = 0; i < count; ++i) {
-        const char *v = tokens[i];
-        bool inherit = eq_ascii(v, "inherit");
-        if (inherit || eq_ascii(v, "initial") || eq_ascii(v, "unset")) {
-            if (count != 1) return 0;
-            if (base == BORDER_COLOR) kinds[i] = inherit ? COLOR_INHERIT : COLOR_CURRENT;
-            else values[i] = inherit ? -1 : base == BORDER ? 3 : 0;
-        } else if (base == BORDER_COLOR && eq_ascii(v, "currentcolor")) kinds[i] = COLOR_CURRENT;
-        else if (!value(base, v, &values[i])) return 0;
-    }
-    for (int i = 0; i < (all ? 4 : 1); ++i) {
-        int index = i < count ? i : count == 1 ? 0 : i == 2 ? 0 : 1;
-        int prop = all ? base + i : p;
-        if (base == BORDER_COLOR) {
-            if (set_color_declaration(a, first, prop, values[index], imp, kinds[index])) return -1;
-        } else if (set_declaration(a, first, prop, values[index], imp, NULL)) return -1;
-    }
-    return 0;
-}
 enum { OBJECT_HORIZONTAL = 1, OBJECT_VERTICAL, OBJECT_CENTER, OBJECT_PERCENT };
 static int object_position_part(const char *part, int *value) {
     if (eq_ascii(part, "left")) { *value = -50; return OBJECT_HORIZONTAL; }
@@ -1867,16 +1844,15 @@ static int object_position_values(char *tokens[], int count, int values[2]) {
     values[0] = parts[0]; values[1] = parts[1];
     return 1;
 }
-/* Tokenize the supported shorthands before applying any component. */
-static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
-    char *tokens[7];
-    int count = 0, values[4];
+/* Keep functions such as rgb() together while splitting at whitespace. */
+static int shorthand_tokens(char *v, char **tokens, int capacity) {
+    int count = 0;
     while (*v) {
         while (ws(*v))
             ++v;
         if (!*v)
             break;
-        if (count == 7)
+        if (count == capacity)
             return 0;
         tokens[count++] = v;
         int depth = 0;
@@ -1888,8 +1864,100 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         if (*v)
             *v++ = 0;
     }
-    if ((p >= BORDER && p <= BORDER_LEFT_COLOR) || (p >= BORDER_WIDTH_ALL && p <= BORDER_COLOR_ALL))
-        return border_components(a, first, p, tokens, count, imp);
+    return count;
+}
+
+/* A pending shorthand retains its grammar even if a later declaration
+ * wins only one of the twelve independent longhand cascade slots. */
+_Static_assert(BORDER_COLOR_ALL <= UINT8_MAX, "border property must fit pending_shorthand");
+typedef struct {
+    int values[12];
+    color_kind colors[4];
+} border_values;
+static bool border_targets(int p, int prop) {
+    if (border_longhand(p)) return prop == p;
+    if (p == BORDER_SHORTHAND) return true;
+    if (p >= BORDER_WIDTH_ALL) return (prop - BORDER) / 4 == p - BORDER_WIDTH_ALL;
+    return (prop - BORDER) % 4 == p - BORDER_TOP;
+}
+static int parse_border(int p, char *text, border_values *out) {
+    char *tokens[4];
+    int count = shorthand_tokens(text, tokens, 4);
+    if (!count) return 0;
+    if (border_longhand(p) || p >= BORDER_WIDTH_ALL) {
+        bool all = !border_longhand(p);
+        if (!all && count != 1) return 0;
+        int base = all ? BORDER + 4 * (p - BORDER_WIDTH_ALL) : BORDER + ((p - BORDER) / 4) * 4;
+        int values[4] = {0};
+        color_kind kinds[4] = {COLOR_EXPLICIT};
+        for (int i = 0; i < count; ++i) {
+            const char *v = tokens[i];
+            bool inherit = eq_ascii(v, "inherit");
+            if (inherit || eq_ascii(v, "initial") || eq_ascii(v, "unset")) {
+                if (count != 1) return 0;
+                if (base == BORDER_COLOR) kinds[i] = inherit ? COLOR_INHERIT : COLOR_CURRENT;
+                else values[i] = inherit ? -1 : base == BORDER ? 3 : 0;
+            } else if (base == BORDER_COLOR && eq_ascii(v, "currentcolor")) kinds[i] = COLOR_CURRENT;
+            else if (!value(base, v, &values[i])) return 0;
+        }
+        for (int side = 0; side < 4; ++side) {
+            int i = side < count ? side : count == 1 ? 0 : side == 2 ? 0 : 1;
+            out->values[base - BORDER + side] = values[i];
+            out->colors[side] = kinds[i];
+        }
+        return 1;
+    }
+    int width = 3, style = 0, color = 0, has_width = 0, has_style = 0;
+    int has_color = 0, current = 1;
+    if (count < 1 || count > 3) return 0;
+    bool inherit = count == 1 && eq_ascii(tokens[0], "inherit");
+    if (inherit || (count == 1 && (eq_ascii(tokens[0], "initial") || eq_ascii(tokens[0], "unset")))) {
+        if (inherit) width = style = -1;
+        count = 0;
+    }
+    for (int i = 0; i < count; ++i) {
+        int n;
+        if (!has_style && border_style_value(tokens[i], &n)) {
+            style = n;
+            has_style = 1;
+        } else if (!has_width && border_width_value(tokens[i], &n)) {
+            width = n;
+            has_width = 1;
+        } else if (!has_color && eq_ascii(tokens[i], "currentcolor")) {
+            has_color = 1;
+            current = 1;
+        } else if (!has_color && value(BORDER_COLOR, tokens[i], &n)) {
+            color = n;
+            has_color = 1;
+            current = 0;
+        } else
+            return 0;
+    }
+    for (int side = 0; side < 4; ++side) {
+        out->values[side] = width;
+        out->values[BORDER_STYLE - BORDER + side] = style;
+        out->values[BORDER_COLOR - BORDER + side] = color;
+        out->colors[side] = inherit ? COLOR_INHERIT : current ? COLOR_CURRENT : COLOR_EXPLICIT;
+    }
+    return 1;
+}
+static int border_declaration(sb_arena *a, decl **first, int p, char *v, int imp, bool pending) {
+    border_values parsed;
+    if (!pending && !parse_border(p, v, &parsed)) return 0;
+    for (int prop = BORDER; prop <= BORDER_LEFT_COLOR; ++prop) {
+        if (!border_targets(p, prop)) continue;
+        if (pending) {
+            if (set_pending(a, first, prop, imp, v, (uint8_t)p)) return -1;
+        } else if (set_declaration_kind(a, first, prop, parsed.values[prop - BORDER], imp, NULL,
+                                        prop >= BORDER_COLOR ? parsed.colors[prop - BORDER_COLOR] : COLOR_EXPLICIT))
+            return -1;
+    }
+    return 0;
+}
+static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
+    char *tokens[7];
+    int count = shorthand_tokens(v, tokens, 7), values[4];
+    if (!count) return 0;
     if (p == FLEX_SHORTHAND) {
         if (!flex_values(tokens, count, values)) return 0;
         if (set_declaration(a, first, FLEX_GROW, values[0], imp, NULL) ||
@@ -1967,41 +2035,6 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
                                 values[i], imp, NULL))
                 return -1;
         return 0;
-    }
-    int width = 3, style = 0, color = 0, has_width = 0, has_style = 0;
-    int has_color = 0, current = 1;
-    if (count < 1 || count > 3) return 0;
-    bool inherit = count == 1 && eq_ascii(tokens[0], "inherit");
-    if (inherit || (count == 1 && (eq_ascii(tokens[0], "initial") || eq_ascii(tokens[0], "unset")))) {
-        if (inherit) width = style = -1;
-        count = 0;
-    }
-    for (int i = 0; i < count; ++i) {
-        int n;
-        if (!has_style && border_style_value(tokens[i], &n)) {
-            style = n;
-            has_style = 1;
-        } else if (!has_width && border_width_value(tokens[i], &n)) {
-            width = n;
-            has_width = 1;
-        } else if (!has_color && eq_ascii(tokens[i], "currentcolor")) {
-            has_color = 1;
-            current = 1;
-        } else if (!has_color && value(BORDER_COLOR, tokens[i], &n)) {
-            color = n;
-            has_color = 1;
-            current = 0;
-        } else
-            return 0;
-    }
-    int start = p == BORDER_SHORTHAND ? 0 : p - BORDER_TOP;
-    int end = p == BORDER_SHORTHAND ? 4 : start + 1;
-    for (int side = start; side < end; ++side) {
-        if (set_declaration(a, first, BORDER + side, width, imp, NULL) ||
-            set_declaration(a, first, BORDER_STYLE + side, style, imp, NULL) ||
-            set_color_declaration(a, first, BORDER_COLOR + side, color, imp,
-                                  inherit ? COLOR_INHERIT : current ? COLOR_CURRENT : COLOR_EXPLICIT))
-            return -1;
     }
     return 0;
 }
@@ -2457,6 +2490,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 if (syntax < 0) *failed = 1;
                 else if (syntax && (set_pending(a, &first, OBJECT_X, imp, v, true) ||
                                     set_pending(a, &first, OBJECT_Y, imp, v, true))) *failed = 1;
+            } else if (border_property(p)) {
+                bool pending = contains_var(v);
+                int syntax = pending ? custom_syntax(a, v) : 1;
+                if (syntax < 0 || (syntax && border_declaration(a, &first, p, v, imp, pending)))
+                    *failed = 1;
             } else if (p == FLEX_SHORTHAND && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -2527,10 +2565,6 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
-            else if ((p >= BORDER && p <= BORDER_LEFT_COLOR) ||
-                     (p >= BORDER_SHORTHAND && p <= BORDER_COLOR_ALL)) {
-                if (shorthand(a, &first, p, v, imp)) *failed = 1;
-            }
             else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
                  p == FLEX_FLOW || p == FLEX_SHORTHAND ||
@@ -3833,20 +3867,9 @@ static int custom_compute(custom_context *ctx) {
     return 0;
 }
 static int pending_spacing_value(int property, char *text, int *out) {
-    char *tokens[4]; int count = 0, values[4];
-    while (*text) {
-        while (ws(*text)) ++text;
-        if (!*text) break;
-        if (count == 4) return 0;
-        tokens[count++] = text;
-        int depth = 0;
-        while (*text && (!ws(*text) || depth)) {
-            if (*text == '(') ++depth;
-            else if (*text == ')' && depth) --depth;
-            ++text;
-        }
-        if (*text) *text++ = 0;
-    }
+    char *tokens[4];
+    int count = shorthand_tokens(text, tokens, 4), values[4];
+    if (!count) return 0;
     if (property == ROW_GAP || property == COLUMN_GAP) {
         if (!gap_values(tokens, count, values)) return 0;
         *out = values[property - ROW_GAP]; return 1;
@@ -4022,6 +4045,16 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                 else if (!expanded || !(d->prop == OBJECT_FIT ? value(OBJECT_FIT, text, &resolved_value) :
                                                                pending_spacing_value(d->prop, text, &resolved_value)))
                     resolved_value = 0;
+            } else if (border_longhand(d->prop)) {
+                border_values parsed;
+                if (expanded && parse_border(d->pending_shorthand, text, &parsed)) {
+                    resolved_value = parsed.values[d->prop - BORDER];
+                    if (d->prop >= BORDER_COLOR) r->color_kind = parsed.colors[d->prop - BORDER_COLOR];
+                } else {
+                    /* Invalid at computed-value time resets just the winning longhands. */
+                    resolved_value = d->prop < BORDER_STYLE ? 3 : 0;
+                    if (d->prop >= BORDER_COLOR) r->color_kind = COLOR_CURRENT;
+                }
             } else if (box_style_property(d->prop)) {
                 if (d->prop == BOX_SIZING && expanded && eq_ascii(text, "inherit"))
                     resolved_value = -1;
@@ -4054,7 +4087,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                       ? pending_spacing_value(d->prop, text, &resolved_value)
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
-            if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
+            if (!border_longhand(d->prop) && !sizing_property(d->prop) && !spacing_property(d->prop) &&
                 !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !box_style_property(d->prop) && !object_style_property(d->prop) && !grid_track_property(d->prop) &&
                 !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !flex_size_property(d->prop) && !alignment_property(d->prop) &&
                 d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW && d->prop != ORDER &&
@@ -4338,20 +4371,20 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         case BORDER: case BORDER_RIGHT_WIDTH: case BORDER_BOTTOM_WIDTH: case BORDER_LEFT_WIDTH: {
             unsigned side = (unsigned)(d->prop - BORDER);
-            border_width[side] = d->value < 0 ? (parent ? sb_border_width(parent, side) : 3) : d->value;
+            border_width[side] = resolved_value < 0 ? (parent ? sb_border_width(parent, side) : 3) : resolved_value;
             break;
         }
         case BORDER_STYLE: case BORDER_RIGHT_STYLE: case BORDER_BOTTOM_STYLE: case BORDER_LEFT_STYLE: {
             unsigned side = (unsigned)(d->prop - BORDER_STYLE);
-            border_solid[side] = d->value < 0 ? (parent && (parent->border_solid & (1u << side))) : d->value;
+            border_solid[side] = resolved_value < 0 ? (parent && (parent->border_solid & (1u << side))) : resolved_value;
             break;
         }
         case BORDER_COLOR: case BORDER_RIGHT_COLOR: case BORDER_BOTTOM_COLOR: case BORDER_LEFT_COLOR: {
             unsigned side = (unsigned)(d->prop - BORDER_COLOR);
-            if (d->color_kind == COLOR_INHERIT) {
+            if (r->color_kind == COLOR_INHERIT) {
                 if (!parent || (parent->border_current & (1u << side))) r->color_kind = COLOR_CURRENT;
                 else s->border_colors[side] = sb_border_paint(parent, side);
-            } else s->border_colors[side] = (uint32_t)d->value;
+            } else s->border_colors[side] = (uint32_t)resolved_value;
             break;
         }
         case DECORATION_LINE:
