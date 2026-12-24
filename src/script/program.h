@@ -61,7 +61,7 @@ typedef struct frame {
     js_value *stack;
     cell *locals;
     js_value completion;
-    bool array_for_each, waiting_callback;
+    bool array_iteration, array_map, waiting_callback;
     uint32_t iteration_index, iteration_length;
     size_t iteration_offset;
 } frame;
@@ -81,7 +81,7 @@ enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2, JS_INTRINSIC_ARRAY_PUS
 enum { JS_INTRINSIC_ARRAY_UNSHIFT = 42, JS_INTRINSIC_ARRAY_TO_SPLICED = 43, JS_INTRINSIC_ARRAY_SPLICE = 44,
        JS_INTRINSIC_ARRAY_FLAT = 45, JS_INTRINSIC_ARRAY_TO_SORTED = 46,
        JS_INTRINSIC_ARRAY_SORT = 47, JS_INTRINSIC_STRING_SUBSTR = 48,
-       JS_INTRINSIC_ARRAY_FOR_EACH = 49 };
+       JS_INTRINSIC_ARRAY_FOR_EACH = 49, JS_INTRINSIC_ARRAY_MAP = 50 };
 
 typedef struct program program;
 typedef struct js_host {

@@ -35,7 +35,9 @@ static const char script_template[] =
     "function failedMutatingSort(){saved[0].className='item wide';return Array(4294967295).sort();}"
     "function markWide(v){v.className='item wide';}function markInitial(v){v.className='item initial';}"
     "function failEach(v){v.className='item wide';throw 'failure';}"
-    "function failedEach(){return Array.from(saved).forEach(failEach);}";
+    "function failedEach(){return Array.from(saved).forEach(failEach);}"
+    "function wideName(v){return 'item wide';}function initialName(v){return 'item initial';}"
+    "function failedMap(){return Array.from(saved).map(failEach);}";
 static void call(sb_script_realm *realm, const char *name) {
     sb_script_result result = {0};
     sb_script_status status = sb_script_realm_call(realm, name, strlen(name), &result);
@@ -116,14 +118,16 @@ static void run(const char *label, const char *widen, const char *restore) {
     all(view, before, 0);
     if (!strcmp(label, "array toSpliced") || !strcmp(label, "array splice") ||
         !strcmp(label, "array flat") || !strcmp(label, "array toSorted") ||
-        !strcmp(label, "array sort") || !strcmp(label, "array forEach")) {
+        !strcmp(label, "array sort") || !strcmp(label, "array forEach") || !strcmp(label, "array map")) {
         const char *name = !strcmp(label, "array toSpliced") ? "failedCopy" :
                            !strcmp(label, "array splice") ? "failedSplice" :
                            !strcmp(label, "array flat") ? "failedFlat" :
                            !strcmp(label, "array toSorted") ? "failedSort" :
-                           !strcmp(label, "array sort") ? "failedMutatingSort" : "failedEach";
+                           !strcmp(label, "array sort") ? "failedMutatingSort" :
+                           !strcmp(label, "array forEach") ? "failedEach" : "failedMap";
         sb_script_result failure = {0};
-        sb_script_status expected = !strcmp(label, "array forEach") ? SB_SCRIPT_UNCAUGHT : SB_SCRIPT_LIMIT;
+        sb_script_status expected = (!strcmp(label, "array forEach") || !strcmp(label, "array map")) ?
+                                    SB_SCRIPT_UNCAUGHT : SB_SCRIPT_LIMIT;
         assert(sb_script_realm_call(realm, name, strlen(name), &failure) == expected);
         sb_script_result_dispose(&failure);
         call(realm, "initial");
@@ -251,6 +255,10 @@ int main(void) {
         "saved[0].className=n;saved[1].className=n;");
     run("array forEach", "Array.from(saved).forEach(markWide);",
         "Array.from(saved).forEach(markInitial);");
+    run("array map", "let n=Array.from(saved).map(wideName);"
+                     "saved[0].className=n[0];saved[1].className=n[1];",
+        "let n=Array.from(saved).map(initialName);"
+        "saved[0].className=n[0];saved[1].className=n[1];");
     run("array lastIndexOf", "let p=['item','wide','wide'];let i=p.lastIndexOf('wide');"
                              "saved[0].className=p[0]+' '+p[i];saved[1].className=p[0]+' '+p[i];",
         "let p=['item','initial','initial'];let i=p.lastIndexOf('initial');"
