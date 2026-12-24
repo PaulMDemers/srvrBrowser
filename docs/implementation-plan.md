@@ -478,14 +478,14 @@ The [An+B parser](../src/css/positions.c) accepts `odd`, `even`, signed integers
 
 ### Pinned reftest baseline
 
-[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 301 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 302 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
 
 ```sh
 ./build/test_wpt_baseline third_party/wpt
 ctest --test-dir build -R wpt_baseline -V
 ```
 
-The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **301 passes, 0 failures and 0 skips**.
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **302 passes, 0 failures and 0 skips**.
 
 | Test | Result | Observation |
 | --- | --- | --- |
@@ -2515,7 +2515,7 @@ In column flow the same search operates on up to eight rows and 256 columns. The
 
 Automatic spans across rows reserve every cell in the rectangle, including collisions in later rows. Column flow transposes this search. The bounded implementation requires fixed whole-pixel tracks on both axes for partially placed spans along the flow direction. A Chrome 159 comparison used 200 cases apiece for a free two-track span, a span locked on the other axis and a 2×2 rectangle in each direction. All 1,200 failed before the change and matched afterward. The boundary tests place a final two-track span ending at the 256th track.
 
-Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 301 static reference pairs and do not execute upstream scripts.
+Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 302 static reference pairs and do not execute upstream scripts.
 
 - The [column adapter](../tests/test_wpt_grid_spans.c) reads an eight-grid excerpt, supplies the applicable support styles and uses deterministic text metrics. It checks 28 annotated child sizes at each of two zooms. Mixed fixed and automatic column sizing reduced the mismatch count from 20 to zero.
 - The [growth adapter](../tests/test_wpt_grid_growth.c) checks the [original page](../third_party/wpt/css/css-grid/layout-algorithm/grid-spanning-items-unspanned-track-growth-limit-001.html) at 100% and 200% zoom. A second layout adds empty probes that reveal the inner edges at 100px and 225px. With the second item starting at 50px and the grid ending at 350px, both axes give tracks of 50px, 50px, 125px and 125px. A local control changing 300px to 299px produced 19 mismatches.

@@ -1,0 +1,60 @@
+#include "core/internal.h"
+#include <srvr_browser/srvrui.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static const sb_command *fill(const sb_view *view, uint32_t color) {
+    for (size_t i = 0; i < view->layout.count; ++i) {
+        const sb_command *c = &view->layout.commands[i];
+        if (c->op == SB_FILL && c->color == color) return c;
+    }
+    assert(!"missing grid fill");
+    return NULL;
+}
+
+/* A single implicit row stretches to 100px. In automatic columns the
+ * child's preferred ratio feeds the parent's min-content contribution. */
+static void check(sb_view *v, int track, int width, int item, int child) {
+    static const char *const tracks[] = {"", "grid-template-columns:auto;", "grid-template-columns:40px;"};
+    static const char *const items[] = {
+        "height:100%", "height:50%", "height:80px", "height:auto", "height:100%;min-width:0",
+        "height:100%;padding:4px;border:2px solid blue;box-sizing:border-box", "height:100%;max-width:80px"
+    };
+    static const char *const children[] = {
+        "height:100%;aspect-ratio:1", "height:50%;aspect-ratio:2", "height:40px;aspect-ratio:2"
+    };
+    char html[512];
+    int length = snprintf(html, sizeof html,
+        "<!doctype html><style>body{margin:0}</style>"
+        "<div style='display:grid;width:%dpx;height:100px;justify-items:center;%s'>"
+        "<div style='%s;background:green'> <div style='%s;background:red'></div> </div></div>",
+        width, tracks[track], items[item], children[child]);
+    assert(length > 0 && (size_t)length < sizeof html);
+    assert(!sb_view_load_html(v, html, (size_t)length));
+    int height = item == 1 ? 50 : item == 2 ? 80 : 100;
+    int edges = item == 5 ? 12 : 0;
+    int h = child == 2 ? 40 : (height - edges) / (child + 1);
+    int w = (child ? 2 : 1) * h;
+    int box = item == 6 && w > 80 ? 80 : w + edges;
+    int column = track == 2 ? 40 : width || item == 4 ? width : box;
+    int x = (column - box) / 2;
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v, 100 * z) && !sb_view_layout(v, 240 * z));
+        const sb_command *a = fill(v, 0x008000), *b = fill(v, 0xff0000);
+        assert(a->x == x * z && a->w == box * z && a->h == height * z);
+        assert(b->x == (x + edges / 2) * z && b->w == w * z && b->h == h * z);
+    }
+}
+
+int main(void) {
+    sb_view *view = sb_srvrui_create(NULL);
+    assert(view);
+    for (int track = 0; track < 3; ++track)
+        for (int width = 0; width <= 180; width += 180)
+            for (int item = 0; item < 7; ++item)
+                for (int child = 0; child < 3; ++child) check(view, track, width, item, child);
+    sb_view_destroy(view);
+    puts("126 grid ratio geometries matched at both zooms");
+    return 0;
+}

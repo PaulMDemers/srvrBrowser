@@ -339,6 +339,7 @@ static const pair cases[] = {
     RATIO_GREEN("grid", "033"),
     RATIO_GREEN("grid", "036"),
     RATIO_GREEN("grid", "037"),
+    RATIO_GREEN("grid", "041"),
     RATIO_GREEN("grid", "042"),
     RATIO_GREEN("block", "001"),
     RATIO_GREEN("block", "002"),
