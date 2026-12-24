@@ -547,6 +547,28 @@ static uint32_t gradient_color(const sb_gradient *g, const int64_t *stops, const
     return gradient_stop(g->colors[g->count - 1], backdrop);
 }
 
+/* Filter the two nearest tile samples across a repeat boundary. */
+static bool gradient_seam(const sb_gradient *g, const int64_t *stops, const double *powers,
+                          double sample, double extent, uint32_t backdrop, uint32_t *out) {
+    double left;
+    if (sample < 0.5) left = 0.5 - sample;
+    else if (sample > extent - 0.5) left = extent - sample + 0.5;
+    else return false;
+    double right = 1 - left;
+    double a = extent - 0.5, b = 0.5;
+    int64_t ta = llround((g->reverse ? extent - a : a) * 100);
+    int64_t tb = llround((g->reverse ? extent - b : b) * 100);
+    uint32_t ca = gradient_color(g, stops, powers, ta, backdrop);
+    uint32_t cb = gradient_color(g, stops, powers, tb, backdrop);
+    uint32_t result = 0;
+    for (int shift = 0; shift < 24; shift += 8) {
+        int x = (ca >> shift) & 255, y = (cb >> shift) & 255;
+        result |= (uint32_t)llround(x * left + y * right) << shift;
+    }
+    *out = result;
+    return true;
+}
+
 static int64_t gradient_offset(int at, int64_t origin, int64_t period) {
     int64_t t = (at - origin) % period;
     return t < 0 ? t + period : t;
@@ -834,7 +856,11 @@ static void fill_gradient(struct desk_canvas *canvas, struct desk_rect r,
                 if (radial.flat)
                     row[x] = g->repeating ? gradient_average(g, stops, powers, stops[g->count - 1] - stops[0], backdrop)
                                           : gradient_stop(g->colors[g->count - 1], backdrop);
-                else row[x] = gradient_color(g, stops, powers, t, backdrop);
+                else if (!projected && !g->repeating &&
+                         (g->vertical ? ay.mode : ax.mode) == SB_TILE_REPEAT &&
+                         gradient_seam(g, stops, powers, g->vertical ? v : u, extent, backdrop, &row[x])) {
+                    /* Sampled across the repeat boundary. */
+                } else row[x] = gradient_color(g, stops, powers, t, backdrop);
                 if (++u >= w) u -= w;
             }
         }
