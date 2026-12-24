@@ -231,10 +231,9 @@ static int64_t snap_edge(int64_t value) {
 /* The percentage basis is already zoomed. Snap both physical edges
  * independently: 50% of 55px paints 28px at the start, 27px at the end.
  * Integer margins move both edges equally and leave the span intact. */
-static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int hundredths,
+static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int64_t size,
                            int basis, int edges, int *out) {
-    if (basis < 0 || hundredths < 0 || hundredths > 100000) return error(l, "invalid percentage size");
-    int64_t size = (int64_t)basis * hundredths;
+    if (basis < 0 || size < 0) return error(l, "invalid percentage size");
     unsigned near = vertical ? 0 : 3, far = vertical ? 2 : 1;
     unsigned mask = s->position == SB_ABSOLUTE ? s->inset_mask : 0;
     bool first = mask & (1u << near), last = mask & (1u << far);
@@ -267,20 +266,36 @@ static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int h
 /* Keep 0% distinct from a definite zero length until the containing
  * height is known. */
 static int resolved_height(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
-    if (percent_height(value))
-        return percentage_span(l, s, true, -value - 1, basis, edges, out);
+    if (percent_height(value)) {
+        if (-value - 1 > 100000) return error(l, "invalid percentage size");
+        return percentage_span(l, s, true, (int64_t)basis * (-value - 1), basis, edges, out);
+    }
     *out = value == INT_MIN ? 0 : sb_scaled(l, value);
     return 0;
 }
 static int width_hundredths(int value) {
     return value < -1000 ? -value - 1000 : -value * 100;
 }
+/* Return ten-thousandths of a device pixel, including the zoomed
+ * absolute term. Clamp before snapping or distributing flex remainders. */
+static int64_t width_exact(const sb_layout *l, int value, int basis) {
+    if (value > -SB_CALC_BASE) {
+        int percent = width_hundredths(value);
+        return percent <= 100000 ? (int64_t)basis * percent : -1;
+    }
+    int encoded = -value - SB_CALC_BASE;
+    int percent = encoded / (2 * SB_CALC_PX) - SB_CALC_PERCENT;
+    int pixels = encoded % (2 * SB_CALC_PX) - SB_CALC_PX;
+    if (percent > SB_CALC_PERCENT) return -1;
+    int64_t total = (int64_t)basis * percent + (int64_t)pixels * (l->zoom ? l->zoom : 100) * 100;
+    return total > 0 ? total : 0;
+}
 /* Measure character widths at the effective font size. An inherited
  * width or min-width in ch keeps the original font size. */
 static int measure_width(sb_layout *l, const sb_style *s, int value, int available,
                          int edges, int font_size, int *out) {
     if (value < 0 && value != INT_MIN)
-        return percentage_span(l, s, false, width_hundredths(value), available, edges, out);
+        return percentage_span(l, s, false, width_exact(l, value, available), available, edges, out);
     if (value < SB_WIDTH_CH || value >= SB_WIDTH_CH + 0x10000000)
         return resolved_size(l, value, available, out);
     sb_metrics zero;
@@ -1887,7 +1902,7 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         item->raw = raw;
         item->limits = limits;
         if (basis < 0 && basis != INT_MIN && raw == *base) {
-            int64_t exact = (int64_t)f->width * width_hundredths(basis);
+            int64_t exact = width_exact(f->layout, basis, f->width);
             if (s->border_box) exact -= (int64_t)edge * 10000;
             if (exact > 0) *fraction = (int)(exact - (int64_t)raw * 10000);
         }

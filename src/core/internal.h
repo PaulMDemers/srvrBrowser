@@ -39,6 +39,12 @@ typedef struct {
 enum { SB_UNDERLINE = 1, SB_OVERLINE = 2, SB_LINE_THROUGH = 4 };
 /* Widths in hundredths of the measured zero glyph advance, resolved at layout zoom. */
 enum { SB_WIDTH_CH = 0x40000000 };
+/* Mixed calc() widths remain percentage-dependent. Store the signed
+ * percentage in hundredths and the integral pixel offset in the low
+ * 13 bits, below ordinary percentage tags and above both zero sentinels. */
+enum { SB_CALC_BASE = 0x100000, SB_CALC_PERCENT = 100000, SB_CALC_PX = 4096 };
+_Static_assert(SB_CALC_BASE + (2 * SB_CALC_PERCENT + 1) * (2 * SB_CALC_PX) < INT_MAX - 1,
+               "mixed width must fit in a signed int");
 /* Flex factors are nonnegative fixed-point values with four decimals. */
 enum { SB_FLEX_ONE = 10000 };
 typedef struct {

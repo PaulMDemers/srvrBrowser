@@ -397,6 +397,49 @@ static int nonnegative_percentage(const char *s, int *out) {
 static int width_percent_encoding(int hundredths, int zero) {
     return !hundredths ? zero : !(hundredths % 100) ? -(hundredths / 100) : -(1000 + hundredths);
 }
+/* One or two signed length-percentage terms. Keep the operands
+ * distinct until layout supplies the containing block width. */
+static int calc_width(const char *s, int *out) {
+    if (!css_word(&s, "calc") || *s++ != '(') return 0;
+    int percent = 0, pixels = 0, op = 1;
+    for (int term = 0; term < 2; ++term) {
+        while (ws(*s)) ++s;
+        int sign = op;
+        if (*s == '-' || *s == '+') {
+            if (*s++ == '-') sign = -sign;
+        }
+        int amount;
+        const char *end;
+        if (percentage_hundredths_end(s, &end, &amount)) {
+            percent += sign * amount;
+            s = end;
+        } else {
+            if (!isdigit((unsigned char)*s)) return 0;
+            amount = 0;
+            while (isdigit((unsigned char)*s)) {
+                int digit = *s++ - '0';
+                if (amount > (32767 - digit) / 10) return 0;
+                amount = amount * 10 + digit;
+            }
+            if (!css_word(&s, "px")) return 0;
+            pixels += sign * amount;
+        }
+        int space = ws(*s);
+        while (ws(*s)) ++s;
+        if (*s == ')') break;
+        if (term || !space || (*s != '+' && *s != '-') || !ws(s[1])) return 0;
+        op = *s++ == '-' ? -1 : 1;
+    }
+    if (*s != ')' || s[1] || percent < -SB_CALC_PERCENT || percent > SB_CALC_PERCENT ||
+        pixels < -32767 || pixels > 32767) return 0;
+    if (!percent) *out = pixels > 0 ? pixels : INT_MIN;
+    else if (!pixels) *out = percent > 0 ? width_percent_encoding(percent, INT_MIN) : INT_MIN;
+    else {
+        if (pixels < -SB_CALC_PX || pixels >= SB_CALC_PX) return 0;
+        *out = -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * SB_CALC_PX) + pixels + SB_CALC_PX);
+    }
+    return 1;
+}
 static int inset_percent_value(const char *s, int sign, int *out) {
     int value;
     if (!percentage_hundredths(s, &value)) return 0;
@@ -1107,6 +1150,8 @@ static int value(int prop, const char *s, int *out) {
     }
     if (prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
         prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT) {
+        if ((prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH) &&
+            (*s == 'c' || *s == 'C') && calc_width(s, out)) return 1;
         int hundredths;
         if (nonnegative_percentage(s, &hundredths)) {
             if (prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT)
