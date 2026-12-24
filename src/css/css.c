@@ -2472,13 +2472,8 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
             int functional = 0;
             const char *decoded = NULL;
             size_t decoded_length = 0;
-            if (prefix == ':') {
-                if (!ident_start(s + i, len - i)) return 0;
-                while (i < len && ident(s[i])) ++i;
-            } else {
-                int parsed = selector_name(arena, s, len, &i, &decoded, &decoded_length);
-                if (parsed <= 0) return parsed;
-            }
+            int parsed_name = selector_name(arena, s, len, &i, &decoded, &decoded_length);
+            if (parsed_name <= 0) return parsed_name;
             if (prefix == ':') {
                 static const struct { const char *name; unsigned char kind; } pseudos[] = {
                     {"link", TERM_LINK}, {"any-link", TERM_LINK}, {"visited", TERM_VISITED},
@@ -2495,8 +2490,8 @@ static int parse_selector(sb_arena *arena, char *s, size_t len, selector *out,
                 kind = 0;
                 for (size_t p = 0; p < sizeof pseudos / sizeof pseudos[0]; ++p) {
                     size_t n = strlen(pseudos[p].name), j = 0;
-                    if (n != i - start) continue;
-                    while (j < n && tolower((unsigned char)s[start + j]) == pseudos[p].name[j]) ++j;
+                    if (n != decoded_length) continue;
+                    while (j < n && ascii_lower((unsigned char)decoded[j]) == pseudos[p].name[j]) ++j;
                     if (j == n) { kind = pseudos[p].kind; break; }
                 }
                 if (!kind) return 0;

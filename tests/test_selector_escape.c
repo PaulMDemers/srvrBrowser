@@ -38,7 +38,7 @@ int main(void) {
         ".q\\\"x{height:22px}/* \" */.plain{height:21px}"
         ".brace\\{x{max-width:12px}.-\\31 23{min-height:13px}"
         ".-é{max-height:14px}[data\\2d code='a\\3a b']{max-height:19px}"
-        "d\\69 v[data-code]{min-height:25px}</style>"
+        "d\\69 v[data-code]{min-height:25px}#a\\,b:\\65 mpty[data-code]{height:26px}</style>"
         "<div class='card card:wide'><div data-code='a:b' title='a,b' data-x='abCaBC' data-quote='a\"b' --x=ok id='a,b' class='bar 123 plain emoji😀 q\"x brace{x -123 -é --x'></div></div>"
         "<div id='tail�' class='bad�'></div>";
     sb_view *view = sb_view_create(measure, NULL, NULL);
@@ -47,7 +47,7 @@ int main(void) {
     for (size_t i = 0; i < view->doc.count; ++i)
         if (!strcmp(view->doc.nodes[i].id, "a,b")) node = &view->doc.nodes[i];
 
-    assert(node && node->style.width == 208 && node->style.height == 21 &&
+    assert(node && node->style.width == 208 && node->style.height == 26 &&
            node->style.padding[0] == 7 && node->style.border == 3 &&
            node->style.margin[0] == 5 && node->style.min_width == 9 &&
            node->style.max_width == 12 && node->style.min_height == 25 &&
@@ -63,6 +63,11 @@ int main(void) {
         "n.matches('D\\\\49 V') && n.matches('*|\\\\64 iv') && "
         "n.matches(':is(d\\\\69 v)') && n.matches('div:not(\\\\70 )');}"
         "function badNamespace(){return n.matches('foo|\\\\64 iv');}"
+        "function pseudos(){return n.matches(':\\\\69 s(div)') && n.matches(':f\\\\69 rst-child') && "
+        "n.matches('div:\\\\65 mpty') && n.matches(':n\\\\6f t(span)') && "
+        "n.matches(':\\\\49 S(div)') && n.matches(':nth-\\\\63 hild(1)') && "
+        "n.matches(':not(:\\\\68 as(*))');}"
+        "function unknownPseudo(){return n.matches(':\\\\6d issing');}"
         "function attrs(){return n.matches('[data\\\\2d code]') && "
         "n.matches('[data-code=a\\\\:b]') && n.matches('[data-code=\"a\\\\:b\"]') && "
         "n.matches('[title=\"a\\\\,b\"]') && n.matches('[data-x=\\\\61 bCaBC]') && "
@@ -87,7 +92,8 @@ int main(void) {
     assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
     sb_script_result_dispose(&result);
     check(realm, "checks", SB_SCRIPT_OK); check(realm, "types", SB_SCRIPT_OK);
-    check(realm, "badNamespace", SB_SCRIPT_SYNTAX); check(realm, "attrs", SB_SCRIPT_OK); check(realm, "bad", SB_SCRIPT_OK);
+    check(realm, "badNamespace", SB_SCRIPT_SYNTAX); check(realm, "pseudos", SB_SCRIPT_OK);
+    check(realm, "unknownPseudo", SB_SCRIPT_SYNTAX); check(realm, "attrs", SB_SCRIPT_OK); check(realm, "bad", SB_SCRIPT_OK);
     check(realm, "badNewline", SB_SCRIPT_SYNTAX);
     check(realm, "badHyphen", SB_SCRIPT_SYNTAX); check(realm, "badAttr", SB_SCRIPT_SYNTAX);
     check(realm, "hyphenValid", SB_SCRIPT_OK); check(realm, "badHyphenAttr", SB_SCRIPT_SYNTAX);
