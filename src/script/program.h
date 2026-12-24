@@ -61,9 +61,6 @@ typedef struct frame {
     js_value *stack;
     cell *locals;
     js_value completion;
-    bool array_iteration, array_map, waiting_callback;
-    uint32_t iteration_index, iteration_length;
-    size_t iteration_offset;
 } frame;
 
 typedef struct {

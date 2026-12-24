@@ -2,6 +2,16 @@
 #include <math.h>
 #include <stdlib.h>
 
+/* Iteration state is allocated only for an active intrinsic continuation;
+ * ordinary call frames retain their existing memory footprint. SIZE_MAX is
+ * outside the range of executable program counters. */
+typedef struct {
+    frame base;
+    uint32_t index, length;
+    size_t offset;
+    bool map, waiting_callback;
+} iteration_frame;
+
 bool js_raise(js_state *s, sb_script_status status, size_t offset, const char *message) {
     s->pending = (js_exception){.status = status, .offset = offset, .message = message};
     return false;
@@ -75,12 +85,14 @@ static bool invoke(program *p, const instruction *code) {
                 return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported callback thisArg");
             /* A tagged frame is both a GC root and a continuation; callbacks
              * run in the main VM loop and unwind through ordinary frames. */
-            frame *f = js_reserve(p, 1, sizeof(*f), code->offset);
-            if (!f) return false;
+            iteration_frame *iteration = js_reserve(p, 1, sizeof(*iteration), code->offset);
+            if (!iteration) return false;
+            frame *f = &iteration->base;
             *f = (frame){.caller = caller, .depth = caller->depth + 1,
-                         .frame_bytes = sizeof(*f), .array_iteration = true,
-                         .array_map = callee.method == JS_INTRINSIC_ARRAY_MAP,
-                         .iteration_length = js_array_length(array), .iteration_offset = code->offset};
+                         .frame_bytes = sizeof(*iteration), .pc = SIZE_MAX};
+            iteration->map = callee.method == JS_INTRINSIC_ARRAY_MAP;
+            iteration->length = js_array_length(array);
+            iteration->offset = code->offset;
             p->active = f;
             f->stack = js_reserve(p, 7, sizeof(*f->stack), code->offset);
             if (!f->stack) return false;
@@ -88,10 +100,10 @@ static bool invoke(program *p, const instruction *code) {
             f->stack[0] = array;
             f->stack[1] = js_retain(caller->stack[base + 1]);
             f->top = 2;
-            if (f->array_map) {
+            if (iteration->map) {
                 if (!js_new_array(p, code->offset, &f->stack[2])) return false;
                 f->top = 3;
-                if (!js_array_literal_length(p, f->stack[2], f->iteration_length, code->offset)) return false;
+                if (!js_array_literal_length(p, f->stack[2], iteration->length, code->offset)) return false;
             } else {
                 f->stack[2] = (js_value){.kind = SB_SCRIPT_UNDEFINED};
                 f->top = 3;
@@ -267,26 +279,27 @@ static bool needs_conversion(js_value value) {
 }
 
 static bool execute(program *p) {
-    while (p->active->array_iteration || p->active->pc < p->count) {
+    while (p->active->pc == SIZE_MAX || p->active->pc < p->count) {
         frame *f = p->active;
-        if (f->array_iteration) {
-            size_t offset = f->iteration_offset;
+        if (f->pc == SIZE_MAX) {
+            iteration_frame *iteration = (iteration_frame *)f;
+            size_t offset = iteration->offset;
             if (!js_step(&p->s, offset)) return false;
-            if (f->waiting_callback) {
-                if (f->array_map) {
-                    js_value key = {.kind = SB_SCRIPT_NUMBER, .number = f->iteration_index - 1};
+            if (iteration->waiting_callback) {
+                if (iteration->map) {
+                    js_value key = {.kind = SB_SCRIPT_NUMBER, .number = iteration->index - 1};
                     if (!js_write_computed(p, offset, f->stack[2], key, f->stack[f->top - 1])) return false;
                 }
                 js_release(p, f->stack[--f->top]);
-                f->waiting_callback = false;
+                iteration->waiting_callback = false;
             }
-            if (f->iteration_index == f->iteration_length) {
+            if (iteration->index == iteration->length) {
                 js_value result = js_retain(f->stack[2]);
                 pop_frame(p);
                 p->active->stack[p->active->top++] = result;
                 continue;
             }
-            uint32_t index = f->iteration_index++;
+            uint32_t index = iteration->index++;
             bool present;
             js_value value = {0};
             if (!js_array_own_index(p, f->stack[0], index, offset, &present, &value)) return false;
@@ -298,7 +311,7 @@ static bool execute(program *p) {
             f->stack[5] = (js_value){.kind = SB_SCRIPT_NUMBER, .number = index};
             f->stack[6] = js_retain(f->stack[0]);
             f->top = 7;
-            f->waiting_callback = true;
+            iteration->waiting_callback = true;
             instruction call = {.op = CALL, .offset = offset, .argc = 3};
             if (!invoke(p, &call)) return false;
             continue;
