@@ -2341,7 +2341,8 @@ static int resolve_content_height(flow *f, const sb_style *style, int natural, i
         *out = f->child_height;
         /* Non-scrollable auto minima can grow beyond the preferred ratio.
          * Retain the ratio height as the percentage basis of descendants. */
-        if (f->ratio_height && !style->min_height && (!style->clip_overflow || style->overflow_clip_only) &&
+        if (f->ratio_height && f->forced_height != CONTENT_BASIS && !style->min_height &&
+            (!style->clip_overflow || style->overflow_clip_only) &&
             natural > *out) {
             bounds limits;
             if (height_bounds(f->layout, style, f->height_basis, f->vertical_edges, &limits)) return -1;
