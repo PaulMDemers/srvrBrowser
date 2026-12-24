@@ -34,6 +34,7 @@ struct fragment {
 };
 typedef struct {
     int x, y, width, height, natural_height, raw_height;
+    int top_positive, top_negative, collapse_overflow;
     size_t fill, clip, border_first;
     int baseline;
 } block_geometry;
@@ -77,6 +78,11 @@ struct flow {
     sb_layout *layout;
     const sb_document *doc;
     int x, width, y;
+    /* Keep both extrema until the next adjacent block and any leading
+     * descendants have contributed to the same adjoining margin set. */
+    int sibling_end, sibling_positive, sibling_negative, sibling_ink_bottom, collapse_overflow;
+    int top_positive, top_negative;
+    bool sibling_pending, joining_sibling;
     int indent, first_width;
     int row_gap, column_gap;
     sb_paint_edges edges;
@@ -1474,6 +1480,7 @@ static bool stretches_between_insets(const sb_node *node) {
     return !node->style.height && (node->style.inset_mask & 5u) == 5u && strcmp(node->tag, "img");
 }
 static int positioned_block(flow *f, size_t node, int x, int width, const char *marker_label, int gutter) {
+    const sb_node *n = &f->doc->nodes[node];
     const sb_style *s = &f->doc->nodes[node].style;
     bool absolute = s->position == SB_ABSOLUTE;
     flow *cb = absolute ? f->containing : f;
@@ -1481,6 +1488,11 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     block_geometry box;
     int bottom, initial_y = f->y, static_x = x, percentage_basis = width;
     int left = 0, right = 0;
+    bool join = !absolute && (!n->tag || strcmp(n->tag, "img")) && !s->clear_side &&
+                !f->floats->count && f->sibling_pending &&
+                f->sibling_end == f->y;
+    if (join && signed_coordinate(f->layout, (int64_t)initial_y - f->sibling_positive -
+                                  f->sibling_negative, &initial_y)) return -1;
     if (!absolute && s->clear_side) {
         int margins[4];
         if (box_margins(f->layout, s, percentage_basis, margins)) return -1;
@@ -1507,9 +1519,11 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
         fit_auto_width(f, node, width, percentage_basis, &forced)) return -1;
     bool defer = absolute && (cb != f || percent_height(s->height) || percent_height(s->min_height) ||
         percent_height(s->max_height) || stretches_between_insets(&f->doc->nodes[node]));
+    f->joining_sibling = join;
     if (!defer && block(f->layout, f->doc, node, x, width, initial_y, &bottom,
                         marker_label, gutter, percentage_basis, absolute ? cb->child_height : f->child_height,
                         block_dimensions(forced, -1), &box, isolate ? NULL : f->floats, f)) return -1;
+    f->joining_sibling = false;
     if (!absolute) {
         /* A negative top margin can paint above an ancestor's content
          * edge. Keep explicit overflow clips, including padding clips. */
@@ -1520,7 +1534,35 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
                 if (box.y < clip->y) clip->overflow_visible = true;
             }
         }
+        int previous_ink = f->sibling_ink_bottom;
         f->y = bottom;
+        f->sibling_pending = false;
+        if (!s->clear_side && !f->floats->count) {
+            int margins[4], padding[4], horizontal, vertical;
+            if (box_margins(f->layout, s, percentage_basis, margins) ||
+                box_edges(f->layout, s, percentage_basis, padding, &horizontal, &vertical)) return -1;
+            int positive = margins[2] > 0 ? margins[2] : 0;
+            int negative = margins[2] < 0 ? margins[2] : 0;
+            bool empty = !n->first && box.height == 0 && !vertical && !s->min_height &&
+                         !s->grid && !s->flex_row && !s->flow_root &&
+                         (!s->clip_overflow || s->overflow_clip_only);
+            if (empty) {
+                if (box.top_positive > positive) positive = box.top_positive;
+                if (box.top_negative < negative) negative = box.top_negative;
+                if (signed_coordinate(f->layout, (int64_t)initial_y + positive + negative, &f->y)) return -1;
+            }
+            f->sibling_positive = positive;
+            f->sibling_negative = negative;
+            f->sibling_end = f->y;
+            f->sibling_pending = true;
+            if (signed_coordinate(f->layout, (int64_t)box.y + box.height, &f->sibling_ink_bottom)) return -1;
+            /* A later negative margin can leave an earlier sibling below
+             * the flow end; retain its hit-test extent without changing
+             * the containing block's used height. */
+            if (join && previous_ink > f->y && previous_ink > f->collapse_overflow)
+                f->collapse_overflow = previous_ink;
+        }
+        if (box.collapse_overflow > f->collapse_overflow) f->collapse_overflow = box.collapse_overflow;
         return s->position == SB_RELATIVE ? finish_relative(f, s, first) : 0;
     }
 
@@ -6051,8 +6093,17 @@ static int leading_margin(flow *f, int width, int padding_top, int *top) {
         return 0;
     }
     const sb_style *container = &f->doc->nodes[parent->block].style;
-    if (padding_top || container->grid || container->flex_row) return 0;
     int positive = *top > 0 ? *top : 0, negative = *top < 0 ? *top : 0;
+    if (parent->joining_sibling) {
+        if (parent->sibling_positive > positive) positive = parent->sibling_positive;
+        if (parent->sibling_negative < negative) negative = parent->sibling_negative;
+    }
+    int own_positive = positive, own_negative = negative;
+    if (padding_top || container->grid || container->flex_row) {
+        f->top_positive = positive; f->top_negative = negative;
+        *top = positive + negative;
+        return 0;
+    }
     size_t child = first_top_block(f->doc, f->block, &floats);
     f->adjoining_child = child;
     bool known_width = true;
@@ -6064,6 +6115,8 @@ static int leading_margin(flow *f, int width, int padding_top, int *top) {
          * percentage basis or split an unresolved set partway through. */
         if (!known_width && ((s->margin_percent & 1u) || s->padding[0] < 0)) {
             f->adjoining_child = f->adjoining_end = 0;
+            f->top_positive = own_positive; f->top_negative = own_negative;
+            *top = own_positive + own_negative;
             return 0;
         }
         if (box_margins(f->layout, s, known_width ? width : 0, margins)) return -1;
@@ -6096,6 +6149,7 @@ static int leading_margin(flow *f, int width, int padding_top, int *top) {
         width = constrained(inner, limits);
         child = next;
     }
+    f->top_positive = positive; f->top_negative = negative;
     *top = positive + negative;
     return 0;
 }
@@ -6488,9 +6542,14 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (finish_border(l, border_first, outer_width, end - box_y, border)) return -1;
     if (!sb_emit(l, SB_POP_CLIP) || signed_coordinate(l, (int64_t)end + mb + dy, bottom)) return -1;
     if ((dx || dy) && translate_commands(l, first, l->count, dx, dy)) return -1;
+    int collapse_overflow = 0;
+    if (!style->clip_overflow && f.collapse_overflow &&
+        signed_coordinate(l, (int64_t)f.collapse_overflow + dy, &collapse_overflow)) return -1;
     if (geometry) *geometry = (block_geometry){.x = box_x + dx, .y = box_y + dy, .width = outer_width,
         .height = end - box_y, .natural_height = natural_height,
-        .raw_height = f.raw_height, .fill = fill, .clip = clip,
+        .raw_height = f.raw_height, .top_positive = f.top_positive, .top_negative = f.top_negative,
+        .collapse_overflow = collapse_overflow,
+        .fill = fill, .clip = clip,
         .border_first = border_first};
     /* The first item can still move and stretch during packing. Track
      * its baseline relative to its clip, synthesizing at the border end
@@ -6704,12 +6763,14 @@ static int index_text(sb_layout *layout, const sb_document *doc) {
 }
 int sb_build_layout(sb_layout *layout, const sb_document *doc) {
     int bottom = 0;
+    block_geometry root = {0};
     if (!layout || !doc || !doc->count || layout->width <= 0 || !layout->arena.view ||
         !layout->arena.view->measure) return layout && layout->arena.view ?
             error(layout, "invalid layout arguments") : -1;
     if (doc->nodes[0].style.display != SB_NONE &&
-        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, block_dimensions(-1, -1), NULL, NULL, NULL)) return -1;
+        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, block_dimensions(-1, -1), &root, NULL, NULL)) return -1;
     layout->height = bottom > 0 ? bottom : 0;
+    if (root.collapse_overflow > layout->height) layout->height = root.collapse_overflow;
     /* Hidden boxes still participate in baseline alignment, line breaks and
      * positioning. Keep clip pairs and layer indices intact for descendants
      * that restore visibility. Inert markers retain fragment destinations. */
