@@ -204,6 +204,10 @@ typedef struct {
     size_t nodes[];
 } dom_node_list;
 
+static bool payload_is(const void *payload, unsigned kind) {
+    return payload && *(const unsigned *)payload == kind;
+}
+
 static bool class_length(program *p, size_t index, size_t offset, js_value *out);
 static bool class_value(program *p, size_t index, size_t offset, js_value *out) {
     if (index >= document(p)->count || !document(p)->nodes[index].tag)
@@ -217,9 +221,8 @@ static bool class_value(program *p, size_t index, size_t offset, js_value *out) 
 static bool read_property(program *p, const instruction *key, size_t id, js_value base,
                           void *payload, js_value *out) {
     if (payload) {
-        unsigned kind = *(const unsigned *)payload;
-        if (kind == DOM_PAYLOAD_EVENT) return dom_read_event(p, key, base, payload, out);
-        if (kind != DOM_PAYLOAD_NODELIST)
+        if (payload_is(payload, DOM_PAYLOAD_EVENT)) return dom_read_event(p, key, base, payload, out);
+        if (!payload_is(payload, DOM_PAYLOAD_NODELIST))
             return js_fail(&p->s, SB_SCRIPT_TYPE, key->offset, "invalid host payload");
         const dom_node_list *list = payload;
         if (js_matches(p, key->offset, key->name.length, "length")) {
@@ -258,7 +261,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         return js_host_object(p, 2, offset, out);
     if (id == 1 && js_matches(p, offset, length, "getElementById")) method = DOM_GET_ELEMENT;
     if (js_matches(p, offset, length, "querySelector")) method = DOM_QUERY_SELECTOR;
-    if (id == 1 && js_matches(p, offset, length, "querySelectorAll")) method = DOM_QUERY_ALL;
+    if (js_matches(p, offset, length, "querySelectorAll")) method = DOM_QUERY_ALL;
     if (id >= 2 && js_matches(p, offset, length, "matches")) method = DOM_MATCHES;
     if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
@@ -576,9 +579,10 @@ static bool class_length(program *p, size_t index, size_t offset, js_value *out)
 }
 static bool read_index(program *p, size_t offset, size_t id, js_value base, uint32_t index, js_value *out) {
     if (id == SIZE_MAX) {
-        dom_node_list *list = js_host_payload(base);
-        if (!list || list->kind != DOM_PAYLOAD_NODELIST)
+        void *payload = js_host_payload(base);
+        if (!payload_is(payload, DOM_PAYLOAD_NODELIST))
             return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "unsupported computed property receiver");
+        const dom_node_list *list = payload;
         if (index < list->count) return js_host_object(p, list->nodes[index] + 2, offset, out);
         *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
         return true;
@@ -617,9 +621,10 @@ static bool class_item(program *p, js_value callee, const js_value *args, size_t
 
 static bool node_list_item(program *p, js_value callee, const js_value *args, size_t argc,
                            size_t offset, js_value *out) {
-    dom_node_list *list = js_host_payload(callee);
-    if (!list || list->kind != DOM_PAYLOAD_NODELIST)
+    void *payload = js_host_payload(callee);
+    if (!payload_is(payload, DOM_PAYLOAD_NODELIST))
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid NodeList receiver");
+    const dom_node_list *list = payload;
     uint32_t index;
     if (!item_index(p, args, argc, offset, &index)) return false;
     if (index < list->count) return js_host_object(p, list->nodes[index] + 2, offset, out);
@@ -922,8 +927,10 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
         callee.method == DOM_CLASS_REPLACE)
         return class_method(p, callee, args, argc, offset, out);
     if (callee.method == DOM_PREVENT_DEFAULT) {
-        dom_event *event = js_host_payload(callee);
-        if (!event || event->kind != DOM_PAYLOAD_EVENT) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid event receiver");
+        void *payload = js_host_payload(callee);
+        if (!payload_is(payload, DOM_PAYLOAD_EVENT))
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid event receiver");
+        dom_event *event = payload;
         if (event->cancelable) event->prevented = true;
         *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
         return true;

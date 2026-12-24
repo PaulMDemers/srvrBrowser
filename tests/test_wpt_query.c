@@ -46,13 +46,13 @@ static int run(sb_view *view, const char *script, const char *label) {
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
     return failed;
 }
-/* For every original querySelectorAll expectation, check the first result
- * with element.querySelector and each candidate with element.matches. */
+/* Preserve the upstream list order for querySelectorAll. Also check the
+ * first result with querySelector and each candidate with matches. */
 static int queries(const char *root, const char *name, int numbered, int total, int expected_count) {
     char html[16384], script[32768];
     size_t length = fixture(root, name, html, sizeof html);
     sb_view *view = load(html, length);
-    const char *cursor = html; int cases = 0, errors = 0;
+    const char *cursor = html; int cases = 0, errors = 0, entries = 0;
     while ((cursor = strstr(cursor, "test_selector_all('")) != NULL) {
         cursor += strlen("test_selector_all('");
         const char *end = strchr(cursor, '\'');
@@ -61,7 +61,7 @@ static int queries(const char *root, const char *name, int numbered, int total, 
         assert(!strchr(selector, '\\') && !strchr(selector, '\''));
         const char *list = strchr(end, '['), *close = list ? strchr(list, ']') : NULL;
         assert(close && close > list);
-        unsigned char expected[81] = {0}; int first = 0;
+        unsigned char expected[81] = {0}; int ordered[80], count = 0;
         const char *q = list + 1;
         while (q < close) {
             if (*q == ' ' || *q == ',') { ++q; continue; }
@@ -70,12 +70,27 @@ static int queries(const char *root, const char *name, int numbered, int total, 
                 assert(q + 3 <= close && *q == 'd' && q[1] >= '0' && q[1] <= '9' && q[2] >= '0' && q[2] <= '9');
                 i = (q[1] - '0') * 10 + q[2] - '0'; q += 3;
             } else { assert(*q >= 'a' && *q <= 'k'); i = *q++ - 'a' + 1; }
-            assert(i > 0 && i <= total); expected[i] = 1; if (!first) first = i;
+            assert(i > 0 && i <= total && count < 80 && !expected[i]);
+            expected[i] = 1;
+            ordered[count++] = i;
         }
         cursor = close + 1;
         size_t used = 0;
-        append(script, sizeof script, &used, "function probe(){let m=document.querySelector('main'); return m.querySelector('%s')", selector);
-        if (first) {
+        append(script, sizeof script, &used,
+               "function probe(){let m=document.querySelector('main');let q=m.querySelectorAll('%s');"
+               "return q.length===%d && q[%d]===undefined && q.item(%d)===null",
+               selector, count, count, count);
+        for (int j = 0; j < count; ++j) {
+            char id[8];
+            if (numbered) snprintf(id, sizeof id, "d%02d", ordered[j]);
+            else snprintf(id, sizeof id, "%c", 'a' + ordered[j] - 1);
+            append(script, sizeof script, &used,
+                   "&&q[%d]===document.getElementById('%s')&&q.item(%d)===q[%d]", j, id, j, j);
+        }
+        entries += count;
+        append(script, sizeof script, &used, "&&m.querySelector('%s')", selector);
+        if (count) {
+            int first = ordered[0];
             char id[8]; if (numbered) snprintf(id, sizeof id, "d%02d", first); else snprintf(id, sizeof id, "%c", 'a' + first - 1);
             append(script, sizeof script, &used, "===document.getElementById('%s')", id);
         } else append(script, sizeof script, &used, "===null");
@@ -88,7 +103,8 @@ static int queries(const char *root, const char *name, int numbered, int total, 
         errors += run(view, script, label); ++cases;
     }
     assert(cases == expected_count);
-    printf("%s: %d selectors, %d matches checks, %d first-result checks\n", name, cases, cases * total, cases);
+    printf("%s: %d selectors, %d matches checks, %d first-result checks, %d ordered entries\n",
+           name, cases, cases * total, cases, entries);
     sb_view_destroy(view); return errors;
 }
 static int singles(const char *root) {
