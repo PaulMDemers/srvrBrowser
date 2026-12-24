@@ -244,6 +244,7 @@ typedef struct {
     bool fully_clipped; /* text outside all visible pixels of the document */
     uint8_t transparency; /* SB_FILL only. Zero paints an opaque rectangle. */
     bool gradient_fill; /* Read the gradient from the command's owning node. */
+    uint8_t border_join; /* 1 for the top band, 2 for the bottom. */
     const char *text;
     size_t node, link;
     size_t text_offset; /* byte offset in plain_text, SIZE_MAX for generated labels */

@@ -2547,11 +2547,12 @@ int main(void) {
         assert(nodes[2].style.grid_auto_row_count == 4 && nodes[2].style.grid_auto_rows[1] == SB_GRID_PERCENT + 1250 &&
                nodes[2].style.grid_auto_column_count == 1 && nodes[2].style.grid_auto_columns[0] == SB_GRID_PERCENT + 3333);
         nodes[1].inline_css = "grid-auto-rows:1px auto 2px;grid-auto-rows:1px autoX;"
-                              "grid-auto-columns:1px auto";
+                              "grid-auto-columns:1px auto;grid-auto-columns:autoX 2px";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid_auto_row_count == 3 && nodes[1].style.grid_auto_rows[0] == -1 &&
                nodes[1].style.grid_auto_rows[1] == SB_GRID_AUTO && nodes[1].style.grid_auto_rows[2] == -2 &&
-               nodes[1].style.grid_auto_column_count == 0);
+               nodes[1].style.grid_auto_column_count == 2 && nodes[1].style.grid_auto_columns[0] == -1 &&
+               nodes[1].style.grid_auto_columns[1] == SB_GRID_AUTO);
         nodes[1].inline_css = "grid-auto-rows:4px !important;grid-auto-columns:5px;grid:1fr/2fr";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid_auto_row_count == 1 && nodes[1].style.grid_auto_rows[0] == -4 &&

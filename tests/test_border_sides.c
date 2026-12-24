@@ -6,6 +6,19 @@
 
 enum { WIDTH = 32, HEIGHT = 20, MAX_SCALE = 4 };
 
+/* Independently sample the corner on a 12x12 subpixel lattice. All
+ * test slopes have numerators and denominators dividing 12. */
+static uint32_t sample_corner(int x, int y, int width, int height, int bottom, int right) {
+    unsigned units = 0;
+    for (int i = 0; i < 12; ++i) for (int j = 0; j < 12; ++j) {
+        int h = (x * 24 + i * 2 + 1) * height;
+        int v = (y * 24 + j * 2 + 1) * width;
+        units += h > v ? 2 : h == v;
+    }
+    return ((units * 255 / 288) << (bottom ? 0 : 16)) |
+           (right ? ((288 - units) * 128 / 288) << 8 : 0);
+}
+
 /* The content or padding box is 20x10 at (4,1). Check the painted
  * dimensions, adjacent edges, interior, outside and row padding. */
 static void check(const char *rules, const char *contents, int clipped) {
@@ -32,6 +45,13 @@ static void check(const char *rules, const char *contents, int clipped) {
                                     y < 1 ? 0xff0000 : y >= 11 ? 0x0000ff :
                                     x < 4 ? 0x000000 : x >= 24 ? 0x008000 :
                                     clipped ? 0x00ff00 : 0xffff00;
+                if (x < 26 && y < 14 && (x < 4 || x >= 24) && (y < 1 || y >= 11)) {
+                    int scale = z * d;
+                    expected = sample_corner(x < 4 ? i : 26 * scale - 1 - i,
+                                             y < 1 ? j : 14 * scale - 1 - j,
+                                             (x < 4 ? 4 : 2) * scale, (y < 1 ? 1 : 3) * scale,
+                                             y >= 11, x >= 24);
+                }
                 uint32_t actual = pixels[j * stride + i];
                 if (expected != actual)
                     fprintf(stderr, "%s (%d,%d) expected #%06x got #%06x\n", rules, i, j, expected, actual);
@@ -77,7 +97,32 @@ static void variable_reflow(void) {
     sb_view_destroy(v);
 }
 
+/* A zero-size box leaves only its border triangle. A dirty tile cuts
+ * across the antialiased slope, with a nonzero destination origin. */
+static void triangle(void) {
+    const char html[] = "<style>body{margin:0}div{width:0;height:0;border:8px solid transparent;"
+                        "border-top-color:#f008}</style><div></div>";
+    sb_view *v = sb_srvrui_create(NULL);
+    assert(v && !sb_view_load_html(v, html, sizeof html - 1) && !sb_view_layout(v, 16));
+    for (int d = 1; d <= 2; ++d) {
+        uint32_t pixels[40 * 40] = {0};
+        struct desk_canvas canvas;
+        assert(!desk_canvas_init_scaled(&canvas, pixels, 20, 20, 20 * d, d));
+        for (int tile = 0; tile < 2; ++tile) {
+            canvas.clip = (struct desk_rect){tile * 7, 0, tile ? 20 - 7 : 7, 20};
+            assert(!sb_srvrui_paint(v, &canvas, (struct desk_rect){2,2,16,16}, 0));
+        }
+        for (int y = 0; y < 16 * d; ++y) for (int x = 0; x < 16 * d; ++x) {
+            int edge = x < 8 * d ? x : 16 * d - 1 - x;
+            uint32_t expected = y < edge ? 0xff7777 : y == edge ? 0xffbbbb : 0xffffff;
+            assert(pixels[(y + 2*d)*20*d + x + 2*d] == expected);
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    triangle();
     variable_reflow();
     check("--frame:solid red;--sizes:1px 2px 3px 4px;--colors:red green rgb(0, 0, 255) black;"
           "border:var(--frame);border-width:var(--sizes);border-color:var(--colors)", "", 0);

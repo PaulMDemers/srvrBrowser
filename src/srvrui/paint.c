@@ -528,6 +528,53 @@ static void fill_visible(struct desk_canvas *canvas, struct desk_rect visible,
     canvas->pixel_writes += (uint64_t)r.w * r.h;
 }
 
+/* A solid join runs from the outer vertex to the padding-box vertex.
+ * Integrate the horizontal edge's share of a physical pixel by clipping
+ * the linear ramp at 0 and 1. Distances are measured from the outer corner. */
+static int64_t positive_square(int64_t x) { return x > 0 ? x * x : 0; }
+static uint32_t corner_pixel(int64_t x, int64_t y, int64_t w, int64_t h,
+                             uint32_t horizontal, uint32_t vertical, uint32_t dst) {
+    int64_t d = x * h - y * w;
+    if (d >= w) return composite(horizontal, dst, horizontal >> 24);
+    if (d <= -h) return composite(vertical, dst, vertical >> 24);
+    int64_t area = positive_square(d + h) - positive_square(d) -
+                   positive_square(d + h - w) + positive_square(d - w);
+    int64_t total = 2 * w * h;
+    uint32_t a = composite(horizontal, dst, horizontal >> 24);
+    uint32_t b = composite(vertical, dst, vertical >> 24);
+    uint32_t result = 0;
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        int64_t value = ((a >> shift) & 255) * area + ((b >> shift) & 255) * (total - area);
+        result |= (uint32_t)(value / total) << shift;
+    }
+    return result;
+}
+static void fill_border_band(struct desk_canvas *canvas, struct desk_rect visible,
+                             const sb_command *cmd, const sb_style *style, const sb_layout *layout,
+                             int64_t x, int64_t y) {
+    struct desk_rect r = desk_canvas_physical_rect(canvas, visible);
+    int64_t scale = desk_canvas_scale(canvas);
+    int64_t width = cmd->w * scale, height = cmd->h * scale;
+    int64_t left = sb_scaled(layout, sb_border_width(style, 3)) * scale;
+    int64_t right = sb_scaled(layout, sb_border_width(style, 1)) * scale;
+    uint32_t horizontal = cmd->color | (uint32_t)cmd->transparency << 24;
+    uint32_t start = sb_border_paint(style, 3), end = sb_border_paint(style, 1);
+    for (int j = 0; j < r.h; ++j) {
+        uint32_t *row = canvas->pixels + (size_t)(r.y + j) * canvas->stride + r.x;
+        int64_t dy = r.y + j - y * scale;
+        if (cmd->border_join == 2) dy = height - 1 - dy;
+        for (int i = 0; i < r.w; ++i) {
+            int64_t dx = r.x + i - x * scale;
+            if (dx < left)
+                row[i] = corner_pixel(dx, dy, left, height, horizontal, start, row[i]);
+            else if (dx >= width - right)
+                row[i] = corner_pixel(width - 1 - dx, dy, right, height, horizontal, end, row[i]);
+            else row[i] = composite(cmd->color, row[i], cmd->transparency);
+        }
+    }
+    canvas->pixel_writes += (uint64_t)r.w * r.h;
+}
+
 static int draw_decorations(struct desk_canvas *canvas, const sb_fallback *provider,
                             const sb_command *cmd, struct desk_rect r, const sb_style *style,
                             unsigned mask, bool focused, bool selected, sb_paint_budget *budget) {
@@ -610,6 +657,10 @@ int sb_srvrui_paint_budgeted(const sb_view *v, struct desk_canvas *canvas, struc
             if (!cmd->overflow_visible) canvas->clip = visible;
         } else if (cmd->op == SB_FILL) {
             if (!visible.w || !visible.h) continue;
+            if (cmd->border_join && cmd->node < v->doc.count) {
+                fill_border_band(canvas, visible, cmd, &v->doc.nodes[cmd->node].style, &v->layout, x, y);
+                continue;
+            }
             if (cmd->gradient_fill && cmd->node < v->doc.count) {
                 const sb_gradient *g = &v->doc.nodes[cmd->node].style.gradient;
                 int64_t origin = (g->vertical ? y : x) + cmd->gradient.origin;

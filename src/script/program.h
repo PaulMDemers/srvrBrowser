@@ -73,7 +73,7 @@ typedef struct {
  * view or its toolkit. */
 /* Reserved internal function IDs are never emitted for script routines. */
 #define JS_INTRINSIC_FUNCTION (SIZE_MAX - 1)
-enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2 };
+enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2, JS_INTRINSIC_ARRAY_PUSH = 3, JS_INTRINSIC_ARRAY_POP = 4 };
 
 typedef struct program program;
 typedef struct js_host {
@@ -136,6 +136,7 @@ void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
 bool js_new_array(program *p, size_t offset, js_value *out);
 bool js_is_array(js_value value);
+bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc, size_t offset, js_value *out);
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset);
 bool js_error_object(program *p, sb_script_status status, const char *message,
                      size_t offset, js_value *out);
@@ -144,7 +145,7 @@ bool js_ascii_string(program *p, const char *text, size_t offset, js_value *out)
 bool js_property_key(program *p, js_value value, size_t offset, js_value *out);
 bool js_is_prototype_key(const js_string *key);
 bool js_normalize_computed_key(program *p, size_t offset, js_value key, js_value *out);
-bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js_value *out);
+bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bool bind_method, js_value *out);
 bool js_write_computed(program *p, size_t offset, js_value base, js_value key, js_value value);
 bool js_read_property(program *p, const instruction *key, js_value base, js_value *out);
 bool js_write_property(program *p, const instruction *key, js_value base, js_value value);

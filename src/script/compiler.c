@@ -310,7 +310,7 @@ static bool expression(program *p, int minimum, size_t depth) {
                 if (logical) p->code[skip].target = p->count;
                 return true;
             }
-            if (!emit(p, (instruction){.op = READ_COMPUTED, .offset = offset})) return false;
+            if (!emit(p, (instruction){.op = READ_COMPUTED, .offset = offset, .token = p->current.kind})) return false;
         } else {
             if (!next(p)) return false;
             if (!property_name(p)) return syntax(p, "expected supported property name");

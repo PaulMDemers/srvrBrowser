@@ -2203,7 +2203,7 @@ static int grid_auto_track(const char **cursor, int32_t *out) {
     *cursor = p;
     return 1;
 }
-static int grid_auto_parse(int prop, const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *out_count) {
+static int grid_auto_parse(const char *text, int32_t tracks[2 * SB_GRID_COLUMNS], int *out_count) {
     memset(tracks, 0, 2 * SB_GRID_COLUMNS * sizeof *tracks);
     int count = 0;
     if (eq_ascii(text, "inherit")) count = -1;
@@ -2212,7 +2212,7 @@ static int grid_auto_parse(int prop, const char *text, int32_t tracks[2 * SB_GRI
         while (*p) {
             if (count == SB_GRID_COLUMNS) return 0;
             const char *auto_end = p;
-            if (prop == GRID_AUTO_ROWS && css_word(&auto_end, "auto") &&
+            if (css_word(&auto_end, "auto") &&
                 (!*auto_end || ws(*auto_end))) {
                 tracks[count] = SB_GRID_AUTO;
                 p = auto_end;
@@ -2226,7 +2226,7 @@ static int grid_auto_parse(int prop, const char *text, int32_t tracks[2 * SB_GRI
 }
 static int grid_auto_value(sb_arena *a, decl **first, int prop, const char *text, int imp) {
     int32_t tracks[2 * SB_GRID_COLUMNS]; int count;
-    if (!grid_auto_parse(prop, text, tracks, &count)) return 0;
+    if (!grid_auto_parse(text, tracks, &count)) return 0;
     return set_declaration(a, first, prop, count, imp, tracks);
 }
 static int grid_flow_value(char *text, int *out) {
@@ -4028,7 +4028,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             } else if (grid_track_property(d->prop)) {
                 if (!expanded || !(grid_template_property(d->prop)
                                   ? grid_template_value(text, pending_tracks, &resolved_value)
-                                  : grid_auto_parse(d->prop, text, pending_tracks, &resolved_value))) {
+                                  : grid_auto_parse(text, pending_tracks, &resolved_value))) {
                     memset(pending_tracks, 0, sizeof pending_tracks);
                     resolved_value = 0;
                 }

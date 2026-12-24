@@ -1435,6 +1435,104 @@ static void automatic_content_flex_columns(int dense, int text, int unequal) {
     sb_view_destroy(view);
 }
 
+static void automatic_column_patterns(int dense, int pattern, int stretch, int variable) {
+    const char *patterns[] = {"auto", "20px auto", "auto 20px"};
+    char html[1100];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:%s;grid-auto-flow:%s;"
+        "grid-template-rows:10px 10px 10px;--tracks:%s;grid-auto-columns:%s;"
+        "column-gap:4px;row-gap:2px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-column:span 2;grid-row:3;width:80px'></div>"
+        "<div id=b style='width:20px'></div><div id=c style='grid-column:1;grid-row:2;width:30px'></div>"
+        "<div id=d style='width:10px'></div><div id=e style='grid-column:span 2;width:60px'></div></div>",
+        stretch ? "200px" : "max-content", dense ? "column dense" : "column", patterns[pattern], variable ? "var(--tracks)" : patterns[pattern]);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int ys[2][5] = {{24,0,12,12,0}, {24,0,12,0,12}};
+    const int xs[3][2][5] = {{{0,47,0,47,84}, {0,0,0,52,52}},
+                             {{0,24,0,24,84}, {0,0,0,24,24}},
+                             {{0,60,0,60,84}, {0,0,0,60,60}}};
+    const int total[3][2] = {{144,130}, {144,104}, {144,120}};
+    const int widths[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int x = stretch && !dense && j == 4 ? 112 : xs[pattern][dense][j];
+            if (box->x != x*z || box->y != ys[dense][j]*z)
+                fprintf(stderr, "column pattern %d dense %d z%d %s at %d,%d expected %d,%d\n",
+                        pattern,dense,z,ids[j],box->x,box->y,x*z,ys[dense][j]*z);
+            assert(box->x == x*z && box->y == ys[dense][j]*z &&
+                   box->w == widths[j]*z && box->h == 10*z);
+        }
+        assert(fill(view,"g")->w == (stretch ? 200 : total[pattern][dense])*z && fill(view,"g")->h == 34*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void automatic_column_pattern_leading(void) {
+    const char html[] = "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:column;"
+        "grid-template-rows:10px 10px 10px;grid-template-columns:10px;grid-auto-columns:20px auto;"
+        "column-gap:4px;row-gap:2px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-column:-3 / span 2;grid-row:3;width:80px'></div>"
+        "<div id=b style='width:20px'></div><div id=c style='grid-column:1;grid-row:2;width:30px'></div>"
+        "<div id=d style='width:10px'></div><div id=e style='grid-column:span 2;width:60px'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, sizeof html - 1) && !sb_view_layout(view, 320));
+    const int y[] = {24,0,12,12,0}, x[] = {0,0,70,0,70}, w[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            assert(box->x == x[j]*z && box->y == y[j]*z && box->w == w[j]*z && box->h == 10*z);
+        }
+        assert(fill(view,"g")->w == 104*z && fill(view,"g")->h == 34*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void automatic_column_pattern_boundaries(void) {
+    const char *styles[] = {"column-gap:5%;", "grid-template-columns:repeat(8,10px);"};
+    for (int i = 0; i < 2; ++i) {
+        char html[1200];
+        int n = snprintf(html, sizeof html,
+            "<style>body{margin:0}#g{display:grid;grid-auto-flow:column;grid-template-rows:10px;"
+            "grid-auto-columns:20px auto;%sbackground:red}#g>div{background:blue}</style><div id=g>"
+            "<div style='grid-column:span 2;width:80px'></div><div></div><div></div><div></div>"
+            "<div></div><div></div><div></div><div></div><div></div><div></div></div>", styles[i]);
+        assert(n > 0 && (size_t)n < sizeof html);
+        sb_view *view = sb_view_create(measure, NULL, NULL);
+        assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+        assert(!sb_view_set_zoom(view, 200));
+        sb_view_destroy(view);
+    }
+}
+
+static void automatic_column_pattern_units(void) {
+    const char html[] = "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:column;"
+        "grid-template-rows:10px 10px 10px;grid-auto-columns:20px auto;column-gap:4px;row-gap:2px;"
+        "background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='width:80px'></div><div id=b style='width:20px'></div>"
+        "<div id=c style='width:30px'></div><div id=d style='width:10px'></div>"
+        "<div id=e style='width:60px'></div></div>";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, sizeof html - 1) && !sb_view_layout(view, 320));
+    const int y[] = {0,12,24,0,12}, x[] = {0,0,0,24,24}, w[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            assert(box->x == x[j]*z && box->y == y[j]*z && box->w == w[j]*z && box->h == 10*z);
+        }
+        assert(fill(view,"g")->w == 84*z && fill(view,"g")->h == 34*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
@@ -1444,6 +1542,13 @@ int main(void) {
     for (int dense = 0; dense < 2; ++dense)
         for (int text = 0; text < 2; ++text)
             for (int unequal = 0; unequal < 2; ++unequal) automatic_content_flex_columns(dense, text, unequal);
+    for (int pattern = 0; pattern < 3; ++pattern)
+        for (int dense = 0; dense < 2; ++dense)
+            for (int v = 0; v < 2; ++v) automatic_column_patterns(dense, pattern, 0, v);
+    for (int dense = 0; dense < 2; ++dense) automatic_column_patterns(dense, 1, 1, 0);
+    automatic_column_pattern_units();
+    automatic_column_pattern_leading();
+    automatic_column_pattern_boundaries();
     automatic_pattern_leading();
     automatic_pattern_unit_items();
     automatic_pattern_boundaries();

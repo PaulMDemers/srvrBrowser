@@ -63,11 +63,15 @@ static bool invoke(program *p, const instruction *code) {
         return js_fail(&p->s, SB_SCRIPT_LIMIT, code->offset, "call depth exceeded");
 
     if (callee.function == JS_INTRINSIC_FUNCTION) {
-        if (callee.method != JS_INTRINSIC_IS_ARRAY)
-            return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported intrinsic call");
-        bool array = code->argc && js_is_array(caller->stack[base + 1]);
+        js_value result;
+        if (callee.method == JS_INTRINSIC_IS_ARRAY) {
+            bool array = code->argc && js_is_array(caller->stack[base + 1]);
+            result = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
+        } else if (callee.method == JS_INTRINSIC_ARRAY_PUSH || callee.method == JS_INTRINSIC_ARRAY_POP) {
+            if (!js_array_method(p, callee, caller->stack + base + 1, code->argc, code->offset, &result)) return false;
+        } else return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported intrinsic call");
         while (caller->top > base) js_release(p, caller->stack[--caller->top]);
-        caller->stack[caller->top++] = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
+        caller->stack[caller->top++] = result;
         return true;
     }
     if (callee.function == SIZE_MAX) {
@@ -213,7 +217,7 @@ static bool execute(program *p) {
                 if (property) {
                     if (!js_read_property(p, code, stack[f->top - 1], &old)) return false;
                 } else if (computed) {
-                    if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], &old))
+                    if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], false, &old))
                         return false;
                 } else if (!access_name(p, &access, &old)) return false;
                 instruction conversion = {.token = JS_PLUS, .offset = code->offset};
@@ -281,13 +285,13 @@ static bool execute(program *p) {
                 break;
             }
             case READ_COMPUTED_KEEP:
-                if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], &stack[f->top]))
+                if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], false, &stack[f->top]))
                     return false;
                 ++f->top;
                 break;
             case READ_COMPUTED: {
                 js_value result;
-                if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], &result))
+                if (!js_read_computed(p, code->offset, stack[f->top - 2], stack[f->top - 1], code->token == JS_LPAREN, &result))
                     return false;
                 js_release(p, stack[f->top - 2]);
                 js_release(p, stack[f->top - 1]);

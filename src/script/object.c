@@ -236,7 +236,24 @@ static bool computed_key(program *p, size_t offset, js_value base, js_value key,
     return js_normalize_computed_key(p, offset, key, converted);
 }
 
-bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js_value *out) {
+static unsigned array_method_key(const js_string *key) {
+    static const char *const names[] = {"push", "pop"};
+    for (size_t n = 0; n < sizeof names / sizeof names[0]; ++n) {
+        size_t length = strlen(names[n]), i = 0;
+        if (key->length != length) continue;
+        while (i < length && key->units[i] == (unsigned char)names[n][i]) ++i;
+        if (i == length) return n ? JS_INTRINSIC_ARRAY_POP : JS_INTRINSIC_ARRAY_PUSH;
+    }
+    return 0;
+}
+static js_value array_method_value(unsigned method, js_value base, bool bind) {
+    js_value value = {.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
+                      .method = method, .instance = method};
+    if (bind) { value.object_receiver = true; value.object = base.object; }
+    return value;
+}
+
+bool js_read_computed(program *p, size_t offset, js_value base, js_value key, bool bind_method, js_value *out) {
     js_value converted;
     if (base.kind == SB_SCRIPT_OBJECT && base.object->host_id && p->host.read_index) {
         if (!js_normalize_computed_key(p, offset, key, &converted)) return false;
@@ -262,7 +279,11 @@ bool js_read_computed(program *p, size_t offset, js_value base, js_value key, js
     }
     property *field;
     bool ok = lookup_computed(p, converted.string, offset, base, &field);
-    if (ok) *out = field ? js_retain(field->value) : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    if (ok) {
+        unsigned method = !field && base.object->array ? array_method_key(converted.string) : 0;
+        *out = field ? js_retain(field->value) : method ? array_method_value(method, base, bind_method) :
+               (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    }
     js_release(p, converted);
     return ok;
 }
@@ -295,6 +316,42 @@ bool js_write_computed(program *p, size_t offset, js_value base, js_value key, j
     }
     field->value = js_retain(value);
     if (indexed && index >= base.object->array_length) base.object->array_length = index + 1;
+    return true;
+}
+
+bool js_array_method(program *p, js_value callee, const js_value *args, size_t argc,
+                     size_t offset, js_value *out) {
+    js_value array = {.kind = SB_SCRIPT_OBJECT, .object = callee.object};
+    if (!callee.object_receiver || !js_is_array(array))
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid array receiver");
+    js_object *object = array.object;
+    if (callee.method == JS_INTRINSIC_ARRAY_PUSH) {
+        if (argc > (size_t)UINT32_MAX - object->array_length)
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "array length exceeded");
+        for (size_t i = 0; i < argc; ++i) {
+            if (!js_step(&p->s, offset)) return false;
+            js_value key = {.kind = SB_SCRIPT_NUMBER, .number = object->array_length};
+            if (!js_write_computed(p, offset, array, key, args[i])) return false;
+        }
+        *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = object->array_length};
+        return true;
+    }
+    if (callee.method != JS_INTRINSIC_ARRAY_POP)
+        return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid array method");
+    *out = (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    if (!object->array_length) return true;
+    uint32_t last = object->array_length - 1;
+    property **link = &object->fields;
+    while (*link) {
+        if (!js_step(&p->s, offset)) return false;
+        property *field = *link; uint32_t index;
+        if (stored_array_index(p, field, &index) && index == last) {
+            *out = js_retain(field->value);
+            *link = field->next; release_field(p, field); break;
+        }
+        link = &field->next;
+    }
+    object->array_length = last;
     return true;
 }
 
@@ -343,7 +400,13 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
     }
     property *field;
     if (!lookup(p, p->s.source + key->offset, key->name.length, key->offset, base, &field)) return false;
-    *out = field ? js_retain(field->value) : (js_value){.kind = SB_SCRIPT_UNDEFINED};
+    unsigned method = 0;
+    if (!field && base.object->array) {
+        if (js_matches(p, key->offset, key->name.length, "push")) method = JS_INTRINSIC_ARRAY_PUSH;
+        else if (js_matches(p, key->offset, key->name.length, "pop")) method = JS_INTRINSIC_ARRAY_POP;
+    }
+    *out = field ? js_retain(field->value) : method ? array_method_value(method, base, key->token == JS_LPAREN) :
+           (js_value){.kind = SB_SCRIPT_UNDEFINED};
     return true;
 }
 
