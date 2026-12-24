@@ -95,10 +95,27 @@ static void boxes(void) {
     box_test("background-origin:var(--missing,border-box);" HALF,0,0);
     box_test("background-origin:content-box;background:yellow linear-gradient(red,red);" HALF,2,0);
     box_test("background-origin:border-box!important;background:var(--x,yellow linear-gradient(red,red));" HALF,0,0);
+    box_test("background:linear-gradient(red,red) left top/50% 50% no-repeat content-box border-box yellow",6,0);
+    box_test("background:yellow scroll padding-box 0 0 / 50% 50% no-repeat no-repeat linear-gradient(red,red)",2,2);
+    box_test("background:content-box linear-gradient(red,red) no-repeat left top /50% 50% yellow padding-box",6,2);
+    box_test("--pos:left top;--size:50% 50%;background:no-repeat linear-gradient(red,red) "
+             "var(--pos)/var(--size) border-box padding-box yellow",0,2);
+    box_test("background-origin:content-box!important;background:var(--missing,"
+             "yellow linear-gradient(red,red) left top/50% 50% no-repeat)",6,0);
+    box_test("background:var(--bg);--bg:yellow linear-gradient(red,red) left top/50% 50% "
+             "no-repeat padding-box border-box;background-origin:border-box",0,0);
+    box_test(HALF ";background:yellow / 8px;background:blue center/;background:blue left/20%/30%;"
+             "background:blue no-repeat repeat-x;background:blue content-box border-box padding-box;"
+             "background:blue center/-1px;background:blue center top 5px 7px",2,0);
 }
 
 int main(void) {
     boxes();
+    check("background:" BANDS " right 2px top 0 / 8px repeat-x",8,14,0,0);
+    check("background:var(--offset,2px) top/var(--w,8px) " BANDS " repeat",8,2,0,1);
+    check("background:rgb(0 0 0 / 25%) center/8px auto " BANDS,8,8,0,0);
+    check("background-size:8px!important;background:var(--bg);--bg:" BANDS " 2px 0/12px",8,2,0,0);
+    check("background-position:2px 0!important;background:" BANDS " center/8px",8,2,0,0);
     check("background-size:50% auto;background-position:25% top",12,3,0,0);
     check("background-size:150%;background-position:center",36,-6,0,0);
     check("background-size:calc(50% - 2px);background-position:calc(50% + 1px) top",10,8,0,0);

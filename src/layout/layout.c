@@ -3328,8 +3328,9 @@ static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
         (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
         (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
         s->padding[0] < 0 || s->padding[1] < 0 || s->padding[2] < 0 || s->padding[3] < 0 ||
-        ((s->border || s->padding[1] || s->padding[3]) && s->position != SB_STATIC) ||
-        s->margin[1] || s->margin[3]) return false;
+        ((s->border || s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) &&
+         s->position != SB_STATIC) || (s->margin_percent & 10u) ||
+        s->margin[1] == SB_MARGIN_AUTO || s->margin[3] == SB_MARGIN_AUTO) return false;
     return zero_intrinsic_content(f->doc, node) || simple_intrinsic_text(f->doc, &f->doc->nodes[node]);
 }
 
@@ -3337,7 +3338,7 @@ static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
  * not yet perform; explicit positive minima contribute even when empty. */
 static bool grid_spanning_flex_floor(const sb_document *doc, size_t node, bool content_minimum) {
     const sb_style *s = &doc->nodes[node].style;
-    if (s->width || s->border || s->padding[1] || s->padding[3] ||
+    if (s->width || s->border || s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3] ||
         (s->min_width && s->min_width != INT_MIN)) return true;
     return !zero_intrinsic_content(doc, node) &&
            (content_minimum || (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only)));
@@ -4096,9 +4097,10 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         if (span == 1 && !content_min && !flex_min && grid_track_value(track, s->grid_columns, s->grid_count,
                                        s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
         if (flex_min) {
-            int minimum = 0, maximum = 0, padding[4], edge, vertical;
+            int minimum = 0, maximum = 0, padding[4], margins[4], edge, vertical;
             bounds limits;
             if (box_edges(f->layout, &n->style, 0, padding, &edge, &vertical) ||
+                box_margins(f->layout, &n->style, 0, margins) ||
                 width_bounds(f->layout, &n->style, 0, edge, &limits)) return -1;
             if (n->style.width) {
                 if (resolved_width(f->layout, &n->style, n->style.width, 0, edge, &minimum)) return -1;
@@ -4110,7 +4112,8 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
                 if (intrinsic_text_widths(&intrinsic, n, &minimum, &maximum)) return -1;
                 if (minimum > limits.max) minimum = limits.max;
             }
-            if (nonnegative_size(f->layout, (int64_t)minimum + edge, &minimum)) return -1;
+            if (nonnegative_size(f->layout, (int64_t)minimum + edge + margins[1] + margins[3],
+                                 &minimum)) return -1;
             bounds *c = &axis->contributions[col];
             if (minimum > c->min) c->min = minimum;
             continue;

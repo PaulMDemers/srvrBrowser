@@ -1763,58 +1763,6 @@ static int image_declaration(sb_arena *a, decl **first, const char *v, int imp) 
     if (!parse_image_value(v, &gradient, &inherit, &has_image)) return 0;
     return set_image_declaration(a, first, inherit, imp, has_image ? &gradient : NULL);
 }
-typedef struct {
-    int color, clip, origin, repeat;
-    color_kind kind;
-    bool inherit_image, has_image;
-    sb_gradient gradient;
-} background_value;
-/* A single layer can supply an image and a color in either order. */
-static int parse_background_value(const char *v, background_value *out) {
-    *out = (background_value){.color = paint_color_value(0, 255), .clip = SB_BACKGROUND_BORDER,
-                               .origin = SB_BACKGROUND_PADDING};
-    if (eq_ascii(v, "inherit")) {
-        out->kind = COLOR_INHERIT; out->clip = out->origin = out->repeat = -1; out->inherit_image = true;
-        return 1;
-    }
-    if (eq_ascii(v, "initial") || eq_ascii(v, "unset")) return 1;
-    char storage[4096];
-    size_t length = strlen(v);
-    if (!length || length >= sizeof storage) return 0;
-    memcpy(storage, v, length + 1);
-    char *rest = storage;
-    bool image_seen = false, color_seen = false;
-    while (*rest) {
-        char *part = gradient_token(&rest);
-        if (!part) return 0;
-        if (eq_ascii(part, "none")) {
-            if (image_seen) return 0;
-            image_seen = true;
-        } else if (!image_seen && gradient_value(part, &out->gradient)) {
-            image_seen = true;
-            out->has_image = true;
-        } else {
-            if (color_seen) return 0;
-            if (eq_ascii(part, "currentcolor")) out->kind = COLOR_CURRENT;
-            else if (!value(BACKGROUND, part, &out->color)) return 0;
-            color_seen = true;
-        }
-    }
-    return image_seen || color_seen;
-}
-static int background_shorthand(sb_arena *a, decl **first, const char *v, int imp) {
-    background_value parsed;
-    if (!parse_background_value(v, &parsed)) return 0;
-    if (set_color_declaration(a, first, BACKGROUND, parsed.color, imp, parsed.kind) ||
-        set_image_declaration(a, first, parsed.inherit_image, imp, parsed.has_image ? &parsed.gradient : NULL) ||
-        set_declaration(a, first, BACKGROUND_CLIP, parsed.clip, imp, NULL) ||
-        set_declaration(a, first, BACKGROUND_ORIGIN, parsed.origin, imp, NULL) ||
-        set_declaration(a, first, BACKGROUND_REPEAT, parsed.repeat, imp, NULL) ||
-        set_declaration(a, first, BACKGROUND_SIZE, parsed.inherit_image, imp, NULL) ||
-        set_declaration(a, first, BACKGROUND_POSITION, parsed.inherit_image, imp, NULL))
-        return -1;
-    return 0;
-}
 static int spacing_values(int p, char *tokens[], int count, int values[4]) {
     int first = p == MARGIN_SHORTHAND ? MARGIN_TOP : p == PADDING_SHORTHAND ? PADDING_TOP : INSET_TOP;
     if (!count || count > 4) return 0;
@@ -1993,13 +1941,7 @@ static int shorthand_tokens(char *v, char **tokens, int capacity) {
 /* A gradient has no intrinsic dimensions or aspect ratio. In this
  * single-layer subset contain and cover therefore use both auto axes. */
 enum { TILE_INITIAL, TILE_INHERIT, TILE_PAIR };
-static int tile_value(int p, char *text, int32_t pair[2]) {
-    if (eq_ascii(text, "inherit")) return TILE_INHERIT;
-    if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) return TILE_INITIAL;
-    char *parts[4];
-    int count = shorthand_tokens(text, parts, 4);
-    if (p == BACKGROUND_POSITION)
-        return object_position_values(parts, count, pair) ? TILE_PAIR : -1;
+static int tile_size(char *parts[], int count, int32_t pair[2]) {
     if (count < 1 || count > 2) return -1;
     if (count == 1 && (eq_ascii(parts[0], "cover") || eq_ascii(parts[0], "contain"))) return TILE_INITIAL;
     pair[0] = pair[1] = INT_MIN;
@@ -2014,17 +1956,31 @@ static int tile_value(int p, char *text, int32_t pair[2]) {
     return TILE_PAIR;
 }
 
-static int tile_declaration(sb_arena *a, decl **first, int p, char *text, int imp) {
-    int32_t pair[2];
-    int kind = tile_value(p, text, pair);
+static int tile_value(int p, char *text, int32_t pair[2]) {
+    if (eq_ascii(text, "inherit")) return TILE_INHERIT;
+    if (eq_ascii(text, "initial") || eq_ascii(text, "unset")) return TILE_INITIAL;
+    char *parts[4];
+    int count = shorthand_tokens(text, parts, 4);
+    if (p == BACKGROUND_POSITION)
+        return object_position_values(parts, count, pair) ? TILE_PAIR : -1;
+    return tile_size(parts, count, pair);
+}
+
+static int set_tile(sb_arena *a, decl **first, int p, int kind, const int32_t pair[2], int imp) {
     if (kind < 0) return 0;
     if (set_declaration(a, first, p, kind, imp, NULL)) return -1;
     if (kind == TILE_PAIR) {
         decl *d = *first;
         while (d->prop != p) d = d->next;
-        if (d->important <= imp) memcpy(d->pair, pair, sizeof pair);
+        if (d->important <= imp) memcpy(d->pair, pair, sizeof d->pair);
     }
     return 0;
+}
+
+static int tile_declaration(sb_arena *a, decl **first, int p, char *text, int imp) {
+    int32_t pair[2];
+    int kind = tile_value(p, text, pair);
+    return set_tile(a, first, p, kind, pair, imp);
 }
 
 static void apply_tile(sb_style *s, const sb_style *parent, int p, int kind, const int32_t pair[2]) {
@@ -2034,6 +1990,115 @@ static void apply_tile(sb_style *s, const sb_style *parent, int p, int kind, con
         memcpy(out, size ? parent->background_size : parent->background_position, sizeof s->background_size);
     else if (kind == TILE_PAIR) memcpy(out, pair, sizeof s->background_size);
     else out[0] = out[1] = size ? INT_MIN : -5000;
+}
+
+typedef struct {
+    int color, clip, origin, repeat;
+    int position_kind, size_kind;
+    int32_t position[2], size[2];
+    color_kind kind;
+    bool inherit_image, has_image;
+    sb_gradient gradient;
+} background_value;
+/* Keep slashes in color functions intact. Only a top-level slash
+ * separates the position from the optional image size. */
+static int background_tokens(const char *v, char storage[4098], char *parts[16]) {
+    size_t used = 0;
+    int depth = 0;
+    bool slash = false;
+    if (strlen(v) >= 4096) return 0;
+    for (; *v; ++v) {
+        if (*v == '(') ++depth;
+        if (*v == ')' && --depth < 0) return 0;
+        if (!depth && *v == '/') {
+            if (slash) return 0;
+            slash = true;
+            storage[used++] = ' ';
+            storage[used++] = '/';
+            storage[used++] = ' ';
+        } else storage[used++] = *v;
+    }
+    storage[used] = 0;
+    return depth ? 0 : shorthand_tokens(storage, parts, 16);
+}
+
+static int parse_background_value(const char *v, background_value *out) {
+    *out = (background_value){.color = paint_color_value(0, 255), .clip = SB_BACKGROUND_BORDER,
+                               .origin = SB_BACKGROUND_PADDING};
+    if (eq_ascii(v, "inherit")) {
+        out->position_kind = out->size_kind = TILE_INHERIT;
+        out->kind = COLOR_INHERIT; out->clip = out->origin = out->repeat = -1; out->inherit_image = true;
+        return 1;
+    }
+    if (eq_ascii(v, "initial") || eq_ascii(v, "unset")) return 1;
+    char storage[4098], *parts[16];
+    int count = background_tokens(v, storage, parts);
+    bool image_seen = false, color_seen = false, repeated = false, scroll = false;
+    int boxes = 0;
+    for (int i = 0; i < count; ++i) {
+        char *part = parts[i];
+        int parsed;
+        if (eq_ascii(part, "inherit") || eq_ascii(part, "initial") || eq_ascii(part, "unset")) return 0;
+        if (eq_ascii(part, "none")) {
+            if (image_seen) return 0;
+            image_seen = true;
+        } else if (!image_seen && gradient_value(part, &out->gradient)) {
+            image_seen = true;
+            out->has_image = true;
+        } else if (value(BACKGROUND_ORIGIN, part, &parsed)) {
+            if (++boxes > 2) return 0;
+            if (boxes == 1) out->origin = parsed;
+            out->clip = parsed;
+        } else if (eq_ascii(part, "scroll")) {
+            if (scroll) return 0;
+            scroll = true;
+        } else if (repeat_style(part, &parsed)) {
+            if (repeated) return 0;
+            repeated = true;
+            out->repeat = parsed;
+            if (i+1 < count && !eq_ascii(part, "repeat-x") && !eq_ascii(part, "repeat-y")) {
+                const char *next = parts[i+1];
+                int y = repeat_axis(&next);
+                if (y >= 0 && !*next) {
+                    out->repeat = (parsed & 3) | (y << 2);
+                    ++i;
+                }
+            }
+        } else if (object_position_part(part, &parsed)) {
+            if (out->position_kind) return 0;
+            int start = i;
+            while (i+1 < count && object_position_part(parts[i+1], &parsed)) ++i;
+            if (!object_position_values(parts+start, i-start+1, out->position)) return 0;
+            out->position_kind = TILE_PAIR;
+            if (i+1 < count && !strcmp(parts[i+1], "/")) {
+                i += 2;
+                if (i == count) return 0;
+                out->size_kind = i+1 < count ? tile_size(parts+i, 2, out->size) : -1;
+                if (out->size_kind >= 0) ++i;
+                else out->size_kind = tile_size(parts+i, 1, out->size);
+                if (out->size_kind < 0) return 0;
+            }
+        } else {
+            if (color_seen) return 0;
+            if (eq_ascii(part, "currentcolor")) out->kind = COLOR_CURRENT;
+            else if (!value(BACKGROUND, part, &out->color)) return 0;
+            color_seen = true;
+        }
+    }
+    return count > 0;
+}
+static int background_shorthand(sb_arena *a, decl **first, const char *v, int imp) {
+    background_value parsed;
+    if (!parse_background_value(v, &parsed)) return 0;
+    if (set_color_declaration(a, first, BACKGROUND, parsed.color, imp, parsed.kind) ||
+        set_image_declaration(a, first, parsed.inherit_image, imp, parsed.has_image ? &parsed.gradient : NULL) ||
+        set_declaration(a, first, BACKGROUND_CLIP, parsed.clip, imp, NULL) ||
+        set_declaration(a, first, BACKGROUND_ORIGIN, parsed.origin, imp, NULL) ||
+        set_declaration(a, first, BACKGROUND_REPEAT, parsed.repeat, imp, NULL) ||
+        set_tile(a, first, BACKGROUND_SIZE, parsed.size_kind, parsed.size, imp) ||
+        set_tile(a, first, BACKGROUND_POSITION, parsed.position_kind, parsed.position, imp))
+        return -1;
+    return 0;
 }
 
 /* The optional radial prelude is either a shape/size, an at-position,
@@ -4312,8 +4377,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     if (parsed.inherit_image && parent) s->gradient = parent->gradient;
                     else if (parsed.has_image) s->gradient = parsed.gradient;
                     else memset(&s->gradient, 0, sizeof s->gradient);
-                } else if (d->prop == BACKGROUND_POSITION || d->prop == BACKGROUND_SIZE)
-                    apply_tile(s, parent, d->prop, parsed.inherit_image ? TILE_INHERIT : TILE_INITIAL, NULL);
+                } else if (d->prop == BACKGROUND_POSITION)
+                    apply_tile(s, parent, d->prop, parsed.position_kind, parsed.position);
+                else if (d->prop == BACKGROUND_SIZE)
+                    apply_tile(s, parent, d->prop, parsed.size_kind, parsed.size);
                 else if (d->prop == BACKGROUND_REPEAT)
                     s->background_repeat = parsed.repeat < 0 ? (parent ? parent->background_repeat : 0)
                                                              : (unsigned)parsed.repeat;
