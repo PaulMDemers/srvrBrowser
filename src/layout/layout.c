@@ -3260,7 +3260,8 @@ static int layout_grid_item(flow *f, const sb_style *style, size_t i, grid_span 
     item->align = align; item->auto_top = auto_top; item->auto_bottom = auto_bottom;
     item->stretch = align == SB_ITEM_STRETCH && !auto_top && !auto_bottom &&
                        !has_height(n->style.height, track_height) && !has_height(n->style.max_height, track_height) &&
-                       !descendant_layer && n->style.position == SB_STATIC;
+                       !descendant_layer &&
+                       (n->style.position == SB_STATIC || n->style.position == SB_RELATIVE);
     return 0;
 }
 
@@ -3317,14 +3318,23 @@ static bool grid_mixed_flex_minimum(int value) {
            (value < 0 && value > SB_GRID_MIN_CONTENT) || value >= SB_GRID_PERCENT;
 }
 
+/* Deferred stretching cannot resize positioned descendant layers. */
+static bool grid_relative_simple_subtree(const sb_document *doc, size_t root) {
+    for (size_t i = doc->nodes[root].first; i; i = sb_next_node(doc, root, i)) {
+        const sb_node *n = &doc->nodes[i];
+        if (n->tag && (n->style.position != SB_STATIC || n->style.z_index_set)) return false;
+    }
+    return true;
+}
+
 /* Mixed flex placement measures empty or simple text items. Other
  * horizontal contributions need general intrinsic sizing first. */
 static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
     const sb_style *s = &f->doc->nodes[node].style;
-    /* Auto-height relative boxes cannot use the deferred stretch pass yet. */
-    bool safe_position = s->position == SB_STATIC ||
-                         (s->position == SB_RELATIVE && has_height(s->height, -1));
-    if (s->grid || s->flex_row || s->fit_content_width ||
+    bool safe_position = s->position == SB_STATIC || s->position == SB_RELATIVE;
+    if ((s->position == SB_RELATIVE && !has_height(s->height, -1) &&
+         !grid_relative_simple_subtree(f->doc, node)) ||
+        s->grid || s->flex_row || s->fit_content_width ||
         s->min_content_width || s->max_content_width ||
         (s->width && ((s->width < 0 && s->width != INT_MIN) ||
                       s->width >= SB_WIDTH_CH || !safe_position)) ||
