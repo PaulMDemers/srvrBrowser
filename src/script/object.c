@@ -42,6 +42,9 @@ bool js_new_array(program *p, size_t offset, js_value *out) {
     out->object->array = true;
     return true;
 }
+bool js_is_array(js_value value) {
+    return value.kind == SB_SCRIPT_OBJECT && value.object && !value.object->host_id && value.object->array;
+}
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset) {
     if (value.kind != SB_SCRIPT_OBJECT || !value.object || !value.object->array || length > UINT32_MAX)
         return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid array literal");
@@ -304,6 +307,14 @@ bool js_read_property(program *p, const instruction *key, js_value base, js_valu
         size_t at = key->offset, length = key->name.length;
         bool is_length = js_matches(p, at, length, "length");
         if (base.kind == SB_SCRIPT_FUNCTION) {
+            if (base.function == JS_INTRINSIC_FUNCTION && base.method == JS_INTRINSIC_ARRAY &&
+                js_matches(p, at, length, "isArray")) {
+                *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
+                                  .method = JS_INTRINSIC_IS_ARRAY, .instance = JS_INTRINSIC_IS_ARRAY};
+                return true;
+            }
+            if (base.function == JS_INTRINSIC_FUNCTION)
+                return js_fail(&p->s, SB_SCRIPT_TYPE, at, "unsupported intrinsic property");
             if (base.function == SIZE_MAX || js_matches(p, at, length, "name") ||
                 js_matches(p, at, length, "prototype") || js_matches(p, at, length, "caller") ||
                 js_matches(p, at, length, "arguments"))

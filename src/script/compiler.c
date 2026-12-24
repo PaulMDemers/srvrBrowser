@@ -376,7 +376,8 @@ static bool bind_name(program *p, bool immutable, bool function, size_t *index) 
     js_token name = p->current;
     js_value ignored;
     if (name.kind != JS_NAME || restricted_name(p, name) ||
-        (!p->scope && js_builtin(p, name.offset, name.length, &ignored)))
+        (!p->scope && js_builtin(p, name.offset, name.length, &ignored) &&
+         !js_matches(p, name.offset, name.length, "Array")))
         return syntax(p, "invalid binding name");
     size_t slot = p->used, bucket = 0;
     size_t existing;

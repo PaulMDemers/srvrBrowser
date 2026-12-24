@@ -1235,12 +1235,83 @@ static void leading_default_auto(int transpose) {
     sb_view_destroy(view);
 }
 
+/* Chrome: implicit content rows resolve to 48/50.5/45.5px. */
+static void automatic_major_content_rows(int dense) {
+    char html[1300];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:10px 10px 10px;column-gap:2px;row-gap:4px;background:red}"
+        "#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;height:80px'></div>"
+        "<div id=b style='grid-row:1;grid-column:2;height:20px'></div>"
+        "<div id=c style='height:30px'></div>"
+        "<div id=d style='grid-row:span 2;grid-column:2;height:100px'></div>"
+        "<div id=e style='height:10px'></div><div id=f style='height:5px'></div></div>",
+        dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int x[] = {0,12,24,12,24,0}, y1[] = {0,0,0,52,52,107}, y2[] = {0,0,0,104,104,213};
+    const int height[] = {80,20,30,100,10,5};
+    const char *ids[] = {"a","b","c","d","e","f"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 6; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int y = z == 1 ? y1[j] : y2[j];
+            if (box->x != x[j]*z || box->y != y || box->w != 10*z || box->h != height[j]*z)
+                fprintf(stderr,"auto content %s dense%d z%d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        ids[j],dense,z,box->x,box->y,box->w,box->h,x[j]*z,y,10*z,height[j]*z);
+            assert(box->x == x[j]*z && box->y == y && box->w == 10*z && box->h == height[j]*z);
+        }
+        assert(fill(view,"g")->w == 34*z && fill(view,"g")->h == 152*z);
+    }
+    sb_view_destroy(view);
+}
+
+/* Chrome sparse rows: 43/33/28/28px; dense rows: 48/28/46px. */
+static void automatic_content_dense_holes(int dense, int fixed) {
+    char html[1100];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-columns:10px 10px 10px;%s column-gap:2px;row-gap:4px;background:red}"
+        "#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px'></div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div>"
+        "<div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", fixed ? "grid-template-rows:20px auto;" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int xs[2][5] = {{24,0,12,12,0}, {24,0,12,0,12}};
+    const int ys[2][2][5] = {{{0,47,0,47,84}, {0,0,0,52,52}},
+                           {{0,24,0,24,84}, {0,0,0,24,24}}};
+    const int heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            assert(box->x == xs[dense][j]*z && box->y == ys[fixed][dense][j]*z &&
+                   box->w == 10*z && box->h == heights[j]*z);
+        }
+        assert(fill(view,"g")->w == 34*z && fill(view,"g")->h == (dense ? 130 : 144)*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     variable_auto_flow();
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
     leading_default_auto(0);
     leading_default_auto(1);
+    automatic_major_content_rows(0);
+    automatic_major_content_rows(1);
+    for (int fixed = 0; fixed < 2; ++fixed)
+        for (int dense = 0; dense < 2; ++dense) automatic_content_dense_holes(dense, fixed);
     for (int transpose = 0; transpose < 2; ++transpose)
         for (int major = 0; major < 2; ++major) leading_boundary(transpose, major);
     for (int transpose = 0; transpose < 2; ++transpose)

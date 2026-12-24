@@ -142,9 +142,10 @@ enum {
     MARGIN_BOTTOM,
     MARGIN_LEFT,
     BOX_SIZING,
-    BORDER,
-    BORDER_STYLE,
-    BORDER_COLOR,
+    /* Each group is ordered top, right, bottom, left. */
+    BORDER, BORDER_RIGHT_WIDTH, BORDER_BOTTOM_WIDTH, BORDER_LEFT_WIDTH,
+    BORDER_STYLE, BORDER_RIGHT_STYLE, BORDER_BOTTOM_STYLE, BORDER_LEFT_STYLE,
+    BORDER_COLOR, BORDER_RIGHT_COLOR, BORDER_BOTTOM_COLOR, BORDER_LEFT_COLOR,
     DECORATION_LINE,
     DECORATION_COLOR,
     PROPERTIES,
@@ -153,6 +154,8 @@ enum {
     PADDING_SHORTHAND,
     INSET_SHORTHAND,
     BORDER_SHORTHAND,
+    BORDER_TOP, BORDER_RIGHT, BORDER_BOTTOM, BORDER_LEFT,
+    BORDER_WIDTH_ALL, BORDER_STYLE_ALL, BORDER_COLOR_ALL,
     DECORATION_SHORTHAND,
     PLACE_ITEMS,
     PLACE_SELF,
@@ -171,6 +174,7 @@ static bool spacing_property(int p) {
 }
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
 static bool text_style_property(int p) { return p == WHITESPACE || p == OVERFLOW_WRAP || p == TEXT_ALIGN || p == TEXT_ALIGN_LAST; }
+static bool box_style_property(int p) { return p == FLOAT || p == CLEAR || p == BOX_SIZING || p == OVERFLOW; }
 static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
 static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN; }
 static bool grid_track_property(int p) { return grid_template_property(p) || grid_auto_property(p); }
@@ -183,7 +187,7 @@ static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER ||
            p == ROW_GAP || p == COLUMN_GAP ||
-           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) ||
+           sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) ||
            grid_track_property(p) || grid_line_property(p) || flex_flow_property(p) || flex_size_property(p) || alignment_property(p);
 }
 enum { DISPLAY_FLEX = 3, DISPLAY_GRID = 4, DISPLAY_FLOW_ROOT = 5 };
@@ -1424,9 +1428,25 @@ static int property(const char *s) {
                  {"margin-left", MARGIN_LEFT},
                  {"box-sizing", BOX_SIZING},
                  {"border", BORDER_SHORTHAND},
-                 {"border-width", BORDER},
-                 {"border-style", BORDER_STYLE},
-                 {"border-color", BORDER_COLOR},
+                 {"border-width", BORDER_WIDTH_ALL},
+                 {"border-style", BORDER_STYLE_ALL},
+                 {"border-color", BORDER_COLOR_ALL},
+                 {"border-top", BORDER_TOP},
+                 {"border-top-width", BORDER},
+                 {"border-top-style", BORDER_STYLE},
+                 {"border-top-color", BORDER_COLOR},
+                 {"border-right", BORDER_RIGHT},
+                 {"border-right-width", BORDER_RIGHT_WIDTH},
+                 {"border-right-style", BORDER_RIGHT_STYLE},
+                 {"border-right-color", BORDER_RIGHT_COLOR},
+                 {"border-bottom", BORDER_BOTTOM},
+                 {"border-bottom-width", BORDER_BOTTOM_WIDTH},
+                 {"border-bottom-style", BORDER_BOTTOM_STYLE},
+                 {"border-bottom-color", BORDER_BOTTOM_COLOR},
+                 {"border-left", BORDER_LEFT},
+                 {"border-left-width", BORDER_LEFT_WIDTH},
+                 {"border-left-style", BORDER_LEFT_STYLE},
+                 {"border-left-color", BORDER_LEFT_COLOR},
                  {"text-decoration", DECORATION_SHORTHAND},
                  {"text-decoration-line", DECORATION_LINE},
                  {"text-decoration-color", DECORATION_COLOR}};
@@ -1772,7 +1792,33 @@ static int place_values(int shorthand, char *tokens[], int count, int values[2])
                        eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
     return value(align, tokens[0], &values[0]) && value(justify, tokens[count - 1], &values[1]);
 }
-/* Tokenize the supported shorthands before applying any component. */
+/* Validate every component before publishing any declaration. Keep
+ * independent cascade ranks for all twelve physical longhands. */
+static int border_components(sb_arena *a, decl **first, int p, char **tokens, int count, int imp) {
+    bool all = p >= BORDER_WIDTH_ALL && p <= BORDER_COLOR_ALL;
+    if (count < 1 || count > (all ? 4 : 1)) return 0;
+    int base = all ? BORDER + 4 * (p - BORDER_WIDTH_ALL) : BORDER + ((p - BORDER) / 4) * 4;
+    int values[4] = {0};
+    color_kind kinds[4] = {COLOR_EXPLICIT};
+    for (int i = 0; i < count; ++i) {
+        const char *v = tokens[i];
+        bool inherit = eq_ascii(v, "inherit");
+        if (inherit || eq_ascii(v, "initial") || eq_ascii(v, "unset")) {
+            if (count != 1) return 0;
+            if (base == BORDER_COLOR) kinds[i] = inherit ? COLOR_INHERIT : COLOR_CURRENT;
+            else values[i] = inherit ? -1 : base == BORDER ? 3 : 0;
+        } else if (base == BORDER_COLOR && eq_ascii(v, "currentcolor")) kinds[i] = COLOR_CURRENT;
+        else if (!value(base, v, &values[i])) return 0;
+    }
+    for (int i = 0; i < (all ? 4 : 1); ++i) {
+        int index = i < count ? i : count == 1 ? 0 : i == 2 ? 0 : 1;
+        int prop = all ? base + i : p;
+        if (base == BORDER_COLOR) {
+            if (set_color_declaration(a, first, prop, values[index], imp, kinds[index])) return -1;
+        } else if (set_declaration(a, first, prop, values[index], imp, NULL)) return -1;
+    }
+    return 0;
+}
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     char *tokens[7];
     int count = 0, values[4];
@@ -1793,6 +1839,8 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         if (*v)
             *v++ = 0;
     }
+    if ((p >= BORDER && p <= BORDER_LEFT_COLOR) || (p >= BORDER_WIDTH_ALL && p <= BORDER_COLOR_ALL))
+        return border_components(a, first, p, tokens, count, imp);
     if (p == FLEX_SHORTHAND) {
         if (!flex_values(tokens, count, values)) return 0;
         if (set_declaration(a, first, FLEX_GROW, values[0], imp, NULL) ||
@@ -1897,8 +1945,12 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     }
     int width = 3, style = 0, color = 0, has_width = 0, has_style = 0;
     int has_color = 0, current = 1;
-    if (count < 1 || count > 3)
-        return 0;
+    if (count < 1 || count > 3) return 0;
+    bool inherit = count == 1 && eq_ascii(tokens[0], "inherit");
+    if (inherit || (count == 1 && (eq_ascii(tokens[0], "initial") || eq_ascii(tokens[0], "unset")))) {
+        if (inherit) width = style = -1;
+        count = 0;
+    }
     for (int i = 0; i < count; ++i) {
         int n;
         if (!has_style && border_style_value(tokens[i], &n)) {
@@ -1917,11 +1969,15 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         } else
             return 0;
     }
-    if (set_declaration(a, first, BORDER, width, imp, NULL) ||
-        set_declaration(a, first, BORDER_STYLE, style, imp, NULL) ||
-        set_color_declaration(a, first, BORDER_COLOR, color, imp,
-                              current ? COLOR_CURRENT : COLOR_EXPLICIT))
-        return -1;
+    int start = p == BORDER_SHORTHAND ? 0 : p - BORDER_TOP;
+    int end = p == BORDER_SHORTHAND ? 4 : start + 1;
+    for (int side = start; side < end; ++side) {
+        if (set_declaration(a, first, BORDER + side, width, imp, NULL) ||
+            set_declaration(a, first, BORDER_STYLE + side, style, imp, NULL) ||
+            set_color_declaration(a, first, BORDER_COLOR + side, color, imp,
+                                  inherit ? COLOR_INHERIT : current ? COLOR_CURRENT : COLOR_EXPLICIT))
+            return -1;
+    }
     return 0;
 }
 /* Nonnegative absolute or percentage track size, including signed zero. */
@@ -2436,7 +2492,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 *failed = 1;
             else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
                 *failed = 1;
-            else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND || p == BORDER_SHORTHAND ||
+            else if ((p >= BORDER && p <= BORDER_LEFT_COLOR) ||
+                     (p >= BORDER_SHORTHAND && p <= BORDER_COLOR_ALL)) {
+                if (shorthand(a, &first, p, v, imp)) *failed = 1;
+            }
+            else if ((p == MARGIN_SHORTHAND || p == PADDING_SHORTHAND || p == INSET_SHORTHAND ||
                  p == DECORATION_SHORTHAND || p == PLACE_ITEMS || p == PLACE_SELF || p == PLACE_CONTENT ||
                  p == FLEX_FLOW || p == FLEX_SHORTHAND ||
                  p == OBJECT_POSITION ||
@@ -2475,7 +2535,7 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     set_declaration(a, &first, TEXT_ALIGN_LAST, last, imp, NULL))
                     *failed = 1;
             }
-            else if ((p == COLOR || p == BACKGROUND || p == BORDER_COLOR || p == DECORATION_COLOR) &&
+            else if ((p == COLOR || p == BACKGROUND || p == DECORATION_COLOR) &&
                      eq_ascii(v, "currentcolor")) {
                 if (set_color_declaration(a, &first, p, 0, imp, COLOR_CURRENT))
                     *failed = 1;
@@ -3915,6 +3975,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = d->prop == FONT_SIZE ? 16 : LINE_NORMAL;
                 else if (!value(d->prop, text, &resolved_value))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
+            } else if (box_style_property(d->prop)) {
+                if (d->prop == BOX_SIZING && expanded && eq_ascii(text, "inherit"))
+                    resolved_value = -1;
+                else if (!expanded || !value(d->prop, text, &resolved_value))
+                    resolved_value = 0;
             } else if (text_style_property(d->prop)) {
                 if (d->prop == TEXT_ALIGN_LAST && d->pending_shorthand) {
                     int align;
@@ -3943,7 +4008,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!sizing_property(d->prop) && !spacing_property(d->prop) &&
-                !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !grid_track_property(d->prop) &&
+                !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !box_style_property(d->prop) && !grid_track_property(d->prop) &&
                 !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !flex_size_property(d->prop) && !alignment_property(d->prop) &&
                 d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW && d->prop != ORDER &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
@@ -4150,8 +4215,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->max_height = resolved_value;
             break;
         case OVERFLOW:
-            s->clip_overflow = d->value < 0 ? (parent && parent->clip_overflow) : d->value != 0;
-            s->overflow_clip_only = d->value < 0 ? (parent && parent->overflow_clip_only) : d->value == 2;
+            s->clip_overflow = resolved_value < 0 ? (parent && parent->clip_overflow) : resolved_value != 0;
+            s->overflow_clip_only = resolved_value < 0 ? (parent && parent->overflow_clip_only) : resolved_value == 2;
             s->visible_overflow = !s->clip_overflow;
             break;
         case OBJECT_FIT:
@@ -4167,10 +4232,10 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->position = (sb_position)resolved_value;
             break;
         case FLOAT:
-            s->float_side = d->value < 0 ? (parent ? parent->float_side : SB_FLOAT_NONE) : (sb_float)d->value;
+            s->float_side = resolved_value < 0 ? (parent ? parent->float_side : SB_FLOAT_NONE) : (sb_float)resolved_value;
             break;
         case CLEAR:
-            s->clear_side = d->value < 0 ? (parent ? parent->clear_side : SB_FLOAT_NONE) : (sb_float)d->value;
+            s->clear_side = resolved_value < 0 ? (parent ? parent->clear_side : SB_FLOAT_NONE) : (sb_float)resolved_value;
             break;
         case INSET_TOP:
         case INSET_RIGHT:
@@ -4222,18 +4287,26 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         }
         case BOX_SIZING:
-            s->border_box = d->value != 0;
+            s->border_box = resolved_value < 0 ? (parent && parent->border_box) : resolved_value != 0;
             break;
-        case BORDER:
-            *border_width = d->value;
+        case BORDER: case BORDER_RIGHT_WIDTH: case BORDER_BOTTOM_WIDTH: case BORDER_LEFT_WIDTH: {
+            unsigned side = (unsigned)(d->prop - BORDER);
+            border_width[side] = d->value < 0 ? (parent ? sb_border_width(parent, side) : 3) : d->value;
             break;
-        case BORDER_STYLE:
-            *border_solid = d->value;
+        }
+        case BORDER_STYLE: case BORDER_RIGHT_STYLE: case BORDER_BOTTOM_STYLE: case BORDER_LEFT_STYLE: {
+            unsigned side = (unsigned)(d->prop - BORDER_STYLE);
+            border_solid[side] = d->value < 0 ? (parent && (parent->border_solid & (1u << side))) : d->value;
             break;
-        case BORDER_COLOR:
-            s->border_color = (uint32_t)d->value & UINT32_C(0xffffff);
-            s->border_transparency = (uint8_t)((uint32_t)d->value >> 24);
+        }
+        case BORDER_COLOR: case BORDER_RIGHT_COLOR: case BORDER_BOTTOM_COLOR: case BORDER_LEFT_COLOR: {
+            unsigned side = (unsigned)(d->prop - BORDER_COLOR);
+            if (d->color_kind == COLOR_INHERIT) {
+                if (!parent || (parent->border_current & (1u << side))) r->color_kind = COLOR_CURRENT;
+                else s->border_colors[side] = sb_border_paint(parent, side);
+            } else s->border_colors[side] = (uint32_t)d->value;
             break;
+        }
         case DECORATION_LINE:
             s->decoration_line = (uint8_t)d->value;
             break;
@@ -4461,7 +4534,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         sb_node *n = &doc->nodes[i];
         rank ranks[PROPERTIES] = {{0}};
         size_t order = 0;
-        int line_raw = 0, indent_raw = INDENT_INHERIT, border_width = 3, border_solid = 0;
+        int line_raw = 0, indent_raw = INDENT_INHERIT;
+        int border_width[4] = {3, 3, 3, 3}, border_solid[4] = {0};
         sb_style *s = &n->style;
         int parent_font = i ? doc->nodes[n->parent].style.font_size : 16;
         int root_font = i ? doc->nodes[0].style.font_size : 16;
@@ -4565,17 +4639,16 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, &order,
                                      parent_font, root_font, parent_color, parent_space, parent_wrap, parent,
-                                     &line_raw, &indent_raw, &border_width, &border_solid, view, budget, &custom))
+                                     &line_raw, &indent_raw, border_width, border_solid, view, budget, &custom))
                     goto done;
             }
             if (inline_decls) {
                 if (apply(s, ranks, inline_decls, INT_MAX, &order, parent_font, root_font, parent_color,
                           parent_space, parent_wrap, parent,
-                          &line_raw, &indent_raw, &border_width, &border_solid,
+                          &line_raw, &indent_raw, border_width, border_solid,
                           view, budget, &custom))
                     goto done;
             }
-            s->border = border_solid ? border_width : 0;
             if (ranks[BACKGROUND].color_kind == COLOR_INHERIT && i) {
                 const sb_style *parent = &doc->nodes[n->parent].style;
                 s->background = parent->background;
@@ -4593,10 +4666,21 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 s->background_transparency = 0;
                 s->has_background = true;
             }
-            if (!ranks[BORDER_COLOR].set || ranks[BORDER_COLOR].color_kind == COLOR_CURRENT) {
-                s->border_color = s->color;
-                s->border_transparency = 0;
+            for (unsigned side = 0; side < 4; ++side) {
+                if (border_solid[side]) {
+                    s->border_solid |= 1u << side;
+                    s->border_widths[side] = (uint16_t)border_width[side];
+                    if (border_width[side] > s->border) s->border = border_width[side];
+                }
+                if (!ranks[BORDER_COLOR + side].set || ranks[BORDER_COLOR + side].color_kind == COLOR_CURRENT) {
+                    s->border_current |= 1u << side;
+                    s->border_colors[side] = s->color;
+                }
+                if (s->border_widths[side] != s->border_widths[0] ||
+                    s->border_colors[side] != s->border_colors[0]) s->border_sides = true;
             }
+            s->border_color = s->border_colors[0] & UINT32_C(0xffffff);
+            s->border_transparency = (uint8_t)(s->border_colors[0] >> 24);
             if (line_raw)
                 computed_line(s, line_raw, i ? root_font : s->font_size);
             if (indent_raw != INDENT_INHERIT)

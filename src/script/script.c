@@ -161,7 +161,10 @@ bool js_matches(const program *p, size_t offset, size_t length, const char *name
 }
 
 bool js_builtin(const program *p, size_t offset, size_t length, js_value *value) {
-    if (js_matches(p, offset, length, "undefined"))
+    if (js_matches(p, offset, length, "Array"))
+        *value = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = JS_INTRINSIC_FUNCTION,
+                            .method = JS_INTRINSIC_ARRAY, .instance = JS_INTRINSIC_ARRAY};
+    else if (js_matches(p, offset, length, "undefined"))
         *value = (js_value){.kind = SB_SCRIPT_UNDEFINED, .number = 0};
     else if (js_matches(p, offset, length, "NaN"))
         *value = (js_value){.kind = SB_SCRIPT_NUMBER, .number = NAN};

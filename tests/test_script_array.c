@@ -9,6 +9,10 @@ static void check(const char *source) {
     assert(status==SB_SCRIPT_OK && result.kind==SB_SCRIPT_BOOLEAN && result.number==1); sb_script_result_dispose(&result);
 }
 int main(void) {
+    check("Array.isArray([]) && Array.isArray([1]) && !Array.isArray({}) && !Array.isArray(0) && !Array.isArray(null) && !Array.isArray();");
+    check("let f=Array.isArray;f([]) && !f({}) && typeof Array===\"function\" && Array.isArray===Array.isArray;");
+    check("function f(Array){return Array;} f(7)===7 && Array.isArray([]);");
+    check("let Array=3; Array===3;");
     check("let a=[];a.length===0 && a[0]===undefined;");
     check("let a=[2,3];a.length===2 && a[0]===2 && a[1]===3 && a[2]===undefined;");
     check("let a=[,4,,];a.length===3 && a[0]===undefined && a[1]===4 && a[2]===undefined;");

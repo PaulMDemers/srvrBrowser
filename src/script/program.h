@@ -71,6 +71,10 @@ typedef struct {
 
 /* Optional host hooks. The standalone library has no dependency on a
  * view or its toolkit. */
+/* Reserved internal function IDs are never emitted for script routines. */
+#define JS_INTRINSIC_FUNCTION (SIZE_MAX - 1)
+enum { JS_INTRINSIC_ARRAY = 1, JS_INTRINSIC_IS_ARRAY = 2 };
+
 typedef struct program program;
 typedef struct js_host {
     bool (*global)(program *p, const instruction *key, bool write, js_value *value, bool *found);
@@ -131,6 +135,7 @@ bool js_collect(program *p, size_t offset);
 void js_free_objects(program *p);
 bool js_new_object(program *p, size_t offset, js_value *out);
 bool js_new_array(program *p, size_t offset, js_value *out);
+bool js_is_array(js_value value);
 bool js_array_literal_length(program *p, js_value value, size_t length, size_t offset);
 bool js_error_object(program *p, sb_script_status status, const char *message,
                      size_t offset, js_value *out);

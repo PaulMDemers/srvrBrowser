@@ -58,11 +58,12 @@ static inline int64_t sb_signed_calc_exact(int value, int64_t basis, int zoom) {
 /* Flex factors are nonnegative fixed-point values with four decimals. */
 enum { SB_FLEX_ONE = 10000 };
 typedef struct {
-    sb_display display;
-    sb_float float_side, clear_side;
-    sb_justify justify_content, align_content;
-    sb_item_align align_items, align_self;
-    sb_item_align justify_items, justify_self;
+    /* Pack the bounded layout enums to keep physical border data inline. */
+    sb_display display : 3;
+    sb_float float_side : 3, clear_side : 3;
+    sb_justify justify_content : 5, align_content : 5;
+    sb_item_align align_items : 4, align_self : 4;
+    sb_item_align justify_items : 4, justify_self : 4;
     int32_t grid_columns[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
     int32_t grid_rows[SB_GRID_COLUMNS]; /* auto, fr, integer px, fractional px, or tagged percent */
     int32_t grid_column_min[SB_GRID_COLUMNS], grid_row_min[SB_GRID_COLUMNS]; /* 0 absent, zero, integer/fractional px, percent, or min-content */
@@ -91,8 +92,12 @@ typedef struct {
     int height, min_height, max_height;
     sb_fit object_fit;
     int margin[4]; /* top, right, bottom, left, with SB_MARGIN_AUTO for auto */
-    int border;
-    uint32_t border_color;
+    int border; /* Maximum width. Also the uniform width for host-constructed styles. */
+    uint32_t border_color; /* Top edge RGB, or the uniform color. */
+    uint16_t border_widths[4];
+    uint32_t border_colors[4]; /* Clockwise, high byte is transparency. */
+    uint8_t border_solid, border_current;
+    bool border_sides;
     sb_position position;
     int inset[4]; /* top, right, bottom, left in signed CSS px or hundredths of a percent */
     unsigned inset_mask; /* bit set for a specified length, clear for auto */
@@ -115,6 +120,13 @@ typedef struct {
     bool overflow_clip_only : 1; /* overflow:clip is non-scrollable, unlike hidden. */
 } sb_style;
 
+static inline int sb_border_width(const sb_style *s, unsigned side) {
+    return s->border_sides ? s->border_widths[side] : s->border;
+}
+static inline uint32_t sb_border_paint(const sb_style *s, unsigned side) {
+    return s->border_sides ? s->border_colors[side] :
+           s->border_color | (uint32_t)s->border_transparency << 24;
+}
 static inline bool sb_paints_background(const sb_style *style) {
     return style->has_background || style->gradient.count;
 }

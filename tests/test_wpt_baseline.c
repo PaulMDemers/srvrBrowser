@@ -180,7 +180,18 @@ static void two_position_stops(const pair *p, const uint32_t *ref, int height) {
         for (int x = 0; x < 100; ++x)
             assert(ref[y * WIDTH + x] == (y >= 25 && y < 75 ? 0x0000ff : 0xff0000));
 }
+static void horizontal_stops(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    assert(height > 100);
+    for (int y = 0; y <= 100; ++y)
+        for (int x = 0; x <= 100; ++x)
+            assert(ref[y * WIDTH + x] == (y == 100 || x == 100 ? 0xffffff :
+                                           x < 50 ? 0x0000ff : 0x008000));
+}
 static const pair cases[] = {
+    {"css/css-images/multiple-position-color-stop-linear.html",
+     "css/css-images/reference/100x100-blue-green.html",
+     PASS, NULL, horizontal_stops, 0, 0, 0, 0},
     {"css/css-images/multiple-position-color-stop-linear-2.html",
      "css/css-images/multiple-position-color-stop-linear-2-ref.html",
      PASS, NULL, two_position_stops, 0, 0, 0, 0},

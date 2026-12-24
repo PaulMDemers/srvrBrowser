@@ -62,6 +62,14 @@ static bool invoke(program *p, const instruction *code) {
     if (caller->depth >= p->s.limits.call_depth)
         return js_fail(&p->s, SB_SCRIPT_LIMIT, code->offset, "call depth exceeded");
 
+    if (callee.function == JS_INTRINSIC_FUNCTION) {
+        if (callee.method != JS_INTRINSIC_IS_ARRAY)
+            return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "unsupported intrinsic call");
+        bool array = code->argc && js_is_array(caller->stack[base + 1]);
+        while (caller->top > base) js_release(p, caller->stack[--caller->top]);
+        caller->stack[caller->top++] = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = array};
+        return true;
+    }
     if (callee.function == SIZE_MAX) {
         if (!p->host.call || (callee.object_receiver ? !callee.object : !callee.receiver))
             return js_raise(&p->s, SB_SCRIPT_TYPE, code->offset, "invalid method receiver");
