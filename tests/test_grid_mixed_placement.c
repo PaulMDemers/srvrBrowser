@@ -1804,14 +1804,15 @@ static void mixed_flex_min_content(int dense, int mode, int text_span, int text_
 static void mixed_min_content_boundaries(void) {
     const char *items[] = {
         "<div style='height:20px;width:50%'>WWWW</div>",
-        "<div style='height:20px;max-width:20px'>WWWW</div>",
-        "<div style='height:20px;min-width:30px'>WWWW</div>",
+        "<div style='height:20px;max-width:20%'>WWWW</div>",
+        "<div style='height:20px;min-width:30%'>WWWW</div>",
         "<div style='height:20px'><span style='font-size:20px'>WWWW</span></div>",
         "<div style='height:20px;grid-column:span 2'>WWWW</div>",
         "<div style='height:20px;grid-column:span 2;min-width:0'>WWWW</div>",
-        "<div style='height:20px;grid-column:span 2;overflow:hidden'>WWWW</div>"
+        "<div style='height:20px;grid-column:span 2;overflow:hidden'>WWWW</div>",
+        "<div style='height:20px;grid-column:span 2;overflow:hidden;min-width:120px'></div>"
     };
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         char html[1200];
         int n = snprintf(html, sizeof html,
             "<style>body{margin:0}#g{display:grid;grid-template-columns:minmax(min-content,1fr) 1fr 1fr;"
@@ -1824,6 +1825,71 @@ static void mixed_min_content_boundaries(void) {
         assert(!sb_view_set_zoom(view,200));
         sb_view_destroy(view);
     }
+}
+
+static void mixed_flex_item_limits(int dense, int content, int mode, int text_span) {
+    const char *rules[] = {"min-width:120px", "max-width:80px", "min-width:120px;max-width:80px",
+                           "min-width:120px;overflow:hidden"};
+    char html[1500];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-auto-flow:%s;grid-template-columns:%s;"
+        "column-gap:2px;row-gap:4px;font-size:10px;line-height:10px;background:red}#g>div{background:blue}</style>"
+        "<div id=g><div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;%s%s'>WWWWWWWWWWWWWWWWWWWW<span>WWWWWWWWWWWWWWWWWWWW</span></div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        dense ? "row dense" : "row", content ? "minmax(min-content,1fr) 1fr 1fr" : "1fr 1fr 1fr", rules[mode],
+        text_span ? ";grid-row:span 2" : "");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(scaled_measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n));
+    const int widths[] = {214,304,604};
+    const int first120[] = {120,120,200}, other120[] = {45,90,200};
+    const int first80[] = {80,100,200}, other80[] = {65,100,200};
+    const int first200[] = {200,200,200}, other200[] = {5,50,200};
+    const int cols[2][2][5] = {{{2,0,1,1,0}, {2,0,1,0,1}}, {{2,0,1,1,1}, {2,0,1,1,0}}};
+    const int ys[2][2][5] = {{{0,47,0,47,84}, {0,0,0,52,52}}, {{0,52,0,52,84}, {0,0,0,52,84}}};
+    const int heights[] = {80,20,30,10,60};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int v = 0; v < 3; ++v) for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100) && !sb_view_layout(view,widths[v]*z));
+        int first = mode == 1 ? first80[v] : content && (mode == 0 || mode == 3) ? first200[v] : first120[v];
+        int other = mode == 1 ? other80[v] : content && (mode == 0 || mode == 3) ? other200[v] : other120[v];
+        for (int j = 0; j < 5; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int col = cols[text_span][dense][j], x = col ? first + 2 + (col == 2 ? other + 2 : 0) : 0;
+            int w = col ? other : first;
+            if (j == 1 && mode == 1) w = 80;
+            if (j == 1 && mode == 2) w = 120;
+            if (box->x != x*z || box->y != ys[text_span][dense][j]*z || box->w != w*z)
+                fprintf(stderr,"item limits dense%d content%d mode%d v%d z%d %s %d,%d %d expected %d,%d %d\n",
+                        dense,content,mode,v,z,ids[j],box->x,box->y,box->w,x*z,ys[text_span][dense][j]*z,w*z);
+            assert(box->x == x*z && box->y == ys[text_span][dense][j]*z && box->w == w*z && box->h == heights[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void mixed_flex_empty_minimum(int content) {
+    char html[1100];
+    int n = snprintf(html,sizeof html,
+        "<style>body{margin:0}#g{display:grid;grid-template-columns:%s;column-gap:2px;row-gap:4px;"
+        "background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='grid-row:span 2;grid-column:3;height:80px'></div>"
+        "<div id=b style='height:20px;min-width:120px'></div>"
+        "<div id=c style='grid-row:1;grid-column:2;height:30px'></div>"
+        "<div id=d style='height:10px'></div><div id=e style='grid-row:span 2;height:60px'></div></div>",
+        content ? "minmax(min-content,1fr) 1fr 1fr" : "1fr 1fr 1fr");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view,html,(size_t)n));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z*100) && !sb_view_layout(view,214*z));
+        const sb_command *a = fill(view,"a"), *b = fill(view,"b"), *c = fill(view,"c");
+        assert(a->x == 169*z && a->w == 45*z && b->x == 0 && b->w == 120*z &&
+               c->x == 122*z && c->w == 45*z);
+    }
+    sb_view_destroy(view);
 }
 
 int main(void) {
@@ -1845,6 +1911,12 @@ int main(void) {
                 for (int full = 0; full < 2; ++full)
                     for (int content = 0; content < 2; ++content)
                         automatic_content_subunit(dense, released, alignment, full, content);
+    mixed_flex_empty_minimum(0);
+    mixed_flex_empty_minimum(1);
+    for (int dense = 0; dense < 2; ++dense)
+        for (int content = 0; content < 2; ++content)
+            for (int mode = 0; mode < 4; ++mode)
+                for (int span = 0; span < 2; ++span) mixed_flex_item_limits(dense, content, mode, span);
     mixed_min_content_boundaries();
     for (int dense = 0; dense < 2; ++dense)
         for (int mode = 0; mode < 4; ++mode)

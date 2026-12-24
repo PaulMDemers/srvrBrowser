@@ -3325,10 +3325,21 @@ static bool grid_mixed_flex_minimum(int value) {
  * horizontal contributions need general intrinsic sizing first. */
 static bool grid_mixed_flex_child_safe(flow *f, size_t node) {
     const sb_style *s = &f->doc->nodes[node].style;
-    if (s->grid || s->flex_row || s->width || s->max_width || s->fit_content_width ||
-        s->min_content_width || s->max_content_width || (s->min_width && s->min_width != INT_MIN) || s->border ||
+    if (s->grid || s->flex_row || s->width || s->fit_content_width ||
+        s->min_content_width || s->max_content_width || s->border ||
+        (s->min_width < 0 && s->min_width != INT_MIN) || s->min_width >= SB_WIDTH_CH ||
+        (s->max_width < 0 && s->max_width != INT_MIN) || s->max_width >= SB_WIDTH_CH ||
         s->padding[1] || s->padding[3] || s->margin[1] || s->margin[3]) return false;
     return zero_intrinsic_content(f->doc, node) || simple_intrinsic_text(f->doc, &f->doc->nodes[node]);
+}
+
+/* Text spanning flexible columns needs distribution that this path does
+ * not yet perform; explicit positive minima contribute even when empty. */
+static bool grid_spanning_flex_floor(const sb_document *doc, size_t node, bool content_minimum) {
+    const sb_style *s = &doc->nodes[node].style;
+    if (s->min_width && s->min_width != INT_MIN) return true;
+    return !zero_intrinsic_content(doc, node) &&
+           (content_minimum || (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only)));
 }
 
 enum { GRID_MIXED_MINOR = 8, GRID_MIXED_MAJOR = 256 };
@@ -3509,8 +3520,7 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             if (line_span > 1) has_partial_major_span = true;
             if (span > 1) {
                 has_auto_span = true;
-                if ((content_minimum || (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only))) &&
-                    !zero_intrinsic_content(f->doc, node))
+                if (grid_spanning_flex_floor(f->doc, node, content_minimum))
                     spanning_text_floor = true;
             }
             if (span > largest_auto_span) largest_auto_span = span;
@@ -3527,8 +3537,8 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             if (line_span > 1) has_partial_major_span = true;
             if (width > 1) {
                 has_auto_span = true;
-                if ((content_minimum || (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only))) &&
-                    !zero_intrinsic_content(f->doc, node)) spanning_text_floor = true;
+                if (grid_spanning_flex_floor(f->doc, node, content_minimum))
+                    spanning_text_floor = true;
             }
             if (x.first < x_extent.first) x_extent.first = x.first;
             if (x.limit > x_extent.limit) x_extent.limit = x.limit;
@@ -3544,8 +3554,8 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             if (major_span > 1) has_partial_major_span = true;
             if (span > 1) {
                 has_auto_span = true;
-                if ((content_minimum || (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only))) &&
-                    !zero_intrinsic_content(f->doc, node)) spanning_text_floor = true;
+                if (grid_spanning_flex_floor(f->doc, node, content_minimum))
+                    spanning_text_floor = true;
             }
             if (y.first < y_extent.first) y_extent.first = y.first;
             if (y.limit > y_extent.limit) y_extent.limit = y.limit;
@@ -3567,9 +3577,8 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
         }
         *cell = (grid_cell){.line = y.first, .slot = x.first,
                             .line_span = y.limit - y.first, .slot_span = x.limit - x.first};
-        if (x.limit > x.first + 1 &&
-            (content_minimum || (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only))) &&
-            !zero_intrinsic_content(f->doc, node)) spanning_text_floor = true;
+        if (x.limit > x.first + 1 && grid_spanning_flex_floor(f->doc, node, content_minimum))
+            spanning_text_floor = true;
         has_fixed = true;
         if (x.first < x_extent.first) x_extent.first = x.first;
         if (x.limit > x_extent.limit) x_extent.limit = x.limit;
@@ -4087,9 +4096,17 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
                                        s->grid_auto_columns, s->grid_auto_column_count) != SB_GRID_AUTO) continue;
         if (flex_min) {
             int minimum = 0, maximum = 0;
-            if (n->style.min_width != INT_MIN && (!n->style.clip_overflow || n->style.overflow_clip_only) &&
-                !zero_intrinsic_content(f->doc, i) && intrinsic_text_widths(&intrinsic, n, &minimum, &maximum))
-                return -1;
+            if (n->style.min_width) {
+                bounds limits;
+                if (width_bounds(f->layout, &n->style, 0, 0, &limits)) return -1;
+                minimum = limits.min;
+            } else if ((!n->style.clip_overflow || n->style.overflow_clip_only) &&
+                       !zero_intrinsic_content(f->doc, i)) {
+                bounds limits;
+                if (intrinsic_text_widths(&intrinsic, n, &minimum, &maximum) ||
+                    width_bounds(f->layout, &n->style, 0, 0, &limits)) return -1;
+                if (minimum > limits.max) minimum = limits.max;
+            }
             bounds *c = &axis->contributions[col];
             if (minimum > c->min) c->min = minimum;
             continue;

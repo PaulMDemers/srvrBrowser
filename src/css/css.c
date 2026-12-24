@@ -189,7 +189,7 @@ static bool border_property(int p) {
     return border_longhand(p) || (p >= BORDER_SHORTHAND && p <= BORDER_COLOR_ALL);
 }
 static bool pending_property(int p) {
-    return border_longhand(p) || p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
+    return border_longhand(p) || p == DECORATION_LINE || p == DECORATION_COLOR || p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP || p == GRID_AUTO_FLOW ||
            p == DISPLAY || p == POSITION || p == VISIBILITY || p == ORDER ||
            p == ROW_GAP || p == COLUMN_GAP ||
            sizing_property(p) || spacing_property(p) || inset_property(p) || typography_property(p) || text_style_property(p) || box_style_property(p) || object_style_property(p) ||
@@ -2028,6 +2028,56 @@ static int border_declaration(sb_arena *a, decl **first, int p, char *v, int imp
     }
     return 0;
 }
+static int decoration_values(char *tokens[], int count, int *line, int *color, color_kind *kind) {
+    int bits = 0, none = 0, has_line = 0, line_closed = 0, has_color = 0;
+    int solid = 0, automatic = 0;
+    *color = 0;
+    *kind = COLOR_CURRENT;
+    if (!count) return 0;
+    for (int i = 0; i < count; ++i) {
+        int bit = decoration_piece(tokens[i]);
+        if (bit) {
+            if (line_closed || (bit < 0 && has_line) ||
+                (bit > 0 && (none || (bits & bit)))) return 0;
+            if (bit < 0) none = 1;
+            else bits |= bit;
+            has_line = 1;
+        } else if (eq_ascii(tokens[i], "solid") && !solid) {
+            if (has_line) line_closed = 1;
+            solid = 1;
+        } else if (eq_ascii(tokens[i], "auto") && !automatic) {
+            if (has_line) line_closed = 1;
+            automatic = 1;
+        } else if (!has_color && eq_ascii(tokens[i], "currentcolor")) {
+            if (has_line) line_closed = 1;
+            has_color = 1;
+        } else if (!has_color && value(DECORATION_COLOR, tokens[i], color)) {
+            if (has_line) line_closed = 1;
+            has_color = 1;
+            *kind = COLOR_EXPLICIT;
+        } else return 0;
+    }
+    *line = bits & ~DECORATION_BLINK;
+    return 1;
+}
+static int decoration_text_value(char *text, int *line, int *color, color_kind *kind) {
+    char *tokens[7];
+    int count = 0;
+    while (*text) {
+        while (ws(*text)) ++text;
+        if (!*text) break;
+        if (count == 7) return 0;
+        tokens[count++] = text;
+        int depth = 0;
+        while (*text && (!ws(*text) || depth)) {
+            if (*text == '(') ++depth;
+            else if (*text == ')' && depth) --depth;
+            ++text;
+        }
+        if (*text) *text++ = 0;
+    }
+    return decoration_values(tokens, count, line, color, kind);
+}
 static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
     char *tokens[7];
     int count = shorthand_tokens(v, tokens, 7), values[4];
@@ -2054,34 +2104,10 @@ static int shorthand(sb_arena *a, decl **first, int p, char *v, int imp) {
         return 0;
     }
     if (p == DECORATION_SHORTHAND) {
-        int bits = 0, none = 0, has_line = 0, line_closed = 0, has_color = 0;
-        int solid = 0, automatic = 0, color = 0;
-        color_kind kind = COLOR_CURRENT;
-        if (!count) return 0;
-        for (int i = 0; i < count; ++i) {
-            int bit = decoration_piece(tokens[i]);
-            if (bit) {
-                if (line_closed || (bit < 0 && has_line) ||
-                    (bit > 0 && (none || (bits & bit)))) return 0;
-                if (bit < 0) none = 1;
-                else bits |= bit;
-                has_line = 1;
-            } else if (eq_ascii(tokens[i], "solid") && !solid) {
-                if (has_line) line_closed = 1;
-                solid = 1;
-            } else if (eq_ascii(tokens[i], "auto") && !automatic) {
-                if (has_line) line_closed = 1;
-                automatic = 1;
-            } else if (!has_color && eq_ascii(tokens[i], "currentcolor")) {
-                if (has_line) line_closed = 1;
-                has_color = 1;
-            } else if (!has_color && value(DECORATION_COLOR, tokens[i], &color)) {
-                if (has_line) line_closed = 1;
-                has_color = 1;
-                kind = COLOR_EXPLICIT;
-            } else return 0;
-        }
-        if (set_declaration(a, first, DECORATION_LINE, bits & ~DECORATION_BLINK, imp, NULL) ||
+        int line, color;
+        color_kind kind;
+        if (!decoration_values(tokens, count, &line, &color, &kind)) return 0;
+        if (set_declaration(a, first, DECORATION_LINE, line, imp, NULL) ||
             set_color_declaration(a, first, DECORATION_COLOR, color, imp, kind))
             return -1;
         return 0;
@@ -2624,6 +2650,11 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                     for (int i = 0; i < components; ++i)
                         if (set_pending(a, &first, first_property + i, imp, v, true)) { *failed = 1; break; }
                 }
+            } else if (p == DECORATION_SHORTHAND && contains_var(v)) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax && (set_pending(a, &first, DECORATION_LINE, imp, v, true) ||
+                                    set_pending(a, &first, DECORATION_COLOR, imp, v, true))) *failed = 1;
             } else if (p == TEXT_ALIGN && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
@@ -2635,6 +2666,19 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                 else if (syntax) {
                     if (set_pending(a, &first, p, imp, v, false)) *failed = 1;
                 }
+            } else if (p == DECORATION_SHORTHAND &&
+                       (eq_ascii(v, "inherit") || eq_ascii(v, "initial") || eq_ascii(v, "unset"))) {
+                bool inherit = eq_ascii(v, "inherit");
+                if (set_declaration(a, &first, DECORATION_LINE, inherit ? -1 : 0, imp, NULL) ||
+                    set_color_declaration(a, &first, DECORATION_COLOR, 0, imp,
+                                          inherit ? COLOR_INHERIT : COLOR_CURRENT)) *failed = 1;
+            } else if (p == DECORATION_LINE &&
+                       (eq_ascii(v, "inherit") || eq_ascii(v, "initial") || eq_ascii(v, "unset"))) {
+                if (set_declaration(a, &first, p, eq_ascii(v, "inherit") ? -1 : 0, imp, NULL)) *failed = 1;
+            } else if (p == DECORATION_COLOR &&
+                       (eq_ascii(v, "inherit") || eq_ascii(v, "initial") || eq_ascii(v, "unset"))) {
+                if (set_color_declaration(a, &first, p, 0, imp,
+                                          eq_ascii(v, "inherit") ? COLOR_INHERIT : COLOR_CURRENT)) *failed = 1;
             } else if (p == BACKGROUND_SHORTHAND && background_shorthand(a, &first, v, imp))
                 *failed = 1;
             else if (p == BACKGROUND_IMAGE && image_declaration(a, &first, v, imp))
@@ -4055,6 +4099,26 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     resolved_value = SB_BACKGROUND_BORDER;
                 s->background_clip = resolved_value < 0 ? (parent ? parent->background_clip : SB_BACKGROUND_BORDER)
                                                         : (sb_background_clip)resolved_value;
+            } else if (d->prop == DECORATION_LINE || d->prop == DECORATION_COLOR) {
+                int line = 0, decoration_color = 0;
+                color_kind kind = COLOR_CURRENT;
+                bool inherit = expanded && eq_ascii(text, "inherit");
+                if (inherit) {
+                    line = -1;
+                    kind = COLOR_INHERIT;
+                } else if (d->pending_shorthand) {
+                    if (expanded && !eq_ascii(text, "initial") && !eq_ascii(text, "unset") &&
+                        !decoration_text_value(text, &line, &decoration_color, &kind)) {
+                        line = 0; decoration_color = 0; kind = COLOR_CURRENT;
+                    }
+                } else if (d->prop == DECORATION_LINE) {
+                    if (expanded && !eq_ascii(text, "initial") && !eq_ascii(text, "unset"))
+                        (void)decoration_line_value(text, &line);
+                } else if (expanded && !eq_ascii(text, "initial") && !eq_ascii(text, "unset") &&
+                           !eq_ascii(text, "currentcolor") && value(DECORATION_COLOR, text, &decoration_color))
+                    kind = COLOR_EXPLICIT;
+                if (d->prop == DECORATION_LINE) resolved_value = line;
+                else { resolved_value = decoration_color; r->color_kind = kind; }
             } else if (d->prop == POSITION) {
                 if (expanded && eq_ascii(text, "inherit"))
                     resolved_value = parent ? parent->position : SB_STATIC;
@@ -4164,6 +4228,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             if (!border_longhand(d->prop) && !sizing_property(d->prop) && !spacing_property(d->prop) &&
                 !inset_property(d->prop) && !typography_property(d->prop) && !text_style_property(d->prop) && !box_style_property(d->prop) && !object_style_property(d->prop) && !grid_track_property(d->prop) &&
                 !grid_line_property(d->prop) && !flex_flow_property(d->prop) && !flex_size_property(d->prop) && !alignment_property(d->prop) &&
+                d->prop != DECORATION_LINE && d->prop != DECORATION_COLOR &&
                 d->prop != DISPLAY && d->prop != POSITION && d->prop != VISIBILITY && d->prop != GRID_AUTO_FLOW && d->prop != ORDER &&
                 d->prop != ROW_GAP && d->prop != COLUMN_GAP) continue;
         }
@@ -4462,10 +4527,13 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             break;
         }
         case DECORATION_LINE:
-            s->decoration_line = (uint8_t)d->value;
+            s->decoration_line = resolved_value < 0 ? (parent ? parent->decoration_line : 0) : (uint8_t)resolved_value;
             break;
         case DECORATION_COLOR:
-            s->decoration_color = (uint32_t)d->value;
+            if (r->color_kind == COLOR_INHERIT) {
+                if (!parent || parent->decoration_current) r->color_kind = COLOR_CURRENT;
+                else { s->decoration_color = parent->decoration_color; r->color_kind = COLOR_EXPLICIT; }
+            } else s->decoration_color = (uint32_t)resolved_value;
             break;
         }
     }
@@ -4898,7 +4966,8 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 (!strcmp(n->tag, "input") && !n->checkbox && !n->field && !n->button))
                 s->display = SB_NONE;
         }
-        if (!ranks[DECORATION_COLOR].set || ranks[DECORATION_COLOR].color_kind == COLOR_CURRENT)
+        s->decoration_current = !ranks[DECORATION_COLOR].set || ranks[DECORATION_COLOR].color_kind == COLOR_CURRENT;
+        if (s->decoration_current)
             s->decoration_color = s->color;
         if (i && s->position != SB_ABSOLUTE) {
             const sb_style *p = &doc->nodes[n->parent].style;

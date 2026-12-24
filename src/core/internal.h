@@ -151,6 +151,7 @@ typedef struct {
     bool pre : 1, nowrap : 1, pre_line : 1; /* Mutually exclusive. All clear means normal. */
     bool border_box : 1, overflow_wrap : 1, clip_overflow : 1, visible_overflow : 1, z_index_set : 1;
     bool overflow_clip_only : 1; /* overflow:clip is non-scrollable, unlike hidden. */
+    bool decoration_current : 1; /* Preserve currentColor through explicit inheritance. */
 } sb_style;
 
 static inline int sb_border_width(const sb_style *s, unsigned side) {
