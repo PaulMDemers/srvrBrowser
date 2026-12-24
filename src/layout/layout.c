@@ -3225,10 +3225,9 @@ static bool grid_auto_unit(int start, int end, unsigned negative) {
 }
 
 /* Grid 8.5, steps 1 and 4. For row flow, place unit items with both
- * axes definite before scanning for fully automatic unit items. Explicit
- * cells may overlap; an automatic item skips every occupied cell. Keep the
- * supported matrix bounded and leave mixed partial placement to the existing
- * placement paths. */
+ * axes definite before scanning auto-row items, which can have a definite
+ * column. Explicit cells may overlap; an auto-row item skips occupied cells.
+ * Keep the matrix bounded and leave other placement to existing paths. */
 static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
                             grid_range *columns, grid_range *rows, grid_cell **out) {
     enum { MIXED_COLUMNS = 8, MIXED_ROWS = 256 };
@@ -3253,6 +3252,15 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             continue;
         }
         grid_range x, y;
+        if (grid_auto_unit(s->grid_row_start, s->grid_row_end, s->grid_negative)) {
+            if (!grid_line_range(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2,
+                                 grid->grid_count, &x) || x.first < 0 ||
+                x.limit != x.first + 1 || x.limit > MIXED_COLUMNS) return 0;
+            *cell = (grid_cell){INT_MIN, x.first};
+            has_auto = true;
+            if (x.limit > x_extent.limit) x_extent.limit = x.limit;
+            continue;
+        }
         if (!grid_ranges(grid, s, &x, &y) || x.first < 0 || y.first < 0 ||
             x.limit != x.first + 1 || y.limit != y.first + 1 ||
             x.limit > MIXED_COLUMNS || y.limit > MIXED_ROWS) return 0;
@@ -3268,11 +3276,18 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
     int row = 0, col = 0;
     for (size_t i = 0; i < count; ++i) {
         if (cells[i].line != INT_MIN) continue;
+        int locked = cells[i].slot;
         if (grid->grid_dense) row = col = 0;
-        while (row < MIXED_ROWS && (occupied[row] & (1u << col))) {
-            if (++col == x_extent.limit) { col = 0; ++row; }
+        if (locked != INT_MIN) {
+            if (!grid->grid_dense && locked < col) ++row;
+            col = locked;
+            while (row < MIXED_ROWS && (occupied[row] & (1u << col))) ++row;
+        } else {
+            while (row < MIXED_ROWS && (occupied[row] & (1u << col))) {
+                if (++col == x_extent.limit) { col = 0; ++row; }
+            }
         }
-        if (row == MIXED_ROWS) return 0;
+        if (row >= MIXED_ROWS) return 0;
         cells[i] = (grid_cell){row, col};
         occupied[row] |= (unsigned char)(1u << col);
         if (row + 1 > y_extent.limit) y_extent.limit = row + 1;

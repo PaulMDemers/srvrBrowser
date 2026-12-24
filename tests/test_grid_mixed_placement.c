@@ -72,9 +72,122 @@ static void implicit_column(int patterned_rows) {
     sb_view_destroy(view);
 }
 
+static void slot_only(int dense) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "grid-auto-flow:%s;row-gap:2px;background:red}#g>div{height:10px;background:blue}</style>"
+        "<div id=g><div id=a style='grid-column:3'></div><div id=b style='grid-column:1'></div>"
+        "<div id=c></div><div id=d style='grid-column:3'></div><div id=e></div></div>",
+        dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int x[] = {20,0,10,20,0}, sparse[] = {0,12,12,12,24}, packed[] = {0,0,0,12,12};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int i = 0; i < 5; ++i) {
+            const sb_command *box = fill(view, ids[i]);
+            if (box->x != x[i] * z || box->y != (dense ? packed[i] : sparse[i]) * z)
+                fprintf(stderr,"slot %s dense %d zoom %d: %d,%d expected %d,%d\n",ids[i],dense,z,
+                        box->x,box->y,x[i] * z,(dense ? packed[i] : sparse[i]) * z);
+            assert(box->x == x[i] * z && box->y == (dense ? packed[i] : sparse[i]) * z);
+        }
+    }
+    sb_view_destroy(view);
+}
+static void line_only(int dense) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "grid-auto-flow:%s;row-gap:2px;background:red}#g>div{height:10px;background:blue}</style>"
+        "<div id=g><div id=a></div><div id=b style='grid-row:1'></div><div id=c></div>"
+        "<div id=d style='grid-row:2'></div><div id=e></div><div id=f style='grid-row:1'></div></div>",
+        dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int x[] = {20,0,10,0,20,10}, y[] = {0,0,12,12,12,0};
+    const char *ids[] = {"a","b","c","d","e","f"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int i = 0; i < 6; ++i) {
+            const sb_command *box = fill(view, ids[i]);
+            if (box->x != x[i] * z || box->y != y[i] * z)
+                fprintf(stderr,"line %s dense %d zoom %d: %d,%d expected %d,%d\n",ids[i],dense,z,
+                        box->x,box->y,x[i] * z,y[i] * z);
+            assert(box->x == x[i] * z && box->y == y[i] * z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+/* Definite cells are reserved before the remaining auto-row items run.
+ * A column-locked item can move the sparse cursor to the next row. */
+static void slot_and_definite(int dense) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "grid-auto-flow:%s;row-gap:2px;background:red}#g>div{height:10px;background:blue}</style>"
+        "<div id=g><div id=a style='grid-column:3'></div><div id=b style='grid-column:1'></div>"
+        "<div id=c></div><div id=d style='grid-row:2;grid-column:3'></div><div id=e></div></div>",
+        dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int x[] = {20,0,10,20,0}, sparse[] = {0,12,12,12,24}, packed[] = {0,0,0,12,12};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int i = 0; i < 5; ++i) {
+            const sb_command *box = fill(view, ids[i]);
+            if (box->x != x[i] * z || box->y != (dense ? packed[i] : sparse[i]) * z)
+                fprintf(stderr,"combined %s dense %d zoom %d: %d,%d expected %d,%d\n",ids[i],dense,z,
+                        box->x,box->y,x[i] * z,(dense ? packed[i] : sparse[i]) * z);
+            assert(box->x == x[i] * z && box->y == (dense ? packed[i] : sparse[i]) * z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
+static void slot_skips_reserved(int dense) {
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-template-columns:10px 10px 10px;"
+        "grid-auto-flow:%s;row-gap:2px;background:red}#g>div{height:10px;background:blue}</style>"
+        "<div id=g><div id=a style='grid-column:2'></div>"
+        "<div id=b style='grid-row:1;grid-column:2'></div>"
+        "<div id=c style='grid-row:2;grid-column:2'></div><div id=d></div>"
+        "<div id=e style='grid-column:1'></div></div>", dense ? "row dense" : "row");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int x_sparse[] = {10,10,10,20,0}, y_sparse[] = {24,0,12,24,36};
+    const int x_dense[] = {10,10,10,0,0}, y_dense[] = {24,0,12,0,12};
+    const char *ids[] = {"a","b","c","d","e"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int i = 0; i < 5; ++i) {
+            const sb_command *box = fill(view, ids[i]);
+            int x = dense ? x_dense[i] : x_sparse[i], y = dense ? y_dense[i] : y_sparse[i];
+            assert(box->x == x * z && box->y == y * z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    slot_skips_reserved(0);
+    slot_skips_reserved(1);
+    slot_and_definite(0);
+    slot_and_definite(1);
+    slot_only(0);
+    slot_only(1);
+    line_only(0);
+    line_only(1);
     implicit_column(0);
     implicit_column(1);
     puts("mixed explicit and automatic grid placement passed"); return 0;
