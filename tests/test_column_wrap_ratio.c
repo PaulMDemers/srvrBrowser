@@ -912,6 +912,53 @@ static int run_inline_overflow_overlap(int clipped, int zoom, int density) {
     free(pixels);sb_view_destroy(view);return errors!=0;
 }
 
+static int run_flex_item_overflow(int mode, int zoom, int density) {
+    const int parent_w[]={100,100,100,100,100,75,100,100};
+    const int parent_h[]={50,50,50,50,50,50,50,100};
+    const int link_w[]={100,100,100,50,50,75,50,50};
+    const int link_h[]={10,10,10,10,10,10,10,50};
+    const char *display=mode==2 ? "inline-flex" : "flex";
+    const char *direction=mode==1 || mode==4 || mode==7 ? "column" : "row";
+    const char *item_overflow=mode==3 ? "overflow:hidden;" : mode==4 ? "overflow:clip;" : "";
+    char html[1024];
+    snprintf(html,sizeof html,"<!doctype html><style>body{margin:0;background:white}"
+        "#g{display:%s;vertical-align:top;flex-direction:%s;width:%dpx;height:%dpx;"
+        "align-items:flex-start;background:red;%s}.item{width:50px;height:50px;flex:none;"
+        "background:green;%s}a{display:block;width:%d%%;height:%dpx;background:blue}"
+        ".next{width:50px;height:50px;flex:none;background:yellow}</style>"
+        "<div id=g><div class=item><a href=target></a></div>%s</div>",
+        display,direction,parent_w[mode],parent_h[mode],mode==5 ? "overflow:hidden;" : "",
+        item_overflow,mode==7 ? 100 : 200,mode==7 ? 80 : 10,mode>=6 ? "<div class=next></div>" : "");
+    sb_view *view=sb_srvrui_create(NULL);
+    if(!view || sb_view_load_html(view,html,strlen(html)) || sb_view_set_zoom(view,zoom*100) ||
+       sb_view_layout(view,120*zoom)){if(view)sb_view_destroy(view);return 1;}
+    int width=120*zoom,height=105*zoom,stride=width*density+3;
+    size_t count=(size_t)stride*height*density;
+    uint32_t *pixels=malloc(count*sizeof *pixels);if(!pixels){sb_view_destroy(view);return 1;}
+    for(size_t i=0;i<count;i++)pixels[i]=0xaaaaaaaa;
+    struct desk_canvas canvas;
+    if(desk_canvas_init_scaled(&canvas,pixels,width,height,stride,density) ||
+       sb_srvrui_paint(view,&canvas,(struct desk_rect){0,0,width,height},0)){
+        free(pixels);sb_view_destroy(view);return 1;
+    }
+    size_t errors=0;
+    for(int y=0;y<height*density;y++)for(int x=0;x<stride;x++){
+        int dx=x/density/zoom,dy=y/density/zoom;
+        int linked=dx<link_w[mode] && dy<link_h[mode];
+        int sibling=mode==6 ? dx>=50 && dx<100 && dy<50 :
+                    mode==7 && dx<50 && dy>=50 && dy<100;
+        uint32_t expected=x>=width*density ? 0xaaaaaaaa : linked ? 0x0000ff :
+            sibling ? 0xffff00 : dx<50 && dy<50 ? 0x008000 :
+            dx<parent_w[mode] && dy<parent_h[mode] ? 0xff0000 : 0xffffff;
+        if(pixels[(size_t)y*stride+x]!=expected)errors++;
+        if(density==1 && x<width){size_t hit=sb_view_link_at(view,x,y);
+            if(linked ? (!hit || strcmp(sb_view_link_href(view,hit),"target")) : hit!=0)errors++;
+        }
+    }
+    printf("flex-item-overflow mode=%d zoom=%d density=%d %s errors=%zu\n",mode,zoom,density,errors ? "FAIL" : "PASS",errors);
+    free(pixels);sb_view_destroy(view);return errors!=0;
+}
+
 static int run_content_basis_ratio(int mode, int zoom, int density) {
     const char *align[] = {"flex-start", "center", "flex-end", "stretch", "stretch", "stretch"};
     const char *item[] = {
@@ -1115,6 +1162,7 @@ int main(void) {
         for(int mode=0;mode<4;mode++)failures+=run_auto_min_edges(mode,zoom,density);
         for(int mode=0;mode<7;mode++)failures+=run_indefinite_nested(mode,zoom,density);
         for(int mode=0;mode<2;mode++)failures+=run_inline_overflow_overlap(mode,zoom,density);
+        for(int mode=0;mode<8;mode++)failures+=run_flex_item_overflow(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_nested_intrinsic_width(mode,zoom,density);
         for(int mode=0;mode<2;mode++)failures+=run_collapsed_nested_width(mode,zoom,density);
         for(int mode=0;mode<3;mode++)failures+=run_cyclic_percent_child(mode,zoom,density);

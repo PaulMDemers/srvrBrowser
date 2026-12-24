@@ -5978,9 +5978,12 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
                               doc->nodes[parent->block].style.display == SB_INLINE_BLOCK &&
                               doc->nodes[parent->block].style.flex_row &&
                               doc->nodes[parent->block].style.flex_column;
+    bool direct_flex_item = parent && doc->nodes[node].parent == parent->block &&
+                            doc->nodes[parent->block].style.flex_row &&
+                            style->position == SB_STATIC && !style->z_index_set;
     l->commands[clip].overflow_visible = !style->clip_overflow &&
         (document_box || style->visible_overflow || style->flex_row || style->grid ||
-         style->display == SB_INLINE_BLOCK || inline_column_item);
+         style->display == SB_INLINE_BLOCK || inline_column_item || direct_flex_item);
     l->commands[clip].clip_inset = style->clip_overflow ? border[0] : border[0] + padding[0];
     if (add(l, box_x, border[3], &f.padding_x) || add(l, box_y, border[0], &f.padding_y) ||
         add(l, inner_width, padding_width, &f.padding_width)) return -1;
