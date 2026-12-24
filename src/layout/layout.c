@@ -3224,6 +3224,66 @@ static bool grid_auto_unit(int start, int end, unsigned negative) {
     return !(negative & 3) && (start == 0 || start == -1) && (end == 0 || end == -1);
 }
 
+/* Grid 8.5, steps 1 and 4. For row flow, place unit items with both
+ * axes definite before scanning for fully automatic unit items. Explicit
+ * cells may overlap; an automatic item skips every occupied cell. Keep the
+ * supported matrix bounded and leave mixed partial placement to the existing
+ * placement paths. */
+static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
+                            grid_range *columns, grid_range *rows, grid_cell **out) {
+    enum { MIXED_COLUMNS = 8, MIXED_ROWS = 256 };
+    const sb_style *grid = &container->style;
+    if (grid->grid_column_flow || !grid->grid_count || columns->first < 0 || rows->first < 0 ||
+        columns->limit > MIXED_COLUMNS || rows->limit > MIXED_ROWS ||
+        count > MIXED_COLUMNS * MIXED_ROWS || count > SIZE_MAX / sizeof(grid_cell)) return 0;
+    grid_cell *cells = sb_alloc(&f->layout->arena, count * sizeof(*cells));
+    if (!cells) return -1;
+    grid_range x_extent = *columns, y_extent = *rows;
+    bool has_auto = false, has_fixed = false;
+    size_t ordinal = 0;
+    for (size_t pos = first_item(f, container); pos; pos = next_item(f, pos)) {
+        const sb_node *n = &f->doc->nodes[item_node(f, pos)];
+        const sb_style *s = &n->style;
+        if (!n->tag || s->display == SB_NONE || s->position == SB_ABSOLUTE) continue;
+        grid_cell *cell = &cells[ordinal++];
+        if (grid_auto_unit(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2) &&
+            grid_auto_unit(s->grid_row_start, s->grid_row_end, s->grid_negative)) {
+            *cell = (grid_cell){INT_MIN, INT_MIN};
+            has_auto = true;
+            continue;
+        }
+        grid_range x, y;
+        if (!grid_ranges(grid, s, &x, &y) || x.first < 0 || y.first < 0 ||
+            x.limit != x.first + 1 || y.limit != y.first + 1 ||
+            x.limit > MIXED_COLUMNS || y.limit > MIXED_ROWS) return 0;
+        *cell = (grid_cell){y.first, x.first};
+        has_fixed = true;
+        if (x.limit > x_extent.limit) x_extent.limit = x.limit;
+        if (y.limit > y_extent.limit) y_extent.limit = y.limit;
+    }
+    if (!has_auto || !has_fixed || !x_extent.limit) return 0;
+    unsigned char occupied[MIXED_ROWS] = {0};
+    for (size_t i = 0; i < count; ++i)
+        if (cells[i].line != INT_MIN) occupied[cells[i].line] |= (unsigned char)(1u << cells[i].slot);
+    int row = 0, col = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (cells[i].line != INT_MIN) continue;
+        if (grid->grid_dense) row = col = 0;
+        while (row < MIXED_ROWS && (occupied[row] & (1u << col))) {
+            if (++col == x_extent.limit) { col = 0; ++row; }
+        }
+        if (row == MIXED_ROWS) return 0;
+        cells[i] = (grid_cell){row, col};
+        occupied[row] |= (unsigned char)(1u << col);
+        if (row + 1 > y_extent.limit) y_extent.limit = row + 1;
+        if (++col == x_extent.limit) { col = 0; ++row; }
+    }
+    *columns = x_extent;
+    *rows = y_extent;
+    *out = cells;
+    return 1;
+}
+
 /* Grid 8.5, step 4. All lines are automatic, but a unit item may
  * specify its slot (a column in row flow). Find both implicit edges
  * before placing anything. Sparse placement only moves forward. In
@@ -3626,7 +3686,8 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
         }
     }
     if (!numbered && has_lines) {
-        int locked = grid_locked_cells(f, container, children_count, &placed_columns, &placed_rows, &cells);
+        int locked = grid_mixed_cells(f, container, children_count, &placed_columns, &placed_rows, &cells);
+        if (!locked) locked = grid_locked_cells(f, container, children_count, &placed_columns, &placed_rows, &cells);
         if (locked < 0) return -1;
         numbered = locked != 0;
     }

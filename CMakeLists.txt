@@ -219,6 +219,7 @@ if(BUILD_TESTING)
     browser_test(grid_span_contribution srvr_browser_core)
     browser_test(grid_row_span srvr_browser_core)
     browser_test(grid_implicit_rows srvr_browser_core)
+    browser_test(grid_mixed_placement srvr_browser_core)
     browser_test(wpt_grid_growth srvr_browser_core
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wpt/css/css-grid/layout-algorithm/grid-spanning-items-unspanned-track-growth-limit-001.html")
     browser_test(wpt_grid_spans srvr_browser_core
