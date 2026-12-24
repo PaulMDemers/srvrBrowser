@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,11 +81,22 @@ int main(int argc, char **argv) {
     assert(render_run(argv[1], html, length, 3, 320, 240, 0, 0, &frame) == RENDER_INVALID);
     assert(render_run("relative", html, length, 3, 320, 240, 0, 1000, &frame) == RENDER_INVALID);
     unchanged(&frame, &before, snapshot);
+    errno = 0;
+    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
     assert(render_run("/", html, length, 3, 320, 240, 0, 1000, &frame) == RENDER_FAILED);
     unchanged(&frame, &before, snapshot);
     assert(descriptors() == baseline);
+    /* Darwin may briefly report a child while a failed spawn is reaped. */
     errno = 0;
-    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+    pid_t state = waitpid(-1, NULL, WNOHANG);
+    for (int i = 0; state == 0 && i < 50; ++i) {
+        int slept;
+        do slept = poll(NULL, 0, 1); while (slept < 0 && errno == EINTR);
+        assert(slept == 0);
+        errno = 0;
+        state = waitpid(-1, NULL, WNOHANG);
+    }
+    assert(state == -1 && errno == ECHILD);
     const char *bad[] = {"exit", "stale", "oversize", "truncated-header", "truncated-body", "trailing", "nonzero", "bad-pixel"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         assert(render_run(argv[2], bad[i], strlen(bad[i]), 10 + (uint32_t)i, 320, 240, 0, 10000, &frame) == RENDER_FAILED);
