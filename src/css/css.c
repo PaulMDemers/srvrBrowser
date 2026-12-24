@@ -1408,7 +1408,7 @@ static int set_declaration_kind(sb_arena *a, decl **first, int p, int n, int imp
     (*slot)->value = n;
     (*slot)->important = imp;
     (*slot)->color_kind = kind;
-    if (p == COLOR) (*slot)->pending = NULL;
+    if (p == COLOR || p == BACKGROUND) (*slot)->pending = NULL;
     if (tracks) {
         if (!(*slot)->tracks) {
             (*slot)->tracks = sb_alloc(a, 2 * SB_GRID_COLUMNS * sizeof(*tracks));
@@ -2106,14 +2106,14 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
-            } else if (p == COLOR && contains_var(v)) {
+            } else if ((p == COLOR || p == BACKGROUND) && contains_var(v)) {
                 int syntax = custom_syntax(a, v);
                 if (syntax < 0) *failed = 1;
                 else if (syntax) {
-                    if (set_declaration(a, &first, COLOR, 0, imp, NULL)) *failed = 1;
+                    if (set_declaration(a, &first, p, 0, imp, NULL)) *failed = 1;
                     else {
                         decl *d = first;
-                        while (d && d->prop != COLOR) d = d->next;
+                        while (d && d->prop != p) d = d->next;
                         if (d && d->important <= imp) d->pending = v;
                     }
                 }
@@ -3242,7 +3242,7 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 }
 
 /* Custom properties are computed per element and live only in this restyle's
- * scratch arena. The first supported consumer is the color longhand. */
+ * scratch arena. Color and background-color longhands support substitution. */
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity;
@@ -3465,18 +3465,31 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
         r->specificity = specificity;
         r->order = o;
         r->color_kind = d->color_kind;
-        if (d->prop == COLOR && d->pending) {
+        if ((d->prop == COLOR || d->prop == BACKGROUND) && d->pending) {
             char buffer[CUSTOM_TEXT + 1]; size_t used = 0;
             int expanded = custom_expand(custom, d->pending, d->pending + strlen(d->pending), buffer, &used, 0);
             if (expanded < 0) return -1;
             buffer[used] = 0;
             char *text = trim(buffer);
             int color;
-            if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset") || eq_ascii(text, "currentcolor"))
-                s->color = parent_color;
-            else if (eq_ascii(text, "initial")) s->color = 0;
-            else if (value(COLOR, text, &color)) s->color = (uint32_t)color;
-            else s->color = parent_color;
+            if (d->prop == COLOR) {
+                if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset") || eq_ascii(text, "currentcolor"))
+                    s->color = parent_color;
+                else if (eq_ascii(text, "initial")) s->color = 0;
+                else if (value(COLOR, text, &color)) s->color = (uint32_t)color;
+                else s->color = parent_color;
+            } else {
+                r->color_kind = COLOR_EXPLICIT;
+                if (expanded && eq_ascii(text, "inherit")) r->color_kind = COLOR_INHERIT;
+                else if (expanded && eq_ascii(text, "currentcolor")) r->color_kind = COLOR_CURRENT;
+                else if (!expanded || eq_ascii(text, "initial") || eq_ascii(text, "unset") ||
+                         !value(BACKGROUND, text, &color)) color = paint_color_value(0, 255);
+                if (r->color_kind == COLOR_EXPLICIT) {
+                    s->background = (uint32_t)color & UINT32_C(0xffffff);
+                    s->background_transparency = (uint8_t)((uint32_t)color >> 24);
+                    s->has_background = s->background_transparency != 255;
+                }
+            }
             continue;
         }
         if (d->prop >= GRID_ROW_START && d->prop <= GRID_COLUMN_END) {
@@ -3947,7 +3960,9 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     bool uses_custom = false;
     for (r = rules; r && !uses_custom; r = r->next)
         for (decl *d = r->decls; d; d = d->next)
-            if (d->prop == -1 || (d->prop == COLOR && d->pending)) { uses_custom = true; break; }
+            if (d->prop == -1 || ((d->prop == COLOR || d->prop == BACKGROUND) && d->pending)) {
+                uses_custom = true; break;
+            }
     for (i = 0; i < doc->count && !uses_custom; ++i)
         if (doc->nodes[i].inline_css && (strstr(doc->nodes[i].inline_css, "--") ||
             contains_var(doc->nodes[i].inline_css))) uses_custom = true;
