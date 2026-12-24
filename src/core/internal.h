@@ -58,6 +58,22 @@ static inline int64_t sb_signed_calc_exact(int value, int64_t basis, int zoom) {
 }
 /* Flex factors are nonnegative fixed-point values with four decimals. */
 enum { SB_FLEX_ONE = 10000 };
+/* Tagged object-position length: a left/top or right/bottom origin plus
+ * signed hundredths of a CSS pixel. Plain values remain percentage offsets. */
+enum { SB_OBJECT_LENGTH_BASE = 0x20000000, SB_OBJECT_LENGTH_LIMIT = 3276700,
+       SB_OBJECT_LENGTH_STRIDE = 2 * SB_OBJECT_LENGTH_LIMIT + 1 };
+static inline bool sb_object_is_length(int value) {
+    return value >= SB_OBJECT_LENGTH_BASE && value < SB_OBJECT_LENGTH_BASE + 2 * SB_OBJECT_LENGTH_STRIDE;
+}
+static inline int sb_object_length(int pixels, bool far_edge) {
+    return SB_OBJECT_LENGTH_BASE + (far_edge ? SB_OBJECT_LENGTH_STRIDE : 0) + pixels + SB_OBJECT_LENGTH_LIMIT;
+}
+static inline int sb_object_length_pixels(int value) {
+    return (value - SB_OBJECT_LENGTH_BASE) % SB_OBJECT_LENGTH_STRIDE - SB_OBJECT_LENGTH_LIMIT;
+}
+static inline bool sb_object_length_far(int value) {
+    return value - SB_OBJECT_LENGTH_BASE >= SB_OBJECT_LENGTH_STRIDE;
+}
 typedef struct {
     /* Pack the bounded layout enums to keep physical border data inline. */
     sb_display display : 3;

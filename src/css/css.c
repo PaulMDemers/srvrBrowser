@@ -1825,7 +1825,7 @@ static int place_values(int shorthand, char *tokens[], int count, int values[2])
                        eq_ascii(tokens[1], "initial") || eq_ascii(tokens[1], "unset"))) return 0;
     return value(align, tokens[0], &values[0]) && value(justify, tokens[count - 1], &values[1]);
 }
-enum { OBJECT_HORIZONTAL = 1, OBJECT_VERTICAL, OBJECT_CENTER, OBJECT_PERCENT };
+enum { OBJECT_HORIZONTAL = 1, OBJECT_VERTICAL, OBJECT_CENTER, OBJECT_PERCENT, OBJECT_LENGTH };
 static int object_position_part(const char *part, int *value) {
     if (eq_ascii(part, "left")) { *value = -5000; return OBJECT_HORIZONTAL; }
     if (eq_ascii(part, "right")) { *value = 5000; return OBJECT_HORIZONTAL; }
@@ -1835,9 +1835,25 @@ static int object_position_part(const char *part, int *value) {
     bool negative = *part == '-';
     if (*part == '+' || *part == '-') ++part;
     int n;
-    if (!percentage_hundredths(part, &n)) return 0;
-    *value = (negative ? -n : n) - 5000;
-    return OBJECT_PERCENT;
+    if (percentage_hundredths(part, &n)) {
+        *value = (negative ? -n : n) - 5000;
+        return OBJECT_PERCENT;
+    }
+    if (absolute_value(part, 0, 32767, 100, &n)) {
+        *value = sb_object_length(negative ? -n : n, false);
+        return OBJECT_LENGTH;
+    }
+    /* Unitless zero is a valid length; reject nonzero unitless numbers. */
+    const char *p = part;
+    bool digit = false, decimal = false;
+    while (*p == '0' || (!decimal && *p == '.')) {
+        if (*p == '.') { decimal = true; if (p[1] != '0') return 0; }
+        else digit = true;
+        ++p;
+    }
+    if (!digit || *p) return 0;
+    *value = sb_object_length(0, false);
+    return OBJECT_LENGTH;
 }
 static int object_position_values(char *tokens[], int count, int values[2]) {
     int parts[4], kinds[4];
@@ -1850,16 +1866,21 @@ static int object_position_values(char *tokens[], int count, int values[2]) {
         return 1;
     }
     if (count == 4) {
-        if (kinds[1] != OBJECT_PERCENT || kinds[3] != OBJECT_PERCENT ||
+        if ((kinds[1] != OBJECT_PERCENT && kinds[1] != OBJECT_LENGTH) ||
+            (kinds[3] != OBJECT_PERCENT && kinds[3] != OBJECT_LENGTH) ||
             !((kinds[0] == OBJECT_HORIZONTAL && kinds[2] == OBJECT_VERTICAL) ||
               (kinds[0] == OBJECT_VERTICAL && kinds[2] == OBJECT_HORIZONTAL))) return 0;
         for (int i = 0; i < 4; i += 2) {
             int axis = kinds[i] == OBJECT_VERTICAL;
-            values[axis] = parts[i] < 0 ? parts[i + 1] : -parts[i + 1];
+            if (kinds[i + 1] == OBJECT_LENGTH) {
+                int pixels = sb_object_length_pixels(parts[i + 1]);
+                values[axis] = sb_object_length(parts[i] < 0 ? pixels : -pixels, parts[i] > 0);
+            } else values[axis] = parts[i] < 0 ? parts[i + 1] : -parts[i + 1];
         }
         return 1;
     }
     if (kinds[0] != OBJECT_PERCENT && kinds[1] != OBJECT_PERCENT &&
+        kinds[0] != OBJECT_LENGTH && kinds[1] != OBJECT_LENGTH &&
         (kinds[0] == OBJECT_VERTICAL || kinds[1] == OBJECT_HORIZONTAL)) {
         int temp = kinds[0]; kinds[0] = kinds[1]; kinds[1] = temp;
         temp = parts[0]; parts[0] = parts[1]; parts[1] = temp;

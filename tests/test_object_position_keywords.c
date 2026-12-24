@@ -67,7 +67,7 @@ int main(void) {
     };
     static const char *invalid[] = {"top 25%", "25% left", "left right", "top bottom",
         "right 25% bottom", "left top 25%", "left 0% right 0%", "left 1001%",
-        "left 10px", "right left 20% 30%", "garbage"};
+        "left 10em", "right left 20% 30%", "garbage"};
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i)
         check(cases[i].value, 1, cases[i].x, cases[i].y);
     for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i)

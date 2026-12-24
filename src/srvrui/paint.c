@@ -41,7 +41,12 @@ typedef struct {
     bool empty;
 } sample_map;
 
-static sample_map map_axis(int box, int source, int numerator, int denominator, int position) {
+static sample_map map_axis(int box, int source, int numerator, int denominator, int position, int zoom) {
+    int pixels = 0;
+    if (sb_object_is_length(position)) {
+        pixels = sb_object_length_pixels(position);
+        position = sb_object_length_far(position) ? 5000 : -5000;
+    }
     int64_t span = (int64_t)source * numerator;
     int64_t extra = span - (int64_t)box * denominator;
     int percentage = 5000 + position;
@@ -51,7 +56,7 @@ static sample_map map_axis(int box, int source, int numerator, int denominator, 
     if (absolute_p && absolute_q > INT64_MAX / absolute_p)
         return (sample_map){.empty = true};
     int64_t bias = quotient * percentage;
-    int64_t tail = (extra % 5000) * percentage;
+    int64_t tail = (extra % 5000) * percentage - (int64_t)pixels * zoom * denominator;
     /* Coordinates are doubled so the first sample falls at 0.5px.
      * Round toward -infinity even when the image is smaller than the box. */
     int64_t remainder = (tail - (tail < 0 ? 4999 : 0)) / 5000;
@@ -94,8 +99,8 @@ static void draw_image(struct desk_canvas *canvas, const sb_node *node, struct d
             dx = dy;
         }
     }
-    sample_map mx = map_axis(box.w, w, nx, dx, node->style.object_x);
-    sample_map my = map_axis(box.h, h, ny, dy, node->style.object_y);
+    sample_map mx = map_axis(box.w, w, nx, dx, node->style.object_x, zoom);
+    sample_map my = map_axis(box.h, h, ny, dy, node->style.object_y, zoom);
     int x0 = visible.x - box.x, y0 = visible.y - box.y;
     for (int row = 0; row < visible.h; row++) {
         int y = y0 + row, sy = sample_axis(my, y);
