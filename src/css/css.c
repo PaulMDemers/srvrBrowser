@@ -1135,7 +1135,15 @@ static int value(int prop, const char *s, int *out) {
         else if (eq_ascii(s, "bottom")) *out = SB_VALIGN_BOTTOM;
         else if (eq_ascii(s, "text-top")) *out = SB_VALIGN_TEXT_TOP;
         else if (eq_ascii(s, "text-bottom")) *out = SB_VALIGN_TEXT_BOTTOM;
-        else return 0;
+        else {
+            int sign = *s == '-' ? -1 : 1, amount;
+            if (*s == '-' || *s == '+') ++s;
+            if (*s == '-' || *s == '+' || !line_value(s, &amount)) return 0;
+            int unit = amount & LINE_UNIT_MASK, fixed = amount & LINE_VALUE_MASK;
+            if (unit == LINE_NUMBER && !fixed) *out = SB_VALIGN_BASELINE;
+            else if (unit < LINE_PX || (fixed + 5) / 10 > 524287) return 0;
+            else *out = sign * amount;
+        }
         return 1;
     }
     if (prop == TEXT_ALIGN_LAST) {
@@ -5078,10 +5086,20 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
             s->text_align = resolved_value == ALIGN_INHERIT ? (parent ? parent->text_align : SB_ALIGN_LEFT)
                                                     : (sb_text_align)resolved_value;
             break;
-        case VERTICAL_ALIGN:
-            s->vertical_align = resolved_value < 0 ? (parent ? parent->vertical_align : SB_VALIGN_BASELINE)
-                                                  : (sb_vertical_align)resolved_value;
+        case VERTICAL_ALIGN: {
+            int magnitude = resolved_value < 0 ? -resolved_value : resolved_value;
+            if (resolved_value == -1) {
+                unsigned inherited = parent ? parent->vertical_align : SB_VALIGN_BASELINE;
+                s->vertical_align = inherited < SB_VALIGN_PX ? inherited : SB_VALIGN_INHERIT;
+            } else if (magnitude >= LINE_PX) {
+                int unit = magnitude & LINE_UNIT_MASK;
+                s->vertical_align = unit == LINE_PX ? SB_VALIGN_PX : unit == LINE_PERCENT ? SB_VALIGN_PERCENT :
+                                    unit == LINE_EM ? SB_VALIGN_EM : SB_VALIGN_REM;
+                int hundredths = ((magnitude & LINE_VALUE_MASK) + 5) / 10;
+                s->vertical_shift = resolved_value < 0 ? -hundredths : hundredths;
+            } else s->vertical_align = (unsigned)resolved_value;
             break;
+        }
         case TEXT_ALIGN_LAST:
             s->text_align_last = resolved_value < 0 ? (parent ? parent->text_align_last : SB_ALIGN_AUTO)
                                              : (sb_text_align)resolved_value;

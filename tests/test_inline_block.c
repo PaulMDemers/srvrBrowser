@@ -167,7 +167,45 @@ static void alignment(void) {
     sb_view_destroy(v);
 }
 
+/* Parent baseline is 23px into the 40px line. Offsets use each box's
+ * line height, except an inherited offset still refers to the parent. */
+static void shifts(void) {
+    const char html[] =
+        "<style>body{margin:0;font-size:10px;line-height:40px;vertical-align:10%}"
+        "a{display:inline-block;width:6px;height:4px;line-height:20px}"
+        "#px{vertical-align:4px;vertical-align:5;vertical-align:normal}"
+        "#em{vertical-align:-.5em}#rem{vertical-align:0.25rem}"
+        "#percent{vertical-align:var(--step,20%)}.lower{--step:-25%}.bad{--step:broken}"
+        "#inherit{vertical-align:inherit}#zero{vertical-align:top;vertical-align:0}"
+        "#text{height:auto;vertical-align:25%;line-height:12px}"
+        "</style>X<a href=a id=px></a><a href=b id=em></a><a href=c id=rem></a>"
+        "<a href=d id=percent></a><a href=e id=inherit></a><a href=f id=zero></a>"
+        "<a href=g id=text>q</a>";
+    sb_view *v = sb_view_create(measure,NULL,NULL);
+    assert(v && !sb_view_load_html(v,html,strlen(html)) && !sb_view_layout(v,60));
+    const char *classes[] = {"","lower","bad",""};
+    const char *ids[] = {"px","em","rem","percent","inherit","zero","text"};
+    for (int i = 0; i < 4; ++i) {
+        if (i) assert(!sb_document_update(v,find_node(v,"percent"),classes[i],NULL));
+        const int shifts[] = {4,-5,4,i == 1 ? -5 : i == 2 ? 0 : 4,4,0,3};
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v,z*100) && !sb_view_layout(v,z*60));
+            assert(word(v,"X")->y == 15*z && word(v,"q")->y == 12*z);
+            for (int j = 0; j < 7; ++j) {
+                size_t link = find_node(v,ids[j]);
+                int top = 23 - (j == 6 ? 9 : 4) - shifts[j], height = j == 6 ? 12 : 4;
+                for (int y = 0; y < 40*z; ++y) {
+                    size_t expected = y >= top*z && y < (top+height)*z ? link : 0;
+                    assert(sb_view_link_at(v,(5+j*6)*z,y) == expected);
+                }
+            }
+        }
+    }
+    sb_view_destroy(v);
+}
+
 int main(void) {
+    shifts();
     alignment();
     text_box();
     shrink();

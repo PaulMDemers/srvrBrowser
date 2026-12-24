@@ -689,6 +689,31 @@ static int new_fragment(flow *f, size_t node, const char *text, size_t len,
     *out = p;
     return 0;
 }
+/* Inherited offsets use the declaring element's computed length, including
+ * its own line height for percentages. Font measurements are already zoomed. */
+static int vertical_offset(flow *f, const sb_node *n, int *shift) {
+    while (n->style.vertical_align == SB_VALIGN_INHERIT && n != f->doc->nodes)
+        n = &f->doc->nodes[n->parent];
+    const sb_style *s = &n->style;
+    int64_t basis, divisor;
+    if (s->vertical_align == SB_VALIGN_PERCENT) {
+        sb_metrics font;
+        int above, below;
+        if (measure(f->layout, s->font_size, "", &font) ||
+            line_extents(f->layout, s, &font, &above, &below)) return -1;
+        basis = (int64_t)above + below;
+        divisor = 10000;
+    } else if (s->vertical_align == SB_VALIGN_EM || s->vertical_align == SB_VALIGN_REM) {
+        int font = s->vertical_align == SB_VALIGN_EM ? s->font_size : f->doc->nodes[0].style.font_size;
+        basis = sb_scaled(f->layout, font);
+        divisor = 100;
+    } else {
+        basis = f->layout->zoom ? f->layout->zoom : 100;
+        divisor = 10000;
+    }
+    int64_t scaled = basis * s->vertical_shift;
+    return signed_coordinate(f->layout, (scaled + (scaled < 0 ? -divisor/2 : divisor/2)) / divisor, shift);
+}
 static int append_line(flow *f, fragment *p) {
     p->x = f->line_width;
     if (add(f->layout, f->line_width, p->metrics.width, &f->line_width)) return -1;
@@ -705,6 +730,13 @@ static int append_line(flow *f, fragment *p) {
             p->metrics.ascent = align == SB_VALIGN_TOP ? 0 : height;
             p->metrics.descent = height - p->metrics.ascent;
             above = below = 0;
+        } else if (align >= SB_VALIGN_PX) {
+            int shift;
+            if (vertical_offset(f, n, &shift) ||
+                signed_coordinate(f->layout, (int64_t)above + shift, &above) ||
+                signed_coordinate(f->layout, (int64_t)below - shift, &below)) return -1;
+            p->metrics.ascent = above;
+            p->metrics.descent = below;
         } else {
             sb_metrics parent;
             if (measure(f->layout, f->doc->nodes[n->parent].style.font_size, "", &parent)) return -1;

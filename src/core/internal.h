@@ -17,7 +17,8 @@ typedef enum { SB_FIT_FILL, SB_FIT_CONTAIN, SB_FIT_COVER, SB_FIT_NONE, SB_FIT_SC
 typedef enum { SB_STATIC, SB_RELATIVE, SB_ABSOLUTE } sb_position;
 typedef enum { SB_LINE_NORMAL, SB_LINE_NUMBER, SB_LINE_LENGTH } sb_line_kind;
 typedef enum {
-    SB_VALIGN_BASELINE, SB_VALIGN_TOP, SB_VALIGN_BOTTOM, SB_VALIGN_TEXT_TOP, SB_VALIGN_TEXT_BOTTOM
+    SB_VALIGN_BASELINE, SB_VALIGN_TOP, SB_VALIGN_BOTTOM, SB_VALIGN_TEXT_TOP, SB_VALIGN_TEXT_BOTTOM,
+    SB_VALIGN_PX, SB_VALIGN_PERCENT, SB_VALIGN_EM, SB_VALIGN_REM, SB_VALIGN_INHERIT
 } sb_vertical_align;
 typedef enum { SB_ALIGN_LEFT, SB_ALIGN_CENTER, SB_ALIGN_RIGHT, SB_ALIGN_AUTO } sb_text_align;
 typedef enum {
@@ -126,7 +127,8 @@ typedef struct {
     int text_indent; /* Signed CSS pixels, whole percentage or signed calculation. */
     sb_line_kind line_kind : 2;
     sb_text_align text_align : 3, text_align_last : 3;
-    sb_vertical_align vertical_align : 4;
+    unsigned vertical_align : 4; /* sb_vertical_align */
+    signed int vertical_shift : 20; /* Hundredths of the specified unit. */
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     sb_gradient gradient;
