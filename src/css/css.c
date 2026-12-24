@@ -2800,9 +2800,9 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
             if (!*minimum || *minimum >= SB_GRID_PERCENT) return 0;
             *out = min_content ? SB_GRID_MIN_CONTENT : SB_GRID_MAX_CONTENT;
         } else {
-            /* Percentage minima and maxima are not supported with fixed maxima. */
-            if (*minimum >= SB_GRID_PERCENT || !grid_fixed_track(&p, out) ||
-                *out >= SB_GRID_PERCENT) return 0;
+            if (!grid_fixed_track(&p, out)) return 0;
+            if (*out >= SB_GRID_PERCENT && (!*minimum || *minimum == SB_GRID_MIN_CONTENT ||
+                                             *minimum == SB_GRID_MAX_CONTENT)) return 0;
             /* A fixed track with no minimum has a zero tag. */
             if (!*minimum) *minimum = SB_GRID_AUTO;
         }

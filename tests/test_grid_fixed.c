@@ -49,6 +49,9 @@ static void tracks(const char *definition, int extent, int gap, int count,
     }
 }
 static void definite_tracks(void) {
+    const int p[] = {0,44,68}, sizes[] = {40,20,32};
+    tracks("minmax(10px,40%) minmax(20%,10px) 1fr",100,4,3,p,sizes);
+    tracks("minmax(10%,40%) minmax(20%,0%) 1fr",100,4,3,p,sizes);
     const int po[] = {0,60}, so[] = {60,50};
     tracks("minmax(60px,70px) minmax(50px,80px)",80,0,2,po,so);
     const int pf[] = {0,30}, sf[] = {30,20};
@@ -148,8 +151,30 @@ static void max_height_versus_height(void) {
         }
     }
 }
+/* Resolve percentage endpoints after measuring the grid. Reversing source
+ * order exercises numbered placement during the measurement pass. */
+static void cyclic_ranges(void) {
+    const char html[] =
+        "<div id=g style='display:grid;width:60px;grid-template-columns:60px;"
+        "grid-template-rows:minmax(10px,50%) minmax(50%,10px) 20px;background:red'>"
+        "<div id=c style='grid-area:3/1;background:green'></div>"
+        "<div id=b style='grid-area:2/1;background:blue'></div>"
+        "<div id=a style='grid-area:1/1;background:red'><div style='height:30px'></div></div></div>"
+        "<div id=end style='height:5px;background:green'></div>";
+    sb_view *view = page(html);
+    for (int zoom = 1; zoom <= 2; ++zoom) {
+        assert(!sb_view_set_zoom(view, zoom * 100));
+        /* 30 + 10 + 20 determines a 60px height. The 30px floor on the
+         * second row wins over its 10px cap. Only 10px remain for row one. */
+        assert(fill(view, "g")->h == 60 * zoom && fill(view, "end")->y == 60 * zoom);
+        assert(fill(view, "a")->y == 0 && fill(view, "a")->h == 10 * zoom);
+        assert(fill(view, "b")->y == 10 * zoom && fill(view, "b")->h == 30 * zoom);
+        assert(fill(view, "c")->y == 40 * zoom && fill(view, "c")->h == 20 * zoom);
+    }
+    sb_view_destroy(view);
+}
 int main(void) {
     definite_tracks(); empty_max_content(); max_content_flex_item(); flex_automatic_minimum();
-    max_height_versus_height();
+    max_height_versus_height(); cyclic_ranges();
     puts("grid fixed minmax geometry passed"); return 0;
 }

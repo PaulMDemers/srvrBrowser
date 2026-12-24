@@ -3180,6 +3180,11 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
                 content = tracks[i] == SB_GRID_MAX_CONTENT ? c.max : c.min;
             }
             sizes[i] = (int64_t)content * GRID_UNITS;
+        } else if (basis < 0 && measured && tracks[i] >= SB_GRID_PERCENT) {
+            /* A cyclic percentage maximum behaves as auto while measuring
+             * intrinsic height. The second pass resolves it against that
+             * height, still respecting a larger fixed minimum. */
+            sizes[i] = (int64_t)measured[i] * GRID_UNITS;
         } else sizes[i] = grid_length(l, tracks[i], basis);
         if (minima[i] == SB_GRID_FIT) {
             /* fit-content(limit) clamps max-content to the argument, but
@@ -5154,7 +5159,9 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
     plan->content_rows = false;
     for (i = 0; i < style->grid_row_count; ++i)
         if (style->grid_rows[i] == SB_GRID_AUTO || grid_content_track(style->grid_row_min[i]) ||
-            grid_content_track(style->grid_rows[i]) || style->grid_row_min[i] == SB_GRID_FIT)
+            grid_content_track(style->grid_rows[i]) || style->grid_row_min[i] == SB_GRID_FIT ||
+            (f->child_height < 0 && style->grid_row_min[i] && !flexible_track(style->grid_rows[i]) &&
+             (style->grid_rows[i] >= SB_GRID_PERCENT || style->grid_row_min[i] >= SB_GRID_PERCENT)))
             plan->content_rows = true;
     numbered = numbered && children_count;
     /* Retain assigned lines when implicit rows need content measurement. */
@@ -5162,8 +5169,8 @@ static int prepare_grid(flow *f, size_t node, grid_plan *plan) {
                          (placed_rows.first || placed_rows.limit > style->grid_row_count);
     if (numbered && f->child_height < 0) {
         for (i = 0; i < style->grid_row_count; ++i)
-            if (style->grid_rows[i] >= SB_GRID_PERCENT ||
-                (!plan->content_rows && flexible_track(style->grid_rows[i]))) numbered = false;
+            if (!plan->content_rows &&
+                (style->grid_rows[i] >= SB_GRID_PERCENT || flexible_track(style->grid_rows[i]))) numbered = false;
         for (int j = 0; j < style->grid_auto_row_count; ++j) {
             bool leading = style->grid_auto_row_count - j <= -placed_rows.first;
             bool trailing = j + style->grid_row_count < placed_rows.limit;
@@ -5388,7 +5395,8 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
             if (minimum > b->min) b->min = minimum;
             if (size > b->max) b->max = size;
         } else if (y.first >= 0 && y.first < s->grid_row_count &&
-                   (flexible_track(value) || grid_content_track(value) || grid_content_track(s->grid_row_min[y.first])) &&
+                   (value >= SB_GRID_PERCENT || flexible_track(value) || grid_content_track(value) ||
+                    grid_content_track(s->grid_row_min[y.first])) &&
                    size > measured[y.first]) measured[y.first] = size;
     }
     if (has_spans && grid_auto_spans(l, rows, occupied, automatic, fixed,
