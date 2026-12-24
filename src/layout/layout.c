@@ -2770,8 +2770,8 @@ static bool fixed_flex_image(const flow *f, const sb_node *n, const sb_style *co
 }
 
 /* Natural-ratio images with auto height can consume a flexed content
- * width. Keep cross-size constraints and other basis encodings on
- * the fixed-image or ordinary fallback path. */
+ * width. Percent encodings cover at most 1000%; lower values are reserved
+ * for other length representations and must stay on the fallback path. */
 static bool flexible_flex_image(const flow *f, const sb_node *n, const sb_style *container) {
     const sb_style *s = &n->style;
     bool stretch = item_alignment(container, s) == SB_ITEM_STRETCH;
@@ -2779,7 +2779,9 @@ static bool flexible_flex_image(const flow *f, const sb_node *n, const sb_style 
         n->image_width > 0 && n->image_height > 0 && s->position == SB_STATIC &&
         !s->float_side && !s->clear_side && s->flex >= 0 &&
         (!s->flex_basis || s->flex_basis == INT_MIN || s->flex_basis == INT_MIN + 1) &&
-        (s->width >= 0 || s->width == INT_MIN) && s->width < SB_WIDTH_CH &&
+        s->width < SB_WIDTH_CH &&
+        (s->width >= 0 || s->width == INT_MIN ||
+         (s->width >= -(1000 + 100000) && container->width > 0 && container->width < SB_WIDTH_CH)) &&
         !s->height && !s->min_height && !s->max_height &&
         (s->min_width >= 0 || s->min_width == INT_MIN) && s->min_width < SB_WIDTH_CH &&
         (s->max_width >= 0 || s->max_width == INT_MIN) && s->max_width < SB_WIDTH_CH &&
@@ -2840,6 +2842,14 @@ static int flex_children(flow *f, size_t node) {
                 if (n->style.width) {
                     if (resolved_width(f->layout, &n->style, n->style.width, f->width, edge, &specified)) return -1;
                     if (n->style.border_box) specified = content_limit(specified, edge);
+                    /* A fractional specified size can itself be the automatic
+                     * minimum. Integer flex floors cannot represent that bound. */
+                    if (n->style.width < 0 && n->style.width != INT_MIN && !n->style.min_width &&
+                        (!n->style.clip_overflow || n->style.overflow_clip_only)) {
+                        int64_t exact = (int64_t)f->width * width_hundredths(n->style.width);
+                        if (n->style.border_box) exact -= (int64_t)edge * 10000;
+                        if (exact > 0 && exact % 10000 && (int64_t)natural * 10000 >= exact) return 0;
+                    }
                     if (natural > specified) natural = specified;
                 }
                 if (width_bounds(f->layout, &n->style, f->width, edge, &item->limits)) return -1;
@@ -2847,6 +2857,12 @@ static int flex_children(flow *f, size_t node) {
                     item->limits.min = natural < item->limits.max ? natural : item->limits.max;
                 item->raw = n->style.flex_basis ? 0 : specified;
                 item->base = constrained(item->raw, item->limits);
+                if (!n->style.flex_basis && n->style.width < 0 && n->style.width != INT_MIN &&
+                    item->raw == item->base) {
+                    int64_t exact = (int64_t)f->width * width_hundredths(n->style.width);
+                    if (n->style.border_box) exact -= (int64_t)edge * 10000;
+                    if (exact > 0) fraction = (int)(exact - (int64_t)item->raw * 10000);
+                }
             } else {
                 item->raw = item->base;
                 item->limits = (bounds){item->base, item->base};
