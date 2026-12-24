@@ -79,14 +79,48 @@ static void overlap(int reverse, int full) {
     sb_view_destroy(view);
 }
 
+static void mixed_rows(int reverse) {
+    const char *first = "<div style='grid-row:1/3;grid-column:2;height:100px'></div>";
+    const char *second = "<div style='grid-row:3/5;grid-column:3;height:110px'></div>";
+    char html[2048];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:50px;background:red;"
+        "grid-template-columns:10px 10px 10px 10px 10px;grid-template-rows:40px auto 30px auto;"
+        "row-gap:8px}.mark{grid-column:5;background:blue}</style>"
+        "<div id=g><div style='grid-row:2;grid-column:1;height:20px'></div>"
+        "<div style='grid-row:4;grid-column:1;height:40px'></div>%s%s"
+        "<div style='grid-row:2/5;grid-column:2;height:180px'></div>"
+        "<div style='grid-row:1/5;grid-column:4;height:240px'></div>"
+        "<div id=a class=mark style='grid-row:1'></div><div id=b class=mark style='grid-row:2'></div>"
+        "<div id=c class=mark style='grid-row:3'></div><div id=d class=mark style='grid-row:4'></div></div>",
+        reverse ? second : first, reverse ? first : second);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 400));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view, z * 100));
+        assert(fill(view, "g")->h == 240 * z);
+        assert(fill(view, "a")->y == 0 && fill(view, "a")->h == 40 * z);
+        assert(fill(view, "b")->y == 48 * z && fill(view, "b")->h == 63 * z);
+        assert(fill(view, "c")->y == 119 * z && fill(view, "c")->h == 30 * z);
+        assert(fill(view, "d")->y == 157 * z && fill(view, "d")->h == 83 * z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse) {
         two_rows(reverse, 168, "auto auto", "", 168, 78);
         two_rows(reverse, 168, "auto auto", "height:120px", 120, 78);
         two_rows(reverse, 80, "auto auto", "", 108, 48);
         two_rows(reverse, 168, "40px 60px", "", 108, 48);
+        two_rows(reverse, 168, "40px auto", "", 168, 48);
+        two_rows(reverse, 168, "auto 60px", "", 168, 108);
         two_rows(reverse, 80, "40px auto", "", 108, 48);
         two_rows(reverse, 80, "auto 60px", "", 108, 48);
+        two_rows(reverse, 168, "minmax(0px,40px) auto", "", 108, 48);
+        two_rows(reverse, 168, "1fr auto", "", 108, 48);
+        mixed_rows(reverse);
         overlap(reverse, 0);
         overlap(reverse, 1);
         wpt_shape(reverse);

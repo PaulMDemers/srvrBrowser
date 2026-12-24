@@ -3768,12 +3768,21 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
     int measured[SB_GRID_COLUMNS] = {0};
     bounds spans[SB_GRID_COLUMNS][SB_GRID_COLUMNS] = {0};
     bool occupied[SB_GRID_COLUMNS] = {false}, automatic[SB_GRID_COLUMNS] = {false};
+    bool supported[SB_GRID_COLUMNS] = {false};
     int fixed[SB_GRID_COLUMNS] = {0};
     bool allow_spans = plan->numbered && !plan->cells && rows->count <= SB_GRID_COLUMNS && !s->row_gap_percent;
     bool has_spans = false;
-    if (allow_spans) for (int i = 0; i < rows->count; ++i)
-        automatic[i] = grid_track_value(i - rows->leading, s->grid_rows, s->grid_row_count,
-                                         s->grid_auto_rows, s->grid_auto_row_count) == SB_GRID_AUTO;
+    if (allow_spans) for (int i = 0; i < rows->count; ++i) {
+        int track = i - rows->leading;
+        int value = grid_track_value(track, s->grid_rows, s->grid_row_count,
+                                     s->grid_auto_rows, s->grid_auto_row_count);
+        automatic[i] = value == SB_GRID_AUTO;
+        bool plain = track < 0 || track >= s->grid_row_count || !s->grid_row_min[track];
+        bool integer = value == SB_GRID_ZERO || (value < 0 && value > SB_GRID_FRACTION);
+        supported[i] = automatic[i] || (plain && integer);
+        if (supported[i] && !automatic[i] && value != SB_GRID_ZERO)
+            fixed[i] = sb_scaled(l, -value);
+    }
     if (plan->children_count > SIZE_MAX / sizeof(grid_pending_item))
         return error(l, "too many grid items");
     grid_pending_item *pending = plan->children_count ?
@@ -3806,9 +3815,12 @@ static int grid_content_rows(flow *f, const sb_node *container, grid_plan *plan,
         int start = rows->leading + y.first, span = y.limit - y.first;
         if (span > 1) {
             if (!allow_spans || start < 0 || start >= rows->count || span > rows->count - start) continue;
-            bool all_auto = true;
-            for (int j = start; j < start + span; ++j) if (!automatic[j]) all_auto = false;
-            if (!all_auto) continue;
+            bool valid = true, any_auto = false;
+            for (int j = start; j < start + span; ++j) {
+                if (!supported[j]) valid = false;
+                if (automatic[j]) any_auto = true;
+            }
+            if (!valid || !any_auto) continue;
             bounds *group = &spans[start][span - 1];
             if (size > group->min) group->min = group->max = size;
             has_spans = true;
