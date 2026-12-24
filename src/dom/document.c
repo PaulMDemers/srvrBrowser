@@ -360,6 +360,13 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         return true;
     }
     if (id == 1) {
+        if (js_matches(p, offset, length, "parentNode") ||
+            js_matches(p, offset, length, "ownerDocument")) {
+            *out = (js_value){.kind = SB_SCRIPT_NULL}; return true;
+        }
+        if (js_matches(p, offset, length, "isConnected")) {
+            *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = 1}; return true;
+        }
         if (js_matches(p, offset, length, "nodeType")) {
             *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = 9};
             return true;
@@ -388,6 +395,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     if (js_matches(p, offset, length, "getElementsByTagName")) method = DOM_GET_BY_TAG;
     if (id == 1 && js_matches(p, offset, length, "getElementsByName")) method = DOM_GET_BY_NAME;
     if (js_matches(p, offset, length, "contains")) method = DOM_NODE_CONTAINS;
+    if (js_matches(p, offset, length, "getRootNode")) method = DOM_GET_ROOT_NODE;
     if (id >= 2 && js_matches(p, offset, length, "matches")) method = DOM_MATCHES;
     if (id >= 2 && js_matches(p, offset, length, "closest")) method = DOM_CLOSEST;
     if (id >= 2 && js_matches(p, offset, length, "addEventListener")) method = DOM_ADD_LISTENER;
@@ -406,6 +414,19 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
     size_t index = id - 2;
     const sb_node *node = &document(p)->nodes[index];
     if (node->tag) {
+        /* Only connected document elements have host wrappers. */
+        if (js_matches(p, offset, length, "ownerDocument"))
+            return js_host_object(p, 1, offset, out);
+        if (js_matches(p, offset, length, "isConnected")) {
+            *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = 1}; return true;
+        }
+        if (js_matches(p, offset, length, "parentNode")) {
+            if (!index) return js_host_object(p, 1, offset, out);
+            size_t parent = node->parent;
+            if (parent >= document(p)->count || !document(p)->nodes[parent].tag)
+                return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document parent");
+            return js_host_object(p, parent + 2, offset, out);
+        }
         if (js_matches(p, offset, length, "nodeType")) {
             *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = 1};
             return true;
@@ -1375,6 +1396,13 @@ static bool call_method(program *p, js_value callee, const js_value *args, size_
     if (callee.method == DOM_LIVE_COLLECTION_ITEM || callee.method == DOM_LIVE_COLLECTION_NAMED_ITEM)
         return live_collection_item(p, callee, args, argc, offset, callee.method == DOM_LIVE_COLLECTION_NAMED_ITEM, out);
     if (callee.method == DOM_NODE_CONTAINS) return node_contains(p, callee, args, argc, offset, out);
+    if (callee.method == DOM_GET_ROOT_NODE) {
+        size_t receiver = callee.receiver;
+        if (receiver != 1 && (receiver < 2 || receiver >= CHILDREN_BASE ||
+            receiver - 2 >= document(p)->count || !document(p)->nodes[receiver - 2].tag))
+            return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid Node receiver");
+        return js_host_object(p, 1, offset, out);
+    }
     if (callee.method == DOM_CHILDREN_NAMED_ITEM) return children_named_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CHILDREN_ITEM) return children_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_NODELIST_ITEM) return node_list_item(p, callee, args, argc, offset, out);
