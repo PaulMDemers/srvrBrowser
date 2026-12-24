@@ -90,6 +90,7 @@ typedef struct {
 } js_value;
 
 js_value js_binary(js_token_kind op, js_value left, js_value right);
+uint32_t js_uint32_number(double n);
 bool js_truthy(js_value value);
 bool js_poll_cancel(js_state *s, size_t at);
 bool js_fail(js_state *s, sb_script_status status, size_t offset, const char *message);

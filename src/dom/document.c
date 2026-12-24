@@ -1,3 +1,4 @@
+#include <math.h>
 #include "binding.h"
 #include "core/utf8.h"
 #include <stdlib.h>
@@ -95,16 +96,18 @@ static bool append_unit(program *p, text_cursor *c, uint16_t unit, size_t offset
     return true;
 }
 
-static bool append_text(program *p, text_cursor *c, const char *text, size_t offset) {
-    size_t scalars = 0;
-    while (*text && !c->mismatch) {
+/* length may be SIZE_MAX for a NUL-terminated string. */
+static bool append_text_n(program *p, text_cursor *c, const char *text,
+                          size_t length, size_t offset) {
+    size_t scalars = 0, pos = 0;
+    while (pos < length && text[pos] && !c->mismatch) {
         if (!(scalars++ % 64) && !js_step(&p->s, offset)) return false;
         size_t available = 0, used = 0;
-        while (available < 4 && text[available]) ++available;
+        while (available < 4 && available < length - pos && text[pos + available]) ++available;
         uint32_t cp;
-        if (!js_utf8_next(text, available, &used, &cp))
+        if (!js_utf8_next(text + pos, available, &used, &cp))
             return js_fail(&p->s, SB_SCRIPT_INVALID, offset, "invalid document text");
-        text += used;
+        pos += used;
         if (cp > 0xffff) {
             cp -= 0x10000;
             if (!append_unit(p, c, (uint16_t)(0xd800 + (cp >> 10)), offset)) return false;
@@ -113,6 +116,9 @@ static bool append_text(program *p, text_cursor *c, const char *text, size_t off
         if (!append_unit(p, c, (uint16_t)cp, offset)) return false;
     }
     return true;
+}
+static bool append_text(program *p, text_cursor *c, const char *text, size_t offset) {
+    return append_text_n(p, c, text, SIZE_MAX, offset);
 }
 
 static bool text_content(program *p, size_t root, text_cursor *c, size_t offset) {
@@ -171,6 +177,7 @@ static bool read_property(program *p, const instruction *key, size_t id, js_valu
         else if (js_matches(p, offset, length, "contains")) method = DOM_CLASS_CONTAINS;
         else if (js_matches(p, offset, length, "toggle")) method = DOM_CLASS_TOGGLE;
         else if (js_matches(p, offset, length, "replace")) method = DOM_CLASS_REPLACE;
+        else if (js_matches(p, offset, length, "item")) method = DOM_CLASS_ITEM;
         if (!method) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported classList property");
         *out = (js_value){.kind = SB_SCRIPT_FUNCTION, .function = SIZE_MAX, .method = method,
                           .receiver = key->token == JS_LPAREN ? id : 0};
@@ -444,8 +451,9 @@ static bool class_collect(program *p, const char *source, size_t length, size_t 
     return true;
 }
 
-/* Count distinct tokens from the current live class value without writing it. */
-static bool class_length(program *p, size_t index, size_t offset, js_value *out) {
+/* Read either length or an item from the current live class value. */
+static bool class_read(program *p, size_t index, size_t offset, bool item,
+                       uint32_t wanted, js_value *out) {
     const sb_node *node = &document(p)->nodes[index];
     if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList");
     const dom_binding *dom = binding_for(p);
@@ -463,12 +471,54 @@ static bool class_length(program *p, size_t index, size_t offset, js_value *out)
     size_t count;
     bool ok = false;
     if (!class_collect(p, source, length, offset, tokens, &count)) goto done;
-    *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)count};
+    if (!item) *out = (js_value){.kind = SB_SCRIPT_NUMBER, .number = (double)count};
+    else if (wanted >= count) *out = (js_value){.kind = SB_SCRIPT_NULL};
+    else {
+        size_t token_offset = (size_t)(tokens[wanted].bytes - source);
+        size_t token_length = tokens[wanted].length;
+        text_cursor size = {0};
+        if (!append_text_n(p, &size, source + token_offset, token_length, offset)) goto done;
+        js_string *string = js_create_string(p, size.length, offset);
+        if (!string) goto done;
+        js_value value = {.kind = SB_SCRIPT_STRING, .string = string};
+        node = &document(p)->nodes[index];
+        dom = binding_for(p);
+        source = dom->target == index && dom->classes.bytes ? dom->classes.bytes : node->classes;
+        text_cursor copy = {.output = string};
+        if (!append_text_n(p, &copy, source + token_offset, token_length, offset)) {
+            js_release(p, value);
+            goto done;
+        }
+        *out = value;
+    }
     ok = true;
 done:
     p->live_bytes -= starts * sizeof(*tokens);
     free(tokens);
     return ok;
+}
+
+static bool class_length(program *p, size_t index, size_t offset, js_value *out) {
+    return class_read(p, index, offset, false, 0, out);
+}
+static bool class_item(program *p, js_value callee, const js_value *args, size_t argc,
+                       size_t offset, js_value *out) {
+    if (callee.receiver < CLASSLIST_BASE || callee.receiver == SIZE_MAX ||
+        callee.receiver - CLASSLIST_BASE >= document(p)->count)
+        return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid classList receiver");
+    if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing index");
+    double n;
+    switch (args[0].kind) {
+        case SB_SCRIPT_NUMBER: n = args[0].number; break;
+        case SB_SCRIPT_BOOLEAN: n = args[0].number ? 1 : 0; break;
+        case SB_SCRIPT_NULL: n = 0; break;
+        case SB_SCRIPT_UNDEFINED: n = NAN; break;
+        case SB_SCRIPT_STRING:
+            if (!js_string_number(p, args[0].string, offset, &n)) return false;
+            break;
+        default: return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "unsupported index conversion");
+    }
+    return class_read(p, callee.receiver - CLASSLIST_BASE, offset, true, js_uint32_number(n), out);
 }
 
 static bool class_method(program *p, js_value callee, const js_value *args, size_t argc,
@@ -722,6 +772,8 @@ static bool query_method(program *p, js_value callee, const js_value *args, size
 
 static bool call_method(program *p, js_value callee, const js_value *args, size_t argc,
                         size_t offset, js_value *out) {
+    if (callee.method == DOM_CLASS_ITEM)
+        return class_item(p, callee, args, argc, offset, out);
     if (callee.method == DOM_CLASS_ADD || callee.method == DOM_CLASS_REMOVE ||
         callee.method == DOM_CLASS_CONTAINS || callee.method == DOM_CLASS_TOGGLE ||
         callee.method == DOM_CLASS_REPLACE)

@@ -2450,12 +2450,19 @@ static unsigned grid_flex(const int32_t *tracks, const int64_t *bases, int count
     }
 }
 
-/* Keep gaps in 1/10000px and resolve percentage track lengths to
- * 1/64px before adding them. Their common unit is 1/40000px. */
+/* Keep gaps in 1/10000px and resolve fixed and percentage track lengths
+ * to 1/64px before adding them. Their common unit is 1/40000px. */
 enum { GRID_UNITS = 40000 };
 static int64_t grid_length(sb_layout *l, int value, int basis) {
-    if (value == SB_GRID_ZERO) return 0;
-    if (value < 0) return (int64_t)sb_scaled(l, -value) * GRID_UNITS;
+    if (value == SB_GRID_ZERO || value == SB_GRID_AUTO) return 0;
+    if (value < 0) {
+        /* Apply zoom before quantizing. Even a whole CSS pixel can be
+         * fractional here. Round only the accumulated edges to pixels. */
+        int zoom = l->zoom ? l->zoom : 100;
+        int64_t units = value <= SB_GRID_FRACTION ? SB_GRID_FRACTION - value :
+                        -(int64_t)value * SB_GRID_SCALE;
+        return units * zoom * 64 / (100 * SB_GRID_SCALE) * (GRID_UNITS / 64);
+    }
     if (value >= SB_GRID_PERCENT && basis >= 0)
         return (int64_t)basis * (value - SB_GRID_PERCENT) * 64 / 10000 * (GRID_UNITS / 64);
     return 0;
@@ -2712,7 +2719,7 @@ static int expand_grid_rows(flow *f, const sb_style *s, grid_row *pending, size_
 }
 
 static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
-                              size_t count, int *bottom, grid_axis *rows, bool measured) {
+                              size_t count, int *bottom, grid_axis *rows, bool measured, bool cyclic) {
     int offsets[SB_GRID_COLUMNS + 1] = {0};
     int natural = *bottom - f->y, unplaced = natural;
     if (measured && (expand_grid_rows(f, style, pending, count, bottom, offsets) ||
@@ -2721,7 +2728,6 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
     if (resolve_content_height(f, style, *bottom - f->y, &height)) return -1;
     /* Cyclic percentage rows are auto for intrinsic measurement. Resolve
      * them against the resulting height without growing the container. */
-    bool cyclic = rows && f->child_height < 0;
     if (cyclic) {
         int bases[SB_GRID_COLUMNS] = {0};
         size_t index = count;
@@ -2768,7 +2774,7 @@ static int position_grid_rows(flow *f, const sb_style *style, grid_row *pending,
         if (rows) {
             if (add(f->layout, row->top, rows->spans[index].size, &end)) return -1;
             shift = (int64_t)rows->spans[index].start - (row->top - f->y);
-            if (spare < 0) shift += offset;
+            if (spare < 0 || (!cyclic && f->child_height < 0)) shift += offset;
         }
         for (size_t i = 0; i < row->count; ++i) {
             flex_item *item = &row->items[i];
@@ -3523,11 +3529,12 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
     bool defer = cyclic || measured || f->child_height >= 0 || has_height(style->max_height, f->height_basis) ||
                  has_height(style->min_height, f->height_basis) ||
                  (style->row_gap_percent && style->row_gap);
-    /* Definite grids distribute the space left by exact gaps. At 150%
-     * zoom a 5px gap consumes 7.5px before the edges are snapped. */
+    /* A grid of fixed rows can resolve its edges even without a definite
+     * height. Reusing those edges avoids rounding each gap independently. */
     int zoom = f->layout->zoom ? f->layout->zoom : 100;
+    bool fixed_rows = complete && !definite_rows && !cyclic && !measured && !style->row_gap_percent;
     int64_t column_spacing = (int64_t)style->gap * (style->gap_percent ? f->width : zoom) * 100;
-    int64_t row_spacing = definite_rows ?
+    int64_t row_spacing = definite_rows || fixed_rows ?
         (int64_t)style->row_gap * (style->row_gap_percent ? f->child_height : zoom) * 100 :
         (int64_t)row_gap * 10000;
     if (grid_axis_init(f->layout, &y_axis, patterned ? lines : style->grid_row_count, plan->leading_rows) ||
@@ -3572,9 +3579,11 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
         if (by_column) {
             if (y_axis.count) track_height = y_axis.spans[row_index].size;
         } else if (col == columns) {
-            if (finish_grid_row(f, defer, track_height, row, col, row_y, row_bottom, &end, &pending) ||
-                add(f->layout, end, row_gap, &row_y)) return -1;
+            if (finish_grid_row(f, defer, track_height, row, col, row_y, row_bottom, &end, &pending)) return -1;
             ++row_index;
+            if (fixed_rows) {
+                if (add(f->layout, f->y, y_axis.spans[row_index].start, &row_y)) return -1;
+            } else if (add(f->layout, end, row_gap, &row_y)) return -1;
             track_height = row_index < (size_t)y_axis.count ? y_axis.spans[row_index].size : -1;
             row_bottom = row_y; col = 0; have_row = true;
         }
@@ -3592,7 +3601,9 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
         }
     }
     if (by_column) {
-        for (i = 0; i < lines; ++i) {
+        if (fixed_rows) {
+            if (add(f->layout, f->y, y_axis.extent, &end)) return -1;
+        } else for (i = 0; i < lines; ++i) {
             if ((i && add(f->layout, end, row_gap, &end)) ||
                 add(f->layout, end, placed[i]->end - placed[i]->top, &end)) return -1;
         }
@@ -3603,12 +3614,14 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
         ++row_index; have_row = true;
     }
     while (row_index < style->grid_row_count) {
-        if (have_row && add(f->layout, end, row_gap, &row_y)) return -1;
+        if (fixed_rows) {
+            if (add(f->layout, f->y, y_axis.spans[row_index].start, &row_y)) return -1;
+        } else if (have_row && add(f->layout, end, row_gap, &row_y)) return -1;
         if (finish_grid_row(f, defer, y_axis.spans[row_index++].size, row, 0, row_y, row_y, &end, &pending)) return -1;
         have_row = true;
     }
     if (pending && position_grid_rows(f, style, pending, row_index, &end,
-                                      definite_rows || cyclic ? &y_axis : NULL, measured)) return -1;
+                                      definite_rows || cyclic || fixed_rows ? &y_axis : NULL, measured, cyclic)) return -1;
     f->y = have_row ? end : f->y;
     return 1;
 }

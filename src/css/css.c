@@ -1653,8 +1653,9 @@ static int grid_fixed_track(const char **cursor, int32_t *out) {
         int64_t num, den;
         if (sb_css_absolute(&p, 32767, &num, &den)) {
             if (negative && num) return 0;
-            int pixels = (int)((num + den / 2) / den);
-            *out = pixels ? -pixels : SB_GRID_ZERO;
+            if (!num) *out = SB_GRID_ZERO;
+            else if (num % den == 0) *out = -(int)(num / den);
+            else *out = SB_GRID_FRACTION - (int)(num * SB_GRID_SCALE / den);
         } else {
             int zero;
             if (!flex_factor_end(p, &end, &zero) || zero) return 0;

@@ -142,6 +142,7 @@ static void length_budget(void) {
     memcpy(html + pos, "'></div>", 9);
     const char script[] = "let a=document.getElementById('a');let original=a.className;"
                           "function read(){return a.classList.length;}"
+                          "function readItem(){return a.classList.item(0);}"
                           "function intact(){return a.className===original;}";
     sb_view *view = sb_view_create(measure, NULL, NULL);
     assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
@@ -153,6 +154,42 @@ static void length_budget(void) {
     sb_script_result_dispose(&result);
     call(realm, "read", SB_SCRIPT_LIMIT, 0);
     call(realm, "intact", SB_SCRIPT_OK, 1);
+    call(realm, "readItem", SB_SCRIPT_LIMIT, 0);
+    call(realm, "intact", SB_SCRIPT_OK, 1);
+    assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
+    sb_view_destroy(view);
+}
+
+static void item_cases(void) {
+    const char html[] = "<div id=a class='a a 🌙 b'></div><div id=b></div>";
+    const char script[] =
+        "let a=document.getElementById('a');let b=document.getElementById('b');let list=a.classList;let saved=list.item(1);"
+        "function initial(){return list.item(0)==='a' && list.item(1)==='🌙' && list.item(2)==='b' && "
+        "list.item(3)===null && b.classList.item(0)===null && !b.hasAttribute('class');}"
+        "function convert(){return list.item(-1)===null && list.item(-1/2)==='a' && "
+        "list.item(19/10)==='🌙' && list.item(4294967296)==='a' && list.item(4294967297)==='🌙' && "
+        "list.item(undefined)==='a' && list.item(null)==='a' && list.item(true)==='🌙' && "
+        "list.item('2')==='b' && list.item(0/0)==='a' && list.item(1/0)==='a';}"
+        "function invalid(){try{list.item();return false;}catch(e){if(e.name!=='TypeError')return false;}"
+        "let f=list.item;try{f(0);}catch(e){return e.name==='TypeError';}return false;}"
+        "function staged(){list.remove('a');return saved==='🌙' && list.item(0)==='🌙' && list.item(1)==='b' && "
+        "b.classList.item(0)===null && !b.hasAttribute('class');}"
+        "function persisted(){return saved==='🌙' && list.item(0)==='🌙' && list.item(2)===null;}"
+        "function named(){a.className='z z a';return saved==='🌙' && list.item(0)==='z' && list.item(1)==='a';}"
+        "function namedPersisted(){return saved==='🌙' && list.item(0)==='z' && list.item(1)==='a';}";
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, strlen(html)) && !sb_view_layout(view, 300));
+    sb_script_realm *realm = NULL;
+    sb_script_result result;
+    assert(sb_script_dom_create(view, script, strlen(script), NULL, &realm, &result) == SB_SCRIPT_OK);
+    sb_script_result_dispose(&result);
+    const char *names[] = {"initial", "convert", "invalid", "staged"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) call(realm, names[i], SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "persisted", SB_SCRIPT_OK, 1);
+    call(realm, "named", SB_SCRIPT_OK, 1);
+    assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
+    call(realm, "namedPersisted", SB_SCRIPT_OK, 1);
     assert(sb_script_realm_destroy(realm) == SB_SCRIPT_OK);
     sb_view_destroy(view);
 }
@@ -223,5 +260,6 @@ int main(void) {
     replace_cases();
     length_cases();
     length_budget();
+    item_cases();
     return 0;
 }
