@@ -583,9 +583,74 @@ static void column_flow_rectangles(int dense, int late, int implicit) {
     sb_view_destroy(view);
 }
 
+static void column_flow_units(int reverse, int dense) {
+    const char *a = "<div id=a></div>";
+    const char *b = "<div id=b style='grid-column:1;grid-row:1'></div>";
+    const char *c = "<div id=c></div>";
+    const char *d = "<div id=d style='grid-column:2;grid-row:2'></div>";
+    char html[1024];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-rows:10px 10px 10px;grid-auto-columns:10px;column-gap:3px;"
+        "row-gap:2px;background:red}#g>div{background:blue}</style><div id=g>%s%s%s%s</div>",
+        dense ? "column dense" : "column", reverse ? d : a, reverse ? c : b,
+        reverse ? b : c, reverse ? a : d);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        const sb_command *ca = fill(view,"a"), *cb = fill(view,"b"), *cc = fill(view,"c"), *cd = fill(view,"d");
+        if (ca->x != 0 || ca->y != (reverse ? 24 : 12)*z || cb->x != 0 || cb->y != 0 ||
+            cc->x != 0 || cc->y != (reverse ? 12 : 24)*z || cd->x != 13*z || cd->y != 12*z)
+            fprintf(stderr,"column units reverse%d dense%d z%d: a %d,%d b %d,%d c %d,%d d %d,%d\n",
+                    reverse,dense,z,ca->x,ca->y,cb->x,cb->y,cc->x,cc->y,cd->x,cd->y);
+        assert(ca->x == 0 && ca->y == (reverse ? 24 : 12)*z && cb->x == 0 && cb->y == 0);
+        assert(cc->x == 0 && cc->y == (reverse ? 12 : 24)*z && cd->x == 13*z && cd->y == 12*z);
+        assert(fill(view,"g")->w == 23*z && fill(view,"g")->h == 34*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void column_flow_units_all(int dense) {
+    char html[1536];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-rows:10px 10px;grid-auto-rows:10px;grid-auto-columns:10px;"
+        "column-gap:3px;row-gap:2px;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a></div><div id=b style='grid-column:1'></div>"
+        "<div id=c style='grid-column:1;grid-row:1'></div><div id=d style='grid-column:1'></div>"
+        "<div id=e style='grid-row:3'></div><div id=f></div>"
+        "<div id=g2 style='grid-column:2;grid-row:2'></div><div id=h style='grid-row:1'></div>"
+        "<div id=i></div></div>", dense ? "column dense" : "column");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int xs[] = {13,0,0,0,13,26,13,39,39}, xd[] = {13,0,0,0,13,26,13,39,26};
+    const int y[] = {0,12,0,24,24,0,12,0,12};
+    const char *ids[] = {"a","b","c","d","e","f","g2","h","i"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->w == 49*z && fill(view,"g")->h == 34*z);
+        for (int j = 0; j < 9; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int x = dense ? xd[j] : xs[j];
+            if (box->x != x*z || box->y != y[j]*z)
+                fprintf(stderr,"column all %s dense%d z%d: %d,%d expected %d,%d\n",
+                        ids[j],dense,z,box->x,box->y,x*z,y[j]*z);
+            assert(box->x == x*z && box->y == y[j]*z);
+        }
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    column_flow_units_all(0);
+    column_flow_units_all(1);
+    for (int reverse = 0; reverse < 2; ++reverse)
+        for (int dense = 0; dense < 2; ++dense) column_flow_units(reverse, dense);
     for (int dense = 0; dense < 2; ++dense)
         for (int late = 0; late < 2; ++late)
             for (int implicit = 0; implicit < 2; ++implicit) column_flow_rectangles(dense, late, implicit);

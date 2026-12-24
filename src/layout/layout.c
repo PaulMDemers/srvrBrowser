@@ -3500,9 +3500,10 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
         if (x.limit > x_extent.limit) x_extent.limit = x.limit;
         if (y.limit > y_extent.limit) y_extent.limit = y.limit;
     }
-    /* Leave preexisting unit-only paths untouched. */
-    if (!has_span || (!has_auto && !has_major) ||
-        (!has_fixed && !(has_major && has_minor) && !has_auto) || !y_extent.limit) return 0;
+    /* Keep standalone unit-only major-locked or minor-locked families on
+     * their existing paths; use the matrix when both kinds interact. */
+    if ((!has_auto && !has_major) ||
+        (!has_fixed && !(has_major && has_minor) && !has_span) || !y_extent.limit) return 0;
     if (!grid_mixed_place(grid, cells, count, &y_extent.limit, &x_extent.limit)) return 0;
     for (int i = 0; i < y_extent.limit; ++i) {
         int value = grid_track_value(i, grid->grid_rows, grid->grid_row_count,
