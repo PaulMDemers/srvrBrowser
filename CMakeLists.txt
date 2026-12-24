@@ -190,6 +190,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wpt/css/CSS2/positioning")
     browser_test(abs_items srvr_browser_core)
     browser_test(absolute srvr_browser_core)
+    browser_test(absolute_ancestor srvr_browser_core)
     browser_test(absolute_style srvr_browser_core)
     browser_test(wpt_absolute srvr_browser_core
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wpt/css/css-values/absolute-length-units-001.html")

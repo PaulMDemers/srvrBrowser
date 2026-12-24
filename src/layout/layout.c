@@ -54,10 +54,12 @@ typedef struct {
     int order;
 } ordered_item;
 typedef struct positioned positioned;
+typedef struct pending_clip { size_t index; struct pending_clip *next; } pending_clip;
 typedef struct {
     size_t node;
     int width, forced_width, gutter;
     const char *marker;
+    pending_clip *clips;
 } pending_height;
 struct positioned {
     sb_layer *layer;
@@ -67,7 +69,8 @@ struct positioned {
     int static_x, static_y;
     positioned *next;
 };
-typedef struct {
+typedef struct flow flow;
+struct flow {
     sb_layout *layout;
     const sb_document *doc;
     int x, width, y;
@@ -92,10 +95,11 @@ typedef struct {
     int child_height; /* Definite content height available to children, or -1. */
     size_t clip;
     positioned *absolute;
+    flow *containing, *parent;
     float_context *floats;
     ordered_item *items;
     size_t item_count, absolute_cursor, layer_sequence;
-} flow;
+};
 
 static int error(sb_layout *l, const char *message) {
     return sb_fail(l->arena.view, message);
@@ -1149,7 +1153,7 @@ static int image_dimensions(sb_layout *l, const sb_node *n, int available, int h
     *h = used;
     return 0;
 }
-static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, int, block_geometry *, float_context *);
+static int block(sb_layout *, const sb_document *, size_t, int, int, int, int *, const char *, int, int, int, int, int, block_geometry *, float_context *, flow *);
 static int translate_commands(sb_layout *l, size_t first, size_t after, int64_t dx, int64_t dy) {
     size_t i;
     for (i = first; i < after; ++i) {
@@ -1243,6 +1247,7 @@ static bool stretches_between_insets(const sb_node *node) {
 static int positioned_block(flow *f, size_t node, int x, int width, const char *marker_label, int gutter) {
     const sb_style *s = &f->doc->nodes[node].style;
     bool absolute = s->position == SB_ABSOLUTE;
+    flow *cb = absolute ? f->containing : f;
     size_t first = f->layout->count;
     block_geometry box;
     int bottom, initial_y = f->y, static_x = x, percentage_basis = width;
@@ -1256,9 +1261,9 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
             signed_coordinate(f->layout, (int64_t)cleared - mt, &initial_y)) return -1;
     }
     if (absolute) {
-        if ((s->inset_mask & 2u) && scaled_inset(f->layout, s, 1, f->padding_width, &right)) return -1;
-        if ((s->inset_mask & 8u) && scaled_inset(f->layout, s, 3, f->padding_width, &left)) return -1;
-        x = f->padding_x; width = percentage_basis = f->padding_width; initial_y = f->padding_y;
+        if ((s->inset_mask & 2u) && scaled_inset(f->layout, s, 1, cb->padding_width, &right)) return -1;
+        if ((s->inset_mask & 8u) && scaled_inset(f->layout, s, 3, cb->padding_width, &left)) return -1;
+        x = cb->padding_x; width = percentage_basis = cb->padding_width; initial_y = cb->padding_y;
         if (!s->width && (s->inset_mask & 10u) == 10u) {
             int64_t available = (int64_t)width - left - right;
             if (available > INT_MAX) return error(f->layout, "position width overflow");
@@ -1271,11 +1276,11 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     int forced = -1;
     if ((s->fit_content_width || (absolute && !s->width && (s->inset_mask & 10u) != 10u)) &&
         fit_auto_width(f, node, width, percentage_basis, &forced)) return -1;
-    bool defer = absolute && (percent_height(s->height) || percent_height(s->min_height) ||
+    bool defer = absolute && (cb != f || percent_height(s->height) || percent_height(s->min_height) ||
         percent_height(s->max_height) || stretches_between_insets(&f->doc->nodes[node]));
     if (!defer && block(f->layout, f->doc, node, x, width, initial_y, &bottom,
-                        marker_label, gutter, percentage_basis, f->child_height, forced, -1, &box,
-                        isolate ? NULL : f->floats)) return -1;
+                        marker_label, gutter, percentage_basis, absolute ? cb->child_height : f->child_height, forced, -1, &box,
+                        isolate ? NULL : f->floats, f)) return -1;
     if (!absolute) {
         f->y = bottom;
         return s->position == SB_RELATIVE ? finish_relative(f, s, first) : 0;
@@ -1286,14 +1291,22 @@ static int positioned_block(flow *f, size_t node, int x, int width, const char *
     if (!p) return -1;
     p->layer = f->layout->layers;
     p->style = s; p->static_x = static_x; p->static_y = f->y;
-    p->next = f->absolute; f->absolute = p;
+    p->next = cb->absolute; cb->absolute = p;
     if (!defer) p->box = box;
     else {
         /* Reserve paint order now. Layout the subtree just once, after
          * later in-flow siblings have contributed to the parent's height. */
         pending_height *h = sb_alloc(&f->layout->arena, sizeof *h);
         if (!h) return -1;
-        *h = (pending_height){node, width, forced, gutter, NULL};
+        *h = (pending_height){.node = node, .width = width, .forced_width = forced, .gutter = gutter};
+        /* Deferred layout occurs after intervening block clips have closed.
+         * Recreate that clip path when the subtree is emitted. */
+        for (flow *path = f; path != cb; path = path->parent) {
+            pending_clip *clip = sb_alloc(&f->layout->arena, sizeof *clip);
+            if (!clip) return -1;
+            *clip = (pending_clip){path->clip, h->clips};
+            h->clips = clip;
+        }
         if (marker_label && !(h->marker = sb_copy(&f->layout->arena, marker_label,
                                                  strlen(marker_label)))) return -1;
         p->pending = h;
@@ -1310,11 +1323,25 @@ static int layout_positioned(flow *f, positioned *p, int containing_height, int6
         if (box_edges(f->layout, p->style, f->padding_width, padding, &horizontal, &vertical) ||
             nonnegative_size(f->layout, available - vertical, &height)) return -1;
     }
+    size_t parent_clip = f->clip, clips = 0;
+    for (pending_clip *c = h->clips; c; c = c->next) {
+        sb_command copy = f->layout->commands[c->index];
+        sb_command *push = sb_emit(f->layout, SB_PUSH_CLIP);
+        if (!push) return -1;
+        *push = copy;
+        /* A static ancestor between an absolute box and its containing
+         * block does not clip the positioned box (CSS overflow exception). */
+        push->overflow_visible = true;
+        parent_clip = f->layout->count - 1;
+        ++clips;
+    }
+    p->layer->parent_clip = parent_clip;
     p->layer->first = f->layout->count;
     if (block(f->layout, f->doc, h->node, f->padding_x, h->width, f->padding_y,
               &bottom, h->marker, h->gutter, f->padding_width, containing_height, h->forced_width,
-              height, &p->box, NULL)) return -1;
+              height, &p->box, NULL, f)) return -1;
     p->layer->after = f->layout->count;
+    while (clips--) if (!sb_emit(f->layout, SB_POP_CLIP)) return -1;
     return 0;
 }
 
@@ -1331,7 +1358,7 @@ static int place_float(flow *f, size_t node) {
     if (!s->width && strcmp(n->tag, "img") && fit_auto_width(f, node, f->width, f->width, &forced)) return -1;
     size_t first = f->layout->count;
     if (block(f->layout, f->doc, node, f->x, f->width, f->y, &bottom, NULL, 0,
-              f->width, f->child_height, forced, -1, &box, NULL)) return -1;
+              f->width, f->child_height, forced, -1, &box, NULL, f)) return -1;
     int margins[4];
     if (box_margins(f->layout, s, f->width, margins)) return -1;
     int ml = margins[3], mr = margins[1];
@@ -2247,7 +2274,7 @@ static int layout_flex_line(flow *f, const sb_style *style, flex_line *line, int
         if (reverse) offset = (int64_t)f->width - offset - available;
         if (signed_coordinate(f->layout, (int64_t)f->x + (offset > 0 ? offset : 0), &x)) return -1;
         if (block(f->layout, f->doc, i, x, available, f->y, &item->bottom,
-                  NULL, 0, f->width, f->child_height, base, -1, &item->box, NULL)) return -1;
+                  NULL, 0, f->width, f->child_height, base, -1, &item->box, NULL, f)) return -1;
         item->after = f->layout->count;
         if (offset < 0 && translate_commands(f->layout, item->first, item->after, offset, 0)) return -1;
         item->align = item_alignment(style, &n->style);
@@ -3056,7 +3083,7 @@ static int flex_columns(flow *f, const sb_node *container) {
             column_basis(f, s, edge, margins, limits, line, remainder, &base, &fraction)) return -1;
         item->first = f->layout->count;
         if (block(f->layout, f->doc, i, f->x, f->width, f->y, &item->bottom,
-                  NULL, 0, f->width, f->child_height, forced, base, &item->box, NULL)) return -1;
+                  NULL, 0, f->width, f->child_height, forced, base, &item->box, NULL, f)) return -1;
         item->after = f->layout->count;
         if (finish_item(f, s, item->first)) return -1;
         int inner = item->box.height - edge;
@@ -3141,7 +3168,7 @@ static int layout_grid_item(flow *f, const sb_style *style, size_t i, grid_span 
         fit_auto_width(f, i, column.size, column.size, &forced_width)) return -1;
     before = f->layout->layers; first = f->layout->count;
     if (block(f->layout, f->doc, i, column.start, column.size, row_y, &bottom,
-              NULL, 0, column.size, track_height, forced_width, forced_height, &item->box, NULL)) return -1;
+              NULL, 0, column.size, track_height, forced_width, forced_height, &item->box, NULL, f)) return -1;
     /* Block sizing already resolves auto margins within this track.
      * Otherwise align the entire margin box, then apply relative offsets. */
     if (!auto_margin && (justify == SB_ITEM_CENTER || justify == SB_ITEM_END ||
@@ -3872,7 +3899,7 @@ static int grid_children(flow *f, size_t node, grid_plan *plan) {
 static int block(sb_layout *l, const sb_document *doc, size_t node,
                  int x, int width, int y, int *bottom, const char *marker_label, int gutter,
                  int percentage_basis, int height_basis, int forced_content_width, int forced_content_height,
-                 block_geometry *geometry, float_context *inherited) {
+                 block_geometry *geometry, float_context *inherited, flow *parent) {
     const sb_style *style = &doc->nodes[node].style;
     int padding[4], horizontal, vertical, padding_width, padding_height, border = sb_scaled(l, style->border);
     int inner_x, inner_y, inner_width, outer_width, end, box_y, box_x;
@@ -3884,6 +3911,11 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     size_t fill = SIZE_MAX, clip, border_first = SIZE_MAX, marker_index = SIZE_MAX, i;
     sb_metrics strut;
     flow f = {0};
+    f.parent = parent;
+    /* Preserve existing formatting-context handling for floats, flex and grid;
+     * propagation across their item placement needs separate verification. */
+    f.containing = !parent || style->position != SB_STATIC || style->grid ||
+                   style->flex_row || style->float_side ? &f : parent->containing;
     bool item_layout = false;
     sb_layer *initial_layers = l->layers;
     float_context local = {0};
@@ -4336,7 +4368,7 @@ int sb_build_layout(sb_layout *layout, const sb_document *doc) {
         !layout->arena.view->measure) return layout && layout->arena.view ?
             error(layout, "invalid layout arguments") : -1;
     if (doc->nodes[0].style.display != SB_NONE &&
-        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, -1, NULL, NULL)) return -1;
+        block(layout, doc, 0, 0, layout->width, 0, &bottom, NULL, 0, layout->width, -1, -1, -1, NULL, NULL, NULL)) return -1;
     layout->height = bottom > 0 ? bottom : 0;
     /* Hidden boxes still participate in baseline alignment, line breaks and
      * positioning. Keep clip pairs and layer indices intact for descendants
