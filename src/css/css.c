@@ -24,7 +24,7 @@ typedef struct decl {
 enum { SELECTOR_PARTS = 32, SELECTOR_TERMS = 64, SELECTOR_LIST = 32, LOGICAL_DEPTH = 8 };
 enum { CUSTOM_LIMIT = 64, CUSTOM_DEPTH = 32, CUSTOM_TEXT = 4096, CUSTOM_CHAIN = 4096 };
 enum { INITIAL_FONT_SIZE = 16 };
-enum { PENDING_LOGICAL_INLINE = 3, PENDING_LOGICAL_BLOCK = 4 };
+enum { PENDING_LOGICAL_INLINE = 3, PENDING_LOGICAL_BLOCK = 4, PENDING_ALL = UINT8_MAX };
 enum { STRUCT_FIRST = 1, STRUCT_LAST = 2, STRUCT_EMPTY = 4 };
 enum {
     TERM_TYPE = 1, TERM_NO_NAMESPACE, TERM_ID, TERM_CLASS, TERM_ROOT, TERM_SCOPE, TERM_FIRST_CHILD, TERM_LAST_CHILD,
@@ -178,7 +178,7 @@ enum {
     GAP_SHORTHAND,
     GRID_SHORTHAND,
     GRID_TEMPLATE_SHORTHAND,
-    GRID_ROW_SHORTHAND, GRID_COLUMN_SHORTHAND, GRID_AREA_SHORTHAND, FONT_SHORTHAND
+    GRID_ROW_SHORTHAND, GRID_COLUMN_SHORTHAND, GRID_AREA_SHORTHAND, FONT_SHORTHAND, ALL_SHORTHAND
 };
 static bool sizing_property(int p) { return p >= WIDTH && p <= MAX_HEIGHT; }
 static bool spacing_property(int p) {
@@ -1516,7 +1516,8 @@ static int property(const char *s) {
     static const struct {
         const char *name;
         int prop;
-    } names[] = {{"color", COLOR},
+    } names[] = {{"all", ALL_SHORTHAND},
+                 {"color", COLOR},
                  {"background-color", BACKGROUND},
                  {"background-image", BACKGROUND_IMAGE},
                  {"background", BACKGROUND_SHORTHAND},
@@ -2498,7 +2499,7 @@ static int radial_header(const char *text, sb_gradient *gradient) {
 
 /* A pending shorthand retains its grammar even if a later declaration
  * wins only one of the twelve independent longhand cascade slots. */
-_Static_assert(BORDER_BLOCK <= UINT8_MAX, "border property must fit pending_shorthand");
+_Static_assert(BORDER_BLOCK < PENDING_ALL, "border property must fit pending_shorthand");
 typedef struct {
     int values[12];
     color_kind colors[4];
@@ -3271,6 +3272,44 @@ static bool font_metrics_value(char *text, int *size, int *line) {
     return false;
 }
 
+static decl *declarations(sb_arena *a, char *s, int *failed);
+
+/* Probe the existing pending-shorthand expansion to obtain its actual
+ * longhand slots. The temporary declaration is never applied or retained. */
+static int revert_declaration(sb_arena *a, decl **first, int p, const char *name, const char *raw, int imp) {
+    if (p < 0) return 0;
+    if (p == TEXT_ALIGN)
+        return set_pending(a, first, TEXT_ALIGN, imp, raw, true) ||
+               set_pending(a, first, TEXT_ALIGN_LAST, imp, raw, true) ? -1 : 0;
+    if (p < PROPERTIES) return set_pending(a, first, p, imp, raw, false);
+    if (p == ALL_SHORTHAND) {
+        for (int i = 0; i < PROPERTIES; ++i)
+            if (set_pending(a, first, i, imp, raw, false)) return -1;
+        return 0;
+    }
+    if (p == GRID_SHORTHAND) {
+        const int slots[] = {GRID_ROWS, GRID_COLUMNS, GRID_AUTO_ROWS, GRID_AUTO_COLUMN, GRID_AUTO_FLOW};
+        for (size_t i = 0; i < sizeof slots / sizeof slots[0]; ++i)
+            if (set_pending(a, first, slots[i], imp, raw, true)) return -1;
+        return 0;
+    }
+    sb_arena probe = {.view = a->view};
+    size_t length = strlen(name);
+    const char suffix[] = ":var(--internal-revert-probe)";
+    if (length > SIZE_MAX - sizeof suffix) return sb_fail(a->view, "CSS declaration too large");
+    char *text = sb_alloc(&probe, length + sizeof suffix);
+    if (!text) return -1;
+    memcpy(text, name, length);
+    memcpy(text + length, suffix, sizeof suffix);
+    int failed = 0;
+    decl *parsed = declarations(&probe, text, &failed);
+    for (decl *d = parsed; d && !failed; d = d->next)
+        if (d->prop >= 0 && d->prop < PROPERTIES &&
+            set_pending(a, first, d->prop, imp, raw, d->pending_shorthand)) failed = 1;
+    sb_release(&probe);
+    return failed ? -1 : 0;
+}
+
 static decl *declarations(sb_arena *a, char *s, int *failed) {
     decl *first = NULL;
     while (*s) {
@@ -3331,6 +3370,14 @@ static decl *declarations(sb_arena *a, char *s, int *failed) {
                         d->important = imp; d->custom->value = v;
                     }
                 }
+            } else if (eq_ascii(v, "revert-layer") || eq_ascii(v, "revert")) {
+                if (revert_declaration(a, &first, p, name, v, imp)) *failed = 1;
+            } else if (p == ALL_SHORTHAND && (contains_var(v) || eq_ascii(v, "inherit") ||
+                                               eq_ascii(v, "initial") || eq_ascii(v, "unset"))) {
+                int syntax = custom_syntax(a, v);
+                if (syntax < 0) *failed = 1;
+                else if (syntax) for (int i = 0; i < PROPERTIES; ++i)
+                    if (set_pending(a, &first, i, imp, v, PENDING_ALL)) { *failed = 1; break; }
             } else if (p == FONT_SHORTHAND) {
                 int size, line;
                 if (contains_var(v) || eq_ascii(v, "inherit") || eq_ascii(v, "initial") || eq_ascii(v, "unset")) {
@@ -5754,6 +5801,33 @@ static int prepare_lists(sb_document *doc, selector *sel, sb_arena *scratch,
 /* Custom properties are computed per element and live only in this restyle's
  * scratch arena. The supported color, background, size, spacing, gap, inset
  * font and grid-template longhands use this bounded substitution path. */
+typedef struct { bool active, inline_only, origin; int layer; } revert_cutoff;
+static bool revert_allows(const layer_registry *layers, revert_cutoff cutoff, int layer, int important) {
+    if (!cutoff.active) return true;
+    if (cutoff.origin) return false;
+    if (cutoff.inline_only) return layer != LAYER_INLINE;
+    if (important || layer == LAYER_INLINE) return false;
+    return layer_compare(layers, layer, cutoff.layer, false) < 0;
+}
+static void revert_advance(revert_cutoff *cutoff, int layer) {
+    cutoff->active = true;
+    cutoff->inline_only = layer == LAYER_INLINE;
+    cutoff->origin = false;
+    cutoff->layer = layer;
+}
+static void revert_origin(revert_cutoff *cutoff) {
+    cutoff->active = true;
+    cutoff->origin = true;
+}
+static int revert_rank_better(const layer_registry *layers, const rank *old,
+                              int important, int specificity, int layer, size_t order) {
+    if (!old->set) return 1;
+    if (important != old->important) return important > old->important;
+    int comparison = layer_compare(layers, layer, old->layer, important);
+    return comparison ? comparison > 0 : specificity != old->specificity ?
+           specificity > old->specificity : order >= old->order;
+}
+
 typedef struct custom_value {
     const char *name, *raw, *computed;
     int important, specificity, resolving, layer;
@@ -5761,15 +5835,30 @@ typedef struct custom_value {
     bool cyclic;
     struct custom_value *next;
 } custom_value;
+typedef struct custom_candidate {
+    decl *declaration;
+    int layer, specificity;
+    size_t order;
+    struct custom_candidate *next;
+} custom_candidate;
+typedef struct {
+    custom_value *entry;
+    custom_candidate *candidates, *winner;
+    rank selected;
+    revert_cutoff cutoff;
+} custom_roll;
 typedef struct {
     sb_arena *arena;
     sb_view *view;
     sb_style_budget *budget;
     const layer_registry *layers;
+    custom_roll *rolls;
+    sb_arena *candidate_arena;
+    int roll_count;
     custom_value *head, *parent;
     custom_value *stack[CUSTOM_DEPTH];
     int stack_depth;
-    bool failed;
+    bool failed, retry;
 } custom_context;
 static custom_value *custom_find(custom_context *ctx, custom_value *entry, const char *name, size_t len) {
     int count = 0;
@@ -5800,6 +5889,23 @@ static int custom_collect(custom_context *ctx, decl *d, int specificity, int lay
             if (!entry) return -1;
             entry->name = d->custom->name; entry->next = ctx->head; ctx->head = entry;
             entry->specificity = -1;
+        }
+        if (ctx->rolls) {
+            int index = 0;
+            while (index < ctx->roll_count && ctx->rolls[index].entry != entry) {
+                if (ctx->budget && style_charge(ctx->view, ctx->budget)) return -1;
+                ++index;
+            }
+            if (index == ctx->roll_count) {
+                if (ctx->roll_count == CUSTOM_LIMIT) return sb_fail(ctx->view, "CSS custom property limit exceeded");
+                ctx->rolls[ctx->roll_count++].entry = entry;
+            }
+            custom_candidate *candidate = sb_alloc(ctx->candidate_arena, sizeof *candidate);
+            if (!candidate) return -1;
+            *candidate = (custom_candidate){.declaration = d, .layer = layer, .specificity = specificity,
+                                             .order = o, .next = ctx->rolls[index].candidates};
+            ctx->rolls[index].candidates = candidate;
+            continue;
         }
         if (entry->specificity >= 0 && (entry->important > d->important ||
             (entry->important == d->important &&
@@ -5893,6 +5999,20 @@ static int custom_resolve(custom_context *ctx, custom_value *entry, int depth) {
     --ctx->stack_depth; entry->resolving = 0;
     if (ok < 0) return -1;
     if (!ok || entry->cyclic) { entry->cyclic = true; return 1; }
+    if (ctx->rolls) {
+        char keyword[CUSTOM_TEXT + 1];
+        memcpy(keyword, buffer, used);
+        keyword[used] = 0;
+        char *word = trim(keyword);
+        if (eq_ascii(word, "revert-layer") || eq_ascii(word, "revert")) {
+            for (int i = 0; i < ctx->roll_count; ++i) if (ctx->rolls[i].entry == entry && ctx->rolls[i].winner) {
+                if (eq_ascii(word, "revert")) revert_origin(&ctx->rolls[i].cutoff);
+                else revert_advance(&ctx->rolls[i].cutoff, ctx->rolls[i].selected.layer);
+                ctx->retry = true;
+                return -1;
+            }
+        }
+    }
     entry->computed = sb_copy(ctx->arena, buffer, used);
     return entry->computed ? 1 : -1;
 }
@@ -5937,6 +6057,86 @@ static int custom_compute(custom_context *ctx) {
         if (custom_resolve(ctx, entry, 0) < 0) return -1;
     return 0;
 }
+/* Candidate cutoffs only move toward lower-priority layers. Recompute the
+ * complete local environment after each change so dependencies and cycles
+ * never retain values from an obsolete winner. */
+static int custom_revert_compute(custom_context *ctx) {
+    sb_arena values = {.view = ctx->view};
+    sb_arena *saved = ctx->arena;
+    int result = -1;
+    for (int pass = 0; pass <= CUSTOM_LIMIT * (LAYER_LIMIT + 2); ++pass) {
+        sb_release(&values);
+        ctx->arena = &values;
+        bool changed = false;
+        for (int i = 0; i < ctx->roll_count; ++i) {
+            custom_roll *roll = &ctx->rolls[i];
+            roll->winner = NULL;
+            roll->selected = (rank){0};
+            for (custom_candidate *c = roll->candidates; c; c = c->next) {
+                if (ctx->budget && style_charge(ctx->view, ctx->budget)) goto done;
+                decl *d = c->declaration;
+                if (!revert_allows(ctx->layers, roll->cutoff, c->layer, d->important) ||
+                    !revert_rank_better(ctx->layers, &roll->selected, d->important,
+                                        c->specificity, c->layer, c->order)) continue;
+                roll->selected = (rank){.set = 1, .important = d->important, .specificity = c->specificity,
+                                        .layer = c->layer, .order = c->order};
+                roll->winner = c;
+            }
+            roll->entry->raw = roll->winner ? roll->winner->declaration->custom->value : "inherit";
+            roll->entry->computed = NULL;
+            roll->entry->cyclic = false;
+            roll->entry->resolving = 0;
+            if (roll->winner && (eq_ascii(roll->entry->raw, "revert-layer") || eq_ascii(roll->entry->raw, "revert"))) {
+                if (eq_ascii(roll->entry->raw, "revert")) revert_origin(&roll->cutoff);
+                else revert_advance(&roll->cutoff, roll->selected.layer);
+                changed = true;
+            }
+        }
+        if (changed) continue;
+        ctx->retry = false;
+        if (custom_compute(ctx)) {
+            if (ctx->retry) continue;
+            goto done;
+        }
+        for (int i = 0; i < ctx->roll_count; ++i) {
+            custom_value *entry = ctx->rolls[i].entry;
+            if (entry->computed) {
+                entry->computed = sb_copy(saved, entry->computed, strlen(entry->computed));
+                if (!entry->computed) goto done;
+            }
+        }
+        result = 0;
+        goto done;
+    }
+    sb_fail(ctx->view, "CSS revert-layer work limit exceeded");
+done:
+    ctx->arena = saved;
+    sb_release(&values);
+    return result;
+}
+
+static int custom_revert_for_node(custom_context *ctx, sb_document *doc, size_t node,
+                                  rule *rules, decl *inline_decls, const selector_state *state) {
+    sb_arena candidates = {.view = ctx->view};
+    custom_roll rolls[CUSTOM_LIMIT] = {{0}};
+    size_t order = 0;
+    int result = -1;
+    ctx->rolls = rolls;
+    ctx->candidate_arena = &candidates;
+    for (rule *r = rules; r; r = r->next) {
+        int matched = matches(doc, node, r, ctx->view, ctx->budget, state);
+        if (matched < 0 || (matched && custom_collect(ctx, r->decls, r->selector.specificity, r->layer, &order)))
+            goto done;
+    }
+    if (custom_collect(ctx, inline_decls, INT_MAX, LAYER_INLINE, &order) || custom_revert_compute(ctx)) goto done;
+    result = 0;
+done:
+    sb_release(&candidates);
+    ctx->rolls = NULL;
+    ctx->candidate_arena = NULL;
+    return result;
+}
+
 static int pending_spacing_value(int property, char *text, uint8_t shorthand, int *out) {
     char *tokens[4];
     int count = shorthand_tokens(text, tokens, 4), values[4];
@@ -5981,13 +6181,105 @@ static int pending_spacing_value(int property, char *text, uint8_t shorthand, in
     *out = values[property - first]; return 1;
 }
 
+static int revert_consider(decl *d, int specificity, int layer, size_t *order,
+                           const layer_registry *layers, const revert_cutoff cutoffs[],
+                           rank ranks[], const decl *winners[], sb_view *view, sb_style_budget *budget) {
+    for (; d; d = d->next) {
+        if (d->prop < 0) continue;
+        if (d->prop >= PROPERTIES) return sb_fail(view, "CSS declaration property out of range");
+        if (budget && style_charge(view, budget)) return -1;
+        int p = d->prop;
+        size_t position = (*order)++;
+        if (!revert_allows(layers, cutoffs[p], layer, d->important) ||
+            !revert_rank_better(layers, &ranks[p], d->important, specificity, layer, position)) continue;
+        ranks[p] = (rank){.set = 1, .important = d->important, .specificity = specificity,
+                          .layer = layer, .order = position};
+        winners[p] = d;
+    }
+    return 0;
+}
+
+/* Re-select only on pages containing the rollback keyword. A cutoff moves
+ * strictly down the cascade on every iteration; the loop is also work-charged. */
+static int revert_winners(sb_document *doc, size_t node, rule *rules, decl *inline_decls,
+                          sb_view *view, sb_style_budget *budget, const selector_state *state,
+                          custom_context *custom, const decl *winners[]) {
+    revert_cutoff cutoffs[PROPERTIES] = {{0}};
+    for (int pass = 0; pass <= LAYER_LIMIT + 2; ++pass) {
+        rank selected[PROPERTIES] = {{0}};
+        memset(winners, 0, PROPERTIES * sizeof *winners);
+        size_t order = 0;
+        for (rule *r = rules; r; r = r->next) {
+            int matched = matches(doc, node, r, view, budget, state);
+            if (matched < 0) return -1;
+            if (matched && revert_consider(r->decls, r->selector.specificity, r->layer, &order,
+                                           custom->layers, cutoffs, selected, winners, view, budget)) return -1;
+        }
+        if (revert_consider(inline_decls, INT_MAX, LAYER_INLINE, &order, custom->layers,
+                            cutoffs, selected, winners, view, budget)) return -1;
+        bool changed = false;
+        for (int p = 0; p < PROPERTIES; ++p) {
+            const decl *d = winners[p];
+            if (!d || !d->has_pending) continue;
+            char buffer[CUSTOM_TEXT + 1];
+            size_t used = 0;
+            int expanded = custom_expand(custom, d->pending, d->pending + strlen(d->pending), buffer, &used, 0);
+            if (expanded < 0) return -1;
+            buffer[used] = 0;
+            char *word = trim(buffer);
+            if (expanded && (eq_ascii(word, "revert-layer") || eq_ascii(word, "revert"))) {
+                if (eq_ascii(word, "revert")) revert_origin(&cutoffs[p]);
+                else revert_advance(&cutoffs[p], selected[p].layer);
+                changed = true;
+            }
+        }
+        if (!changed) return 0;
+    }
+    return sb_fail(view, "CSS revert-layer work limit exceeded");
+}
+static int revert_hint(sb_view *view, sb_style_budget *budget, const char *s) {
+    const char keyword[] = "revert";
+    const char *start = s;
+    size_t next_charge = 0;
+    char quote = 0;
+    bool comment = false;
+    for (; *s; ++s) {
+        size_t scanned = (size_t)(s - start);
+        if (budget && scanned >= next_charge) {
+            if (style_charge(view, budget)) return -1;
+            next_charge = scanned + 64;
+        }
+        if (comment) {
+            if (*s == '*' && s[1] == '/') { ++s; comment = false; }
+            continue;
+        }
+        if (*s == '\\' && s[1]) { ++s; continue; }
+        if (quote) { if (*s == quote) quote = 0; continue; }
+        if (*s == '\'' || *s == '"') { quote = *s; continue; }
+        if (*s == '/' && s[1] == '*') { ++s; comment = true; continue; }
+        if (s > start && (ident(s[-1]) || (unsigned char)s[-1] >= 0x80)) continue;
+        size_t i = 0;
+        while (keyword[i] && s[i] && ascii_lower((unsigned char)s[i]) == keyword[i]) ++i;
+        if (keyword[i]) continue;
+        const char *end = s + i;
+        if (end[0] == '-' && end[1] && end[2] && end[3] && end[4] && end[5] &&
+            ascii_lower((unsigned char)end[1]) == 'l' && ascii_lower((unsigned char)end[2]) == 'a' &&
+            ascii_lower((unsigned char)end[3]) == 'y' && ascii_lower((unsigned char)end[4]) == 'e' &&
+            ascii_lower((unsigned char)end[5]) == 'r') end += 6;
+        if (!ident(*end) && (unsigned char)*end < 0x80) return 1;
+    }
+    return 0;
+}
+
 static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer, size_t *order,
                  int parent_font, int root_font, uint32_t parent_color, int parent_space, bool parent_wrap,
                  const sb_style *parent,
                  int *line_raw, int *indent_raw, int *border_width, int *border_solid, sb_view *view,
-                 sb_style_budget *budget, custom_context *custom) {
+                 sb_style_budget *budget, custom_context *custom, const decl *const winners[]) {
     for (; d; d = d->next) {
-        if (d->prop == -1) continue;
+        if (d->prop < 0) continue;
+        if (d->prop >= PROPERTIES) return sb_fail(view, "CSS declaration property out of range");
+        if (winners && winners[d->prop] != d) continue;
         if (budget && style_charge(view, budget))
             return -1;
         rank *r = &ranks[d->prop];
@@ -6005,6 +6297,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
         r->layer = layer;
         r->order = o;
         r->color_kind = d->color_kind;
+        uint8_t pending_shorthand = d->pending_shorthand == PENDING_ALL ?
+                                    (border_longhand(d->prop) ? (uint8_t)d->prop : 0) : d->pending_shorthand;
         int resolved_value = d->value;
         bool resolved_negative = d->grid_negative;
         bool resolved_order_inherit = d->order_inherit;
@@ -6016,8 +6310,14 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
             if (expanded < 0) return -1;
             buffer[used] = 0;
             char *text = trim(buffer);
+            if (d->pending_shorthand == PENDING_ALL &&
+                (!expanded || (!eq_ascii(text, "inherit") && !eq_ascii(text, "initial") && !eq_ascii(text, "unset")))) {
+                memcpy(buffer, "unset", sizeof "unset");
+                text = buffer;
+                expanded = 1;
+            }
             int color;
-            if (d->pending_shorthand && (d->prop == BACKGROUND || d->prop == BACKGROUND_IMAGE ||
+            if (pending_shorthand && (d->prop == BACKGROUND || d->prop == BACKGROUND_IMAGE ||
                                          d->prop == BACKGROUND_CLIP || d->prop == BACKGROUND_ORIGIN ||
                                          d->prop == BACKGROUND_SIZE ||
                                          d->prop == BACKGROUND_POSITION || d->prop == BACKGROUND_REPEAT)) {
@@ -6096,7 +6396,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
                 if (inherit) {
                     line = -1;
                     kind = COLOR_INHERIT;
-                } else if (d->pending_shorthand) {
+                } else if (pending_shorthand) {
                     if (expanded && !eq_ascii(text, "initial") && !eq_ascii(text, "unset") &&
                         !decoration_text_value(text, &line, &decoration_color, &kind)) {
                         line = 0; decoration_color = 0; kind = COLOR_CURRENT;
@@ -6123,18 +6423,18 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
                 if (!expanded || !grid_flow_value(text, &resolved_value)) resolved_value = 0;
             } else if (grid_line_property(d->prop)) {
                 int lines[4]; bool negatives[4];
-                size_t limit = d->pending_shorthand == 2 ? 4 : 2;
-                if (expanded && d->pending_shorthand && grid_line_parts(text, limit, lines, negatives)) {
-                    int side = d->pending_shorthand == 2 ?
+                size_t limit = pending_shorthand == 2 ? 4 : 2;
+                if (expanded && pending_shorthand && grid_line_parts(text, limit, lines, negatives)) {
+                    int side = pending_shorthand == 2 ?
                         (d->prop == GRID_ROW_START ? 0 : d->prop == GRID_COLUMN_START ? 1 :
                          d->prop == GRID_ROW_END ? 2 : 3) :
                         (d->prop == GRID_ROW_END || d->prop == GRID_COLUMN_END);
                     resolved_value = lines[side]; resolved_negative = negatives[side];
-                } else if (!expanded || d->pending_shorthand ||
+                } else if (!expanded || pending_shorthand ||
                            !grid_line_value(text, &resolved_value, &resolved_negative, true)) {
                     resolved_value = 0; resolved_negative = false;
                 }
-            } else if (grid_template_property(d->prop) && d->pending_shorthand) {
+            } else if (grid_template_property(d->prop) && pending_shorthand) {
                 int32_t rows[2 * SB_GRID_COLUMNS], columns[2 * SB_GRID_COLUMNS];
                 int row_count, column_count;
                 if (!expanded || !grid_template_pair(text, rows, &row_count, columns, &column_count)) {
@@ -6158,7 +6458,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
                 else if (eq_ascii(text, "initial"))
                     resolved_value = d->prop == FONT_SIZE ? INITIAL_FONT_SIZE : LINE_NORMAL;
-                else if (d->pending_shorthand) {
+                else if (pending_shorthand) {
                     int size, line;
                     if (!font_metrics_value(text, &size, &line))
                         resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
@@ -6171,11 +6471,11 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
                                      d->prop == OBJECT_X ? (parent ? parent->object_x : 0) :
                                                           (parent ? parent->object_y : 0);
                 else if (!expanded || !(d->prop == OBJECT_FIT ? value(OBJECT_FIT, text, &resolved_value) :
-                                                               pending_spacing_value(d->prop, text, d->pending_shorthand, &resolved_value)))
+                                                               pending_spacing_value(d->prop, text, pending_shorthand, &resolved_value)))
                     resolved_value = 0;
             } else if (border_longhand(d->prop)) {
                 border_values parsed;
-                if (expanded && parse_border(d->pending_shorthand, text, &parsed)) {
+                if (expanded && parse_border(pending_shorthand, text, &parsed)) {
                     resolved_value = parsed.values[d->prop - BORDER];
                     if (d->prop >= BORDER_COLOR) r->color_kind = parsed.colors[d->prop - BORDER_COLOR];
                 } else {
@@ -6189,7 +6489,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
                 else if (!expanded || !value(d->prop, text, &resolved_value))
                     resolved_value = 0;
             } else if (text_style_property(d->prop)) {
-                if (d->prop == TEXT_ALIGN_LAST && d->pending_shorthand) {
+                if (d->prop == TEXT_ALIGN_LAST && pending_shorthand) {
                     int align;
                     if (!expanded || !value(TEXT_ALIGN, text, &align) || align == ALIGN_INHERIT)
                         resolved_value = -1;
@@ -6213,12 +6513,12 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, int layer,
                 if (!resolved_order_inherit && (!expanded || !value(ORDER, text, &resolved_value)))
                     resolved_value = 0;
             } else if (alignment_property(d->prop) || flex_size_property(d->prop)) {
-                if (!expanded || !(d->pending_shorthand
-                                   ? pending_spacing_value(d->prop, text, d->pending_shorthand, &resolved_value)
+                if (!expanded || !(pending_shorthand
+                                   ? pending_spacing_value(d->prop, text, pending_shorthand, &resolved_value)
                                    : value(d->prop, text, &resolved_value)))
                     (void)value(d->prop, "initial", &resolved_value);
-            } else if (!expanded || !(d->pending_shorthand
-                                      ? pending_spacing_value(d->prop, text, d->pending_shorthand, &resolved_value)
+            } else if (!expanded || !(pending_shorthand
+                                      ? pending_spacing_value(d->prop, text, pending_shorthand, &resolved_value)
                                       : value(d->prop, text, &resolved_value)))
                 resolved_value = inset_property(d->prop) ? INT_MIN : 0;
             if (!border_longhand(d->prop) && !sizing_property(d->prop) && !spacing_property(d->prop) &&
@@ -7007,7 +7307,20 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     }
     if (prepare_selectors(doc, rules, &scratch, &state)) goto done;
     unsigned char *skipped = NULL;
-    bool uses_custom = false, check_inline = false;
+    bool uses_custom = false, check_inline = false, uses_revert = false;
+    for (r = rules; r && !uses_revert; r = r->next)
+        for (decl *d = r->decls; d; d = d->next) {
+            const char *text = d->prop == -1 ? d->custom->value : d->has_pending ? d->pending : NULL;
+            if (!text) continue;
+            int found = revert_hint(view, budget, text);
+            if (found < 0) goto done;
+            if (found) { uses_revert = true; break; }
+        }
+    for (i = 0; i < doc->count && !uses_revert; ++i) if (doc->nodes[i].inline_css) {
+        int found = revert_hint(view, budget, doc->nodes[i].inline_css);
+        if (found < 0) goto done;
+        if (found) uses_revert = true;
+    }
     for (r = rules; r && !uses_custom; r = r->next)
         for (decl *d = r->decls; d; d = d->next)
             if (d->prop == -1 || d->has_pending) {
@@ -7016,6 +7329,11 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
     for (i = 0; i < doc->count && !uses_custom; ++i)
         if (doc->nodes[i].inline_css && (strstr(doc->nodes[i].inline_css, "--") ||
             contains_var(doc->nodes[i].inline_css))) uses_custom = true;
+    /* A caller budget takes precedence. Without one, cap the new repeated
+     * rollback scans across the whole restyle, not independently per node. */
+    sb_style_budget rollback_budget = {.remaining = (size_t)SB_STYLE_POLL * LAYER_LIMIT * 16,
+                                       .until_poll = SB_STYLE_POLL};
+    sb_style_budget *rollback_work = uses_revert && !budget ? &rollback_budget : budget;
     custom_value **environments = NULL;
     if (uses_custom) {
         if (doc->count > SIZE_MAX / sizeof *environments) goto done;
@@ -7033,7 +7351,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
         int root_font = i ? doc->nodes[0].style.font_size : INITIAL_FONT_SIZE;
         uint32_t parent_color = i ? doc->nodes[n->parent].style.color : 0;
         const sb_style *parent = i ? &doc->nodes[n->parent].style : NULL;
-        custom_context custom = {.arena = &scratch, .view = view, .budget = budget, .layers = &layers,
+        custom_context custom = {.arena = &scratch, .view = view, .budget = uses_revert ? rollback_work : budget, .layers = &layers,
             .head = i && environments ? environments[n->parent] : NULL,
             .parent = i && environments ? environments[n->parent] : NULL};
         int parent_space = !parent ? SPACE_NORMAL : parent->pre ? SPACE_PRE :
@@ -7120,28 +7438,34 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
                 if (failed) goto done;
             }
             if (uses_custom) {
-                size_t custom_order = 0;
-                for (r = rules; r; r = r->next) {
-                    int matched = matches(doc, i, r, view, budget, &state);
-                    if (matched < 0) goto done;
-                    if (matched && custom_collect(&custom, r->decls, r->selector.specificity, r->layer, &custom_order)) goto done;
+                if (uses_revert) {
+                    if (custom_revert_for_node(&custom, doc, i, rules, inline_decls, &state)) goto done;
+                } else {
+                    size_t custom_order = 0;
+                    for (r = rules; r; r = r->next) {
+                        int matched = matches(doc, i, r, view, budget, &state);
+                        if (matched < 0) goto done;
+                        if (matched && custom_collect(&custom, r->decls, r->selector.specificity, r->layer, &custom_order)) goto done;
+                    }
+                    if (custom_collect(&custom, inline_decls, INT_MAX, LAYER_INLINE, &custom_order) || custom_compute(&custom)) goto done;
                 }
-                if (custom_collect(&custom, inline_decls, INT_MAX, LAYER_INLINE, &custom_order) || custom_compute(&custom)) goto done;
             }
+            const decl *selected[PROPERTIES];
+            if (uses_revert && revert_winners(doc, i, rules, inline_decls, view, rollback_work, &state, &custom, selected)) goto done;
             for (r = rules; r; r = r->next) {
                 int matched = matches(doc, i, r, view, budget, &state);
                 if (matched < 0)
                     goto done;
                 if (matched && apply(s, ranks, r->decls, r->selector.specificity, r->layer, &order,
                                      parent_font, root_font, parent_color, parent_space, parent_wrap, parent,
-                                     &line_raw, &indent_raw, border_width, border_solid, view, budget, &custom))
+                                     &line_raw, &indent_raw, border_width, border_solid, view, budget, &custom, uses_revert ? selected : NULL))
                     goto done;
             }
             if (inline_decls) {
                 if (apply(s, ranks, inline_decls, INT_MAX, LAYER_INLINE, &order, parent_font, root_font, parent_color,
                           parent_space, parent_wrap, parent,
                           &line_raw, &indent_raw, border_width, border_solid,
-                          view, budget, &custom))
+                          view, budget, &custom, uses_revert ? selected : NULL))
                     goto done;
             }
             if (ranks[BACKGROUND].color_kind == COLOR_INHERIT && i) {
