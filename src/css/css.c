@@ -1725,16 +1725,37 @@ typedef struct {
     bool inherit_image, has_image;
     sb_gradient gradient;
 } background_value;
-/* The supported background shorthand is one color, one gradient, or inherit. */
+/* A single layer can supply an image and a color in either order. */
 static int parse_background_value(const char *v, background_value *out) {
     *out = (background_value){.color = paint_color_value(0, 255), .clip = SB_BACKGROUND_BORDER};
-    if (eq_ascii(v, "currentcolor")) out->kind = COLOR_CURRENT;
-    else if (eq_ascii(v, "inherit")) {
+    if (eq_ascii(v, "inherit")) {
         out->kind = COLOR_INHERIT; out->clip = -1; out->inherit_image = true;
-    } else if (eq_ascii(v, "none") || eq_ascii(v, "initial") || eq_ascii(v, "unset")) { }
-    else if (gradient_value(v, &out->gradient)) out->has_image = true;
-    else if (!value(BACKGROUND, v, &out->color)) return 0;
-    return 1;
+        return 1;
+    }
+    if (eq_ascii(v, "initial") || eq_ascii(v, "unset")) return 1;
+    char storage[4096];
+    size_t length = strlen(v);
+    if (!length || length >= sizeof storage) return 0;
+    memcpy(storage, v, length + 1);
+    char *rest = storage;
+    bool image_seen = false, color_seen = false;
+    while (*rest) {
+        char *part = gradient_token(&rest);
+        if (!part) return 0;
+        if (eq_ascii(part, "none")) {
+            if (image_seen) return 0;
+            image_seen = true;
+        } else if (!image_seen && gradient_value(part, &out->gradient)) {
+            image_seen = true;
+            out->has_image = true;
+        } else {
+            if (color_seen) return 0;
+            if (eq_ascii(part, "currentcolor")) out->kind = COLOR_CURRENT;
+            else if (!value(BACKGROUND, part, &out->color)) return 0;
+            color_seen = true;
+        }
+    }
+    return image_seen || color_seen;
 }
 static int background_shorthand(sb_arena *a, decl **first, const char *v, int imp) {
     background_value parsed;

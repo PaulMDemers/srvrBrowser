@@ -162,14 +162,19 @@ static void repeating_canvas(void) {
 
 /* The first fade sees two different backdrops along each row. The next
  * layer has its own translucent background color below the gradient. */
-static void transparent_stops(void) {
-    const char html[] = "<style>body{margin:0;background-color:yellow;"
+static void transparent_stops(int shorthand) {
+    const char *html = shorthand ? "<style>body{margin:0;--layer:linear-gradient(to right,blue 50%,transparent 50%);"
+        "background:yellow var(--layer);background:red green}"
+        "div{height:8px;--clear:transparent;background:linear-gradient(red,var(--clear))}"
+        ".bands{background:repeating-linear-gradient(to right,"
+        "transparent 0 2px,#00ff0088 2px 4px) #0008;background:none none}</style><div></div><div class=bands></div>" :
+        "<style>body{margin:0;background-color:yellow;"
         "background-image:linear-gradient(to right,blue 50%,transparent 50%)}"
         "div{height:8px;--clear:transparent;background:linear-gradient(red,var(--clear))}"
         ".bands{background-color:#0008;background-image:repeating-linear-gradient(to right,"
         "transparent 0 2px,#00ff0088 2px 4px)}</style><div></div><div class=bands></div>";
     sb_view *v = sb_srvrui_create(NULL);
-    assert(v && !sb_view_load_html(v, html, sizeof html - 1));
+    assert(v && !sb_view_load_html(v, html, strlen(html)));
     for (int z = 1; z <= 2; ++z) for (int d = 1; d <= 2; ++d) {
         int s = z*d, w = 16*z, h = 20*z, stride = w*d + 1;
         uint32_t pixels[65*80] = {0};
@@ -201,7 +206,8 @@ static void transparent_stops(void) {
 }
 
 int main(void) {
-    transparent_stops();
+    transparent_stops(0);
+    transparent_stops(1);
     repeating_canvas();
     diagonal("to top right", 1, 0, 1);
     diagonal("to left bottom", 1, 1, 0);
