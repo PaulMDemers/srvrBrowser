@@ -123,6 +123,39 @@ static void overlap(int reverse, int full) {
     sb_view_destroy(view);
 }
 
+/* Chrome: 40px/auto/30px/auto, with two short spans followed by
+ * longer overlapping spans, resolves to 40/63/30/83px and 240px total. */
+static void mixed_tracks(int reverse, const char *sizing) {
+    const char *left = "<div style='grid-row:2;grid-column:1/3;width:100px'></div>";
+    const char *right = "<div style='grid-row:2;grid-column:3/5;width:110px'></div>";
+    char html[2048];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:%s;background:red;"
+        "grid-template-columns:40px auto 30px auto;grid-template-rows:10px 10px 10px 10px 10px;"
+        "column-gap:8px}.mark{grid-row:5;background:blue}</style>"
+        "<div id=g><div style='grid-row:1;grid-column:2;width:20px'></div>"
+        "<div style='grid-row:1;grid-column:4;width:40px'></div>"
+        "%s%s<div style='grid-row:3;grid-column:2/5;width:180px'></div>"
+        "<div style='grid-row:4;grid-column:1/5;width:240px'></div>"
+        "<div id=a class=mark style='grid-column:1'></div>"
+        "<div id=b class=mark style='grid-column:2'></div>"
+        "<div id=c class=mark style='grid-column:3'></div>"
+        "<div id=d class=mark style='grid-column:4'></div></div>",
+        sizing, reverse ? right : left, reverse ? left : right);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 400));
+    for (int zoom = 1; zoom <= 2; ++zoom) {
+        assert(!sb_view_set_zoom(view, zoom * 100));
+        assert(fill(view, "g")->w == 240 * zoom);
+        assert(fill(view, "a")->x == 0 && fill(view, "a")->w == 40 * zoom);
+        assert(fill(view, "b")->x == 48 * zoom && fill(view, "b")->w == 63 * zoom);
+        assert(fill(view, "c")->x == 119 * zoom && fill(view, "c")->w == 30 * zoom);
+        assert(fill(view, "d")->x == 157 * zoom && fill(view, "d")->w == 83 * zoom);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     mixed_text("max-content", 90, 90, 70);
     mixed_text("max-content", 100, 100, 75);
@@ -133,6 +166,10 @@ int main(void) {
     empty_track("max-content", 115, 70);
     many_auto_columns();
     for (int reverse = 0; reverse < 2; ++reverse) {
+        mixed_tracks(reverse, "max-content");
+        mixed_tracks(reverse, "min-content");
+        check(168, reverse, "40px auto", 8, 168, 48, 96);
+        check(168, reverse, "auto 40px", 8, 168, 128, 256);
         overlap(reverse, 0);
         overlap(reverse, 1);
         check(168, reverse, "auto auto", 8, 168, 78, 156);
