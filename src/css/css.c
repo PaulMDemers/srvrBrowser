@@ -400,10 +400,11 @@ static int width_percent_encoding(int hundredths, int zero) {
     return !hundredths ? zero : !(hundredths % 100) ? -(hundredths / 100) : -(1000 + hundredths);
 }
 /* One or two signed length-percentage terms. Keep the operands
- * distinct until layout supplies the containing block width. */
-static int calc_width(const char *s, int *out) {
+ * distinct until layout supplies the containing block size. */
+static int calc_size(const char *s, bool vertical, int *out) {
     if (!css_word(&s, "calc") || *s++ != '(') return 0;
     int percent = 0, pixels = 0, op = 1;
+    bool has_percent = false;
     for (int term = 0; term < 2; ++term) {
         while (ws(*s)) ++s;
         int sign = op;
@@ -413,6 +414,7 @@ static int calc_width(const char *s, int *out) {
         int amount;
         const char *end;
         if (percentage_hundredths_end(s, &end, &amount)) {
+            has_percent = true;
             percent += sign * amount;
             s = end;
         } else {
@@ -434,9 +436,13 @@ static int calc_width(const char *s, int *out) {
     }
     if (*s != ')' || s[1] || percent < -SB_CALC_PERCENT || percent > SB_CALC_PERCENT ||
         pixels < -32767 || pixels > 32767) return 0;
-    if (!percent) *out = pixels > 0 ? pixels : INT_MIN;
-    else if (!pixels) *out = percent > 0 ? width_percent_encoding(percent, INT_MIN) : INT_MIN;
-    else {
+    /* A zero percentage is still indefinite in an auto-height parent,
+     * even if it cancels out or is added to an absolute length. */
+    if (!has_percent) *out = pixels > 0 ? pixels : INT_MIN;
+    else if (!pixels) {
+        if (percent < 0) percent = 0;
+        *out = vertical ? -(percent + 1) : width_percent_encoding(percent, INT_MIN);
+    } else {
         if (pixels < -SB_CALC_PX || pixels >= SB_CALC_PX) return 0;
         *out = -(SB_CALC_BASE + (percent + SB_CALC_PERCENT) * (2 * SB_CALC_PX) + pixels + SB_CALC_PX);
     }
@@ -1152,12 +1158,11 @@ static int value(int prop, const char *s, int *out) {
     }
     if (prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH ||
         prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT) {
-        if ((prop == WIDTH || prop == MIN_WIDTH || prop == MAX_WIDTH) &&
-            (*s == 'c' || *s == 'C') && calc_width(s, out)) return 1;
+        bool vertical = prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT;
+        if ((*s == 'c' || *s == 'C') && calc_size(s, vertical, out)) return 1;
         int hundredths;
         if (nonnegative_percentage(s, &hundredths)) {
-            if (prop == HEIGHT || prop == MIN_HEIGHT || prop == MAX_HEIGHT)
-                *out = -(hundredths + 1);
+            if (vertical) *out = -(hundredths + 1);
             else
                 *out = width_percent_encoding(hundredths, INT_MIN);
             return 1;

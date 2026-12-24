@@ -263,24 +263,14 @@ static int percentage_span(sb_layout *l, const sb_style *s, bool vertical, int64
     } else if (trailing) origin = 2 * (end - size);
     return signed_coordinate(l, snap_edge(origin + 2 * size) - snap_edge(origin), out);
 }
-/* Keep 0% distinct from a definite zero length until the containing
- * height is known. */
-static int resolved_height(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
-    if (percent_height(value)) {
-        if (-value - 1 > 100000) return error(l, "invalid percentage size");
-        return percentage_span(l, s, true, (int64_t)basis * (-value - 1), basis, edges, out);
-    }
-    *out = value == INT_MIN ? 0 : sb_scaled(l, value);
-    return 0;
-}
 static int width_hundredths(int value) {
     return value < -1000 ? -value - 1000 : -value * 100;
 }
 /* Return ten-thousandths of a device pixel, including the zoomed
  * absolute term. Clamp before snapping or distributing flex remainders. */
-static int64_t width_exact(const sb_layout *l, int value, int basis) {
+static int64_t size_exact(const sb_layout *l, int value, int basis, bool vertical) {
     if (value > -SB_CALC_BASE) {
-        int percent = width_hundredths(value);
+        int percent = vertical ? -value - 1 : width_hundredths(value);
         return percent <= 100000 ? (int64_t)basis * percent : -1;
     }
     int encoded = -value - SB_CALC_BASE;
@@ -290,12 +280,20 @@ static int64_t width_exact(const sb_layout *l, int value, int basis) {
     int64_t total = (int64_t)basis * percent + (int64_t)pixels * (l->zoom ? l->zoom : 100) * 100;
     return total > 0 ? total : 0;
 }
+/* Keep 0% distinct from a definite zero length until the containing
+ * height is known. */
+static int resolved_height(sb_layout *l, const sb_style *s, int value, int basis, int edges, int *out) {
+    if (percent_height(value))
+        return percentage_span(l, s, true, size_exact(l, value, basis, true), basis, edges, out);
+    *out = value == INT_MIN ? 0 : sb_scaled(l, value);
+    return 0;
+}
 /* Measure character widths at the effective font size. An inherited
  * width or min-width in ch keeps the original font size. */
 static int measure_width(sb_layout *l, const sb_style *s, int value, int available,
                          int edges, int font_size, int *out) {
     if (value < 0 && value != INT_MIN)
-        return percentage_span(l, s, false, width_exact(l, value, available), available, edges, out);
+        return percentage_span(l, s, false, size_exact(l, value, available, false), available, edges, out);
     if (value < SB_WIDTH_CH || value >= SB_WIDTH_CH + 0x10000000)
         return resolved_size(l, value, available, out);
     sb_metrics zero;
@@ -1902,7 +1900,7 @@ static int flex_item_sizes(flow *f, size_t node, int *extra, int *base, flex_ite
         item->raw = raw;
         item->limits = limits;
         if (basis < 0 && basis != INT_MIN && raw == *base) {
-            int64_t exact = width_exact(f->layout, basis, f->width);
+            int64_t exact = size_exact(f->layout, basis, f->width, false);
             if (s->border_box) exact -= (int64_t)edge * 10000;
             if (exact > 0) *fraction = (int)(exact - (int64_t)raw * 10000);
         }
@@ -3034,15 +3032,16 @@ static int place_column(flow *f, const sb_style *style, const flex_line *line,
 static int column_basis(flow *f, const sb_style *s, int edges, int margins[4], bounds limits,
                         const flex_line *line, int remainder, int *base, int *fraction) {
     const sb_style *container = &f->doc->nodes[f->block].style;
-    int basis = s->flex_basis, hundredths;
+    int basis = s->flex_basis;
+    int64_t exact;
     *fraction = 0;
     if (basis < 0 && basis != INT_MIN) {
         /* An indefinite percentage, including 0%, resolves to content.
          * A 0px length stays definite even in an auto-height column. */
         if (f->child_height < 0) { *base = CONTENT_BASIS; return 0; }
-        hundredths = basis == INT_MIN + 1 ? 0 : width_hundredths(basis);
+        exact = basis == INT_MIN + 1 ? 0 : size_exact(f->layout, basis, f->child_height, false);
     } else if (!basis && f->child_height >= 0 && percent_height(s->height)) {
-        hundredths = -s->height - 1;
+        exact = size_exact(f->layout, s->height, f->child_height, true);
     } else {
         *base = -1;
         if (basis) {
@@ -3051,7 +3050,7 @@ static int column_basis(flow *f, const sb_style *s, int edges, int margins[4], b
         }
         return 0;
     }
-    int64_t exact = (int64_t)f->child_height * hundredths;
+    if (exact < 0) return error(f->layout, "invalid percentage size");
     if (s->border_box) exact -= (int64_t)edges * 10000;
     if (nonnegative_size(f->layout, (exact + 5000) / 10000, base)) return -1;
     if (exact <= 0 || *base != constrained(*base, limits)) return 0;
