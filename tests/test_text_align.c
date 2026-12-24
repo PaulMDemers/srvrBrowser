@@ -35,7 +35,24 @@ static void aligned(const char *value, int expected) {
     assert(text(v, "Word")->x == expected);
     sb_view_destroy(v);
 }
+static void calculated_indent(void) {
+    const char *html =
+        "<div style='width:200px;--px:3px;text-indent:calc(50% - var(--px))'>"
+        "<p style='width:100px;padding:0 10px;text-indent:var(--bad)'>first<br>second</p>"
+        "<p style='width:80px;text-indent:inherit'>third</p>"
+        "<p style='width:80px;text-indent:calc(25% - 30px)'>fourth</p>"
+        "<p style='text-indent:initial'>last</p></div>";
+    sb_view *v = page(html, 320);
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(v, 100 * z) && !sb_view_layout(v, 320 * z));
+        assert(text(v,"first")->x == 57 * z && text(v,"second")->x == 10 * z);
+        assert(text(v,"third")->x == 37 * z && text(v,"fourth")->x == -10 * z);
+        assert(text(v,"last")->x == 0);
+    }
+    sb_view_destroy(v);
+}
 int main(void) {
+    calculated_indent();
     aligned("left", 0);
     aligned("start", 0);
     aligned("center", 40); /* floor((101 - 20) / 2) */

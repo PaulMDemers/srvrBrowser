@@ -170,11 +170,11 @@ static bool spacing_property(int p) {
     return (p >= MARGIN_TOP && p <= MARGIN_LEFT) || (p >= PADDING_TOP && p <= PADDING_LEFT);
 }
 static bool inset_property(int p) { return p >= INSET_TOP && p <= INSET_LEFT; }
-static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT; }
 static bool grid_template_property(int p) { return p == GRID_COLUMNS || p == GRID_ROWS; }
 static bool grid_auto_property(int p) { return p == GRID_AUTO_ROWS || p == GRID_AUTO_COLUMN; }
 static bool grid_track_property(int p) { return grid_template_property(p) || grid_auto_property(p); }
 static bool grid_line_property(int p) { return p >= GRID_ROW_START && p <= GRID_COLUMN_END; }
+static bool typography_property(int p) { return p == FONT_SIZE || p == LINE_HEIGHT || p == TEXT_INDENT; }
 static bool pending_property(int p) {
     return p == COLOR || p == BACKGROUND || p == BACKGROUND_IMAGE || p == BACKGROUND_CLIP ||
            p == ROW_GAP || p == COLUMN_GAP ||
@@ -544,9 +544,9 @@ static bool calc_sum(calc_parser *p, int depth, calc_value *out) {
     }
 }
 
-typedef enum { CALC_WIDTH, CALC_HEIGHT, CALC_INSET, CALC_MARGIN, CALC_PADDING } calc_kind;
+typedef enum { CALC_WIDTH, CALC_HEIGHT, CALC_INSET, CALC_SIGNED, CALC_PADDING } calc_kind;
 static int calc_size(const char *s, calc_kind kind, int *out) {
-    bool signed_length = kind == CALC_INSET || kind == CALC_MARGIN;
+    bool signed_length = kind == CALC_INSET || kind == CALC_SIGNED;
     if (!css_word(&s, "calc") || *s != '(') return 0;
     calc_parser parser = {.s = s + 1};
     calc_value result;
@@ -688,6 +688,7 @@ static int relative_value(const char *s, int allow_ch, int *out) {
 /* Indent keeps signed units until the winning font size is computed. */
 enum { INDENT_PERCENT = 0x40000000, INDENT_INHERIT = INT_MIN };
 static int indent_value(const char *s, int *out) {
+    if ((*s == 'c' || *s == 'C') && calc_size(s, CALC_SIGNED, out)) return 1;
     if (eq_ascii(s, "inherit") || eq_ascii(s, "unset")) {
         *out = INDENT_INHERIT;
         return 1;
@@ -1283,7 +1284,7 @@ static int value(int prop, const char *s, int *out) {
         return length_value(s, 0, out);
     }
     if (prop >= MARGIN_TOP && prop <= MARGIN_LEFT) {
-        if ((*s == 'c' || *s == 'C') && calc_size(s, CALC_MARGIN, out)) return 1;
+        if ((*s == 'c' || *s == 'C') && calc_size(s, CALC_SIGNED, out)) return 1;
         if (eq_ascii(s, "auto")) { *out = SB_MARGIN_AUTO; return 1; }
         if (eq_ascii(s, "inherit")) { *out = INT_MIN + 1; return 1; }
         if (eq_ascii(s, "initial") || eq_ascii(s, "unset")) { *out = 0; return 1; }
@@ -3800,6 +3801,8 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                     memset(pending_tracks, 0, sizeof pending_tracks);
                     resolved_value = 0;
                 }
+            } else if (d->prop == TEXT_INDENT) {
+                if (!expanded || !indent_value(text, &resolved_value)) resolved_value = INDENT_INHERIT;
             } else if (typography_property(d->prop)) {
                 if (!expanded || eq_ascii(text, "inherit") || eq_ascii(text, "unset"))
                     resolved_value = d->prop == FONT_SIZE ? parent_font : LINE_INHERIT;
@@ -3983,7 +3986,7 @@ static int apply(sb_style *s, rank ranks[], decl *d, int specificity, size_t *or
                                              : (sb_text_align)d->value;
             break;
         case TEXT_INDENT:
-            *indent_raw = d->value;
+            *indent_raw = resolved_value;
             break;
         case WIDTH:
             s->fit_content_width = resolved_value == WIDTH_INHERIT ? parent && parent->fit_content_width : resolved_value == WIDTH_FIT_CONTENT;
@@ -4121,6 +4124,12 @@ static int box_relative(int raw, int font, int root, int size) {
     return !result && size ? INT_MIN : (int)result;
 }
 static void computed_indent(sb_style *s, int raw, int root_font) {
+    s->text_indent_calc = signed_calc(raw);
+    if (s->text_indent_calc) {
+        s->text_indent_percent = false;
+        s->text_indent = raw;
+        return;
+    }
     int sign = raw < 0 ? -1 : 1;
     int magnitude = raw < 0 ? -raw : raw;
     s->text_indent_percent = (magnitude & INDENT_PERCENT) != 0;
@@ -4353,6 +4362,7 @@ int sb_style_for_viewport(sb_document *doc, int width, int zoom) {
             s->text_align_last = parent->text_align_last;
             s->text_indent = doc->nodes[n->parent].style.text_indent;
             s->text_indent_percent = doc->nodes[n->parent].style.text_indent_percent;
+            s->text_indent_calc = doc->nodes[n->parent].style.text_indent_calc;
             s->line_kind = doc->nodes[n->parent].style.line_kind;
             s->line_height = doc->nodes[n->parent].style.line_height;
         }

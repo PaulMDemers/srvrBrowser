@@ -144,7 +144,26 @@ static void calc_spacing(const pair *p, const uint32_t *ref, int height) {
     }
     assert(bands == 5);
 }
+/* Check the leading ink in all seven lines without assuming a line height. */
+static void calc_indent(const pair *p, const uint32_t *ref, int height) {
+    (void)p;
+    int lines = 0, left = WIDTH;
+    for (int y = 0; y <= height; ++y) {
+        int x = 0;
+        if (y == height) x = WIDTH;
+        else while (x < WIDTH && ref[y * WIDTH + x] == 0xffffff) ++x;
+        if (x == WIDTH && left < WIDTH) {
+            int start = lines == 6 ? 250 : 247;
+            assert(left >= start && left <= start + 2);
+            ++lines;
+            left = WIDTH;
+        } else if (x < left) left = x;
+    }
+    assert(lines == 7);
+}
 static const pair cases[] = {
+    {"css/css-values/calc-text-indent-1.html", "css/css-values/calc-text-indent-1-ref.html",
+     PASS, NULL, calc_indent, 0, 0, 0, 0},
     {"css/css-values/calc-margin-block-1.html", "css/css-values/calc-margin-block-1-ref.html",
      PASS, NULL, calc_spacing, 0, 0, 0, 0},
     {"css/css-values/calc-padding-block-1.html", "css/css-values/calc-padding-block-1-ref.html",

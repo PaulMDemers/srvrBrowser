@@ -478,14 +478,14 @@ The [An+B parser](../src/css/positions.c) accepts `odd`, `even`, signed integers
 
 ### Pinned reftest baseline
 
-[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 219 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
+[Web Platform Tests revision 146d8da](https://github.com/web-platform-tests/wpt/tree/146d8da75992b51c71af28aedcd679e6bb26761c) supplies 222 unmodified static pairs in [third_party/wpt](../third_party/wpt), with the [upstream license](../third_party/wpt/LICENSE.md). Each downloaded file matched its upstream Git blob ID. The local [runner](../tests/test_wpt_baseline.c) loads the selected files offline, renders each supported pair into separate atlas canvases at both 1× and 2× and compares every physical pixel. Each canvas is 800 CSS pixels wide and at least 600 CSS pixels tall. Both canvases expand to fit the taller document up to a 4,096px limit. The runner checks colored rectangles, gradient samples, bordered text rows and continuous text decoration strokes so a blank match cannot pass. This is a small local [reftest](https://web-platform-tests.org/writing-tests/reftests.html) comparison. It does not run the upstream browser harness or establish general compatibility.
 
 ```sh
 ./build/test_wpt_baseline third_party/wpt
 ctest --test-dir build -R wpt_baseline -V
 ```
 
-The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **219 passes, 0 failures and 0 skips**.
+The standalone run returns failure on any pixel mismatch. CTest checks for changes to the recorded outcomes. The current subset has **222 passes, 0 failures and 0 skips**.
 
 | Test | Result | Observation |
 | --- | --- | --- |
@@ -2480,9 +2480,9 @@ The [mixed placement tests](../tests/test_grid_mixed_placement.c) check [row flo
 
 A local Chrome 159 comparison used 200 grids each for definite plus automatic items, additional column locks, additional row locks, both kinds of locks, definite two-column spans and automatic two-column spans. The first group already matched. The remaining groups had 199, 200, 200, 200 and 200 mismatches before the corresponding placement changes. All 1,200 grids matched afterward. This corpus uses uniform 12px columns, 10px rows and integer gaps.
 
-In column flow the same search operates on up to eight rows and 256 columns. The [mixed span cases](../tests/test_grid_mixed_placement.c) use whole-pixel fixed rows. Transposing the Chrome comparison reproduced 200 mismatches with two-row spans and 200 with automatic row spans. All 400 matched after the change. The unit-only cases use a separate placement path.
+In column flow the same search operates on up to eight rows and 256 columns. The [mixed span cases](../tests/test_grid_mixed_placement.c) use whole-pixel fixed rows. Transposing the Chrome comparison reproduced 796 mismatches in the four unit groups and 400 more with definite and automatic two-row spans. All 1,200 matched after the change. Explicit rectangles can also span multiple fixed columns. A locked row with an automatic column span searches for a contiguous run of cells, as does the transposed case with a locked column.
 
-Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 219 static reference pairs and do not execute upstream scripts.
+Two offline adapters exercise fixtures from the [pinned revision](#pinned-reftest-baseline). They run independently of the 222 static reference pairs and do not execute upstream scripts.
 
 - The [column adapter](../tests/test_wpt_grid_spans.c) reads an eight-grid excerpt, supplies the applicable support styles and uses deterministic text metrics. It checks 28 annotated child sizes at each of two zooms. Mixed fixed and automatic column sizing reduced the mismatch count from 20 to zero.
 - The [growth adapter](../tests/test_wpt_grid_growth.c) checks the [original page](../third_party/wpt/css/css-grid/layout-algorithm/grid-spanning-items-unspanned-track-growth-limit-001.html) at 100% and 200% zoom. A second layout adds empty probes that reveal the inner edges at 100px and 225px. With the second item starting at 50px and the grid ending at 350px, both axes give tracks of 50px, 50px, 125px and 125px. A local control changing 300px to 299px produced 19 mismatches.
@@ -2493,7 +2493,7 @@ The [padding reftest](../tests/test_wpt_grid_padding.c) loads an additional [unm
 
 The [custom property tests](../tests/test_css_var.c) cover inheritance, case-sensitive names, cascade priority, nested fallbacks, dependency cycles and invalid values. The engine stores computed values for one restyle. It limits local custom properties to 64, text to 4,096 bytes and recursive expansion to depth 32. Custom names must be unescaped. Substitution currently covers color, [background color](../tests/test_css_var_background.c), [width and height including minimums and maximums](../tests/test_css_var_sizes.c), [individual margin and padding sides](../tests/test_css_var_spacing.c), and [margin and padding shorthands](../tests/test_css_var_spacing_shorthand.c). The [gap tests](../tests/test_css_var_gap.c) cover the shorthand and both longhands in grid and flex layout. The [inset tests](../tests/test_css_var_inset.c) move an absolute box through a class change. The [font tests](../tests/test_css_var_font.c) check inherited line heights and font-relative dimensions when custom properties change. The spacing test checks a box moving from x = 10px to x = 20px as its painted width grows from 26px to 32px and then restores it at both zooms and backing densities.
 
-Variables also work in the supported [background image](../tests/test_css_var_background_image.c) and [background shorthand](../tests/test_css_var_background_shorthand.c) forms. The [explicit tracks](../tests/test_css_var_grid_tracks.c), [implicit tracks](../tests/test_css_var_grid_auto.c) and [grid-template shorthand](../tests/test_css_var_grid_template.c) tests change both axes. Longhands compete separately in the cascade, and changing the template preserves implicit track rules.
+Variables also work in the supported [background image](../tests/test_css_var_background_image.c) and [background shorthand](../tests/test_css_var_background_shorthand.c) forms. The [explicit tracks](../tests/test_css_var_grid_tracks.c), [implicit tracks](../tests/test_css_var_grid_auto.c) and [grid-template shorthand](../tests/test_css_var_grid_template.c) tests change both axes. Longhands compete separately in the cascade, and changing the template preserves implicit track rules. The [grid line](../tests/test_css_var_grid_line.c), [axis shorthand](../tests/test_css_var_grid_line_shorthand.c) and [grid area](../tests/test_css_var_grid_area.c) tests cover negative lines, spans and component overrides.
 
 A trusted script can stage class and text edits on [up to 32 eligible elements](../tests/test_script_batch.c) before a single flush. The [paint test](../tests/test_script_batch_paint.c) checks frame publication, link hits, rollback and reload. The normal viewer continues to ignore page scripts.
 
@@ -2502,6 +2502,8 @@ The [cycle tests](../tests/test_css_var_cycles.c) follow the [substitution algor
 ### Element navigation
 
 Trusted scripts can follow [element links](../tests/test_script_traversal.c), read [children](../tests/test_script_children.c) on elements and the document, and check [parentElement and contains()](../tests/test_script_contains.c). Containment includes the receiver itself and charges a script step per parent link. Text nodes have no script wrappers. The [namedItem tests](../tests/test_script_named_children.c) follow the [DOM collection lookup order](https://dom.spec.whatwg.org/#dom-htmlcollection-nameditem). An earlier name wins over a later matching ID. Chrome 159 preferred the later ID in that case.
+
+The [live class collection](../tests/test_script_class_collection.c) follows pending class changes before publication. A failed flush restores its earlier membership. The [tag collection](../tests/test_script_tag_collection.c) supports the wildcard and ASCII case folding for HTML. The supported XHTML subset compares exact names. Both include the root for a document search and exclude the receiver for an element search. Reads walk the tree under the script step budget. Quirks-mode matching, foreign namespaces, named property access and iterators remain open.
 
 ### Calculated widths
 
@@ -2516,3 +2518,11 @@ The [height tests](../tests/test_calc_height.c) extend the same arithmetic to he
 The [inset tests](../tests/test_inset_percent.c) cover signed lengths and percentages, inheritance, variables and centering between fractional edges. Mixed offsets retain the percentage component even when it cancels to zero. Their whole-pixel coefficient ranges from −1,024 through 1,023. When opposing offsets cross, the [inset-modified containing block](https://drafts.csswg.org/css-position-3/#resolving-inset-overconstraint) shrinks to zero before automatic margins resolve.
 
 A Chrome 159 comparison at a common origin covered 160 cases per side for relative and absolute positioning, plus 160 centered and 160 percentage-sized boxes. Mismatches fell from 1,595 to zero across 1,600 cases. Eight additional pinned offset pairs now match at both backing densities. A local control shifting the first blue strip by 1px produced six different pixels at 1× and 24 at 2×.
+
+### Calculated spacing and text indentation
+
+The [spacing tests](../tests/test_percent_spacing.c) resolve all four [margin and padding percentages](https://www.w3.org/TR/css-box-3/) against the containing block’s inline size. Margins allow negative results and use the same mixed range as offsets. Padding clamps to zero and uses the width range. With a 285px containing block, two paddings of `calc(12.5% + 15px)` add 101.25px to a 23px content width. Snapping once paints a 124px box. Rounding the two sides separately would paint 125px.
+
+A Chrome 159 comparison covered 1,600 boxes with calculated sides, shorthands and custom properties. There were 1,525 mismatches before support and 116 after the first implementation. Correcting far-edge ties and retaining the fractional padding remainder brought that to zero. Both pinned block spacing pairs now match at 1× and 2×.
+
+The [first-line tests](../tests/test_text_align.c) apply [text-indent](https://www.w3.org/TR/css-text-3/#text-indent-property) to the block’s own content width. The calculation survives inheritance, including when a variable is missing. The pinned block indentation test went from 26,122 mismatched pixels to zero. Intrinsic indentation of floats containing inline blocks and font-relative terms in calculations remain open.

@@ -66,7 +66,7 @@ typedef struct {
     int padding[4]; /* top, right, bottom, left; -1..-1000: percent, INT_MIN: 0% */
     sb_line_kind line_kind;
     sb_text_align text_align, text_align_last;
-    int text_indent; /* Signed CSS pixels or a whole percentage of the block width. */
+    int text_indent; /* Signed CSS pixels, whole percentage or signed calculation. */
     int line_height; /* Thousandths of a multiplier or an unzoomed CSS pixel. */
     uint32_t color, background;
     sb_gradient gradient;
@@ -96,7 +96,7 @@ typedef struct {
     bool invisible; /* Inherited visibility:hidden preserves the box. */
     bool flex_row, grid, flow_root, fit_content_width, max_content_width, min_content_width;
     bool flex_column, flex_reverse, flex_wrap, wrap_reverse, grid_column_flow, grid_dense;
-    bool gap_percent, row_gap_percent, text_indent_percent;
+    bool gap_percent, row_gap_percent, text_indent_percent, text_indent_calc;
     bool has_background, background_current; /* Keep currentColor unresolved for inheritance. */
     bool pre, nowrap, pre_line; /* Mutually exclusive. All clear means normal. */
     bool border_box, overflow_wrap, clip_overflow, visible_overflow, z_index_set;

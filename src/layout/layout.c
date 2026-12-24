@@ -3323,14 +3323,17 @@ static int grid_mixed_place(const sb_style *grid, grid_cell *cells, size_t count
     for (size_t i = 0; i < count; ++i) {
         if (cells[i].line == INT_MIN || cells[i].slot != INT_MIN) continue;
         int row = cells[i].line, col = grid->grid_dense ? 0 : next[row];
-        while (col < minor && (occupied[row] & (1u << col))) ++col;
-        if (col == minor) {
-            if (col >= GRID_MIXED_MINOR) return 0;
-            ++minor;
+        int span = cells[i].slot_span ? cells[i].slot_span : 1;
+        while (col + span <= GRID_MIXED_MINOR) {
+            unsigned mask = ((1u << span) - 1u) << col;
+            if (!(occupied[row] & mask)) break;
+            ++col;
         }
+        if (col + span > GRID_MIXED_MINOR) return 0;
+        if (col + span > minor) minor = col + span;
         cells[i].slot = col;
-        occupied[row] |= (unsigned char)(1u << col);
-        next[row] = (unsigned char)(col + 1);
+        occupied[row] |= (unsigned char)(((1u << span) - 1u) << col);
+        next[row] = (unsigned char)(col + span);
     }
     int row = 0, col = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -3411,12 +3414,18 @@ static int grid_mixed_cells(flow *f, const sb_node *container, size_t count,
             if (x.limit > x_extent.limit) x_extent.limit = x.limit;
             continue;
         }
-        if (grid_auto_unit(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2)) {
-            if (!grid_line_range(s->grid_row_start, s->grid_row_end, s->grid_negative,
+        if (span) {
+            if (span > MIXED_COLUMNS ||
+                !grid_line_range(s->grid_row_start, s->grid_row_end, s->grid_negative,
                                  grid->grid_row_count, &y) || y.first < 0 ||
                 y.limit != y.first + 1 || y.limit > MIXED_ROWS) return 0;
-            *cell = (grid_cell){.line = y.first, .slot = INT_MIN};
+            *cell = (grid_cell){.line = y.first, .slot = INT_MIN, .slot_span = span};
             has_row = true;
+            if (span > 1) {
+                has_auto_span = true;
+                if (s->min_width != INT_MIN && (!s->clip_overflow || s->overflow_clip_only) &&
+                    !zero_intrinsic_content(f->doc, node)) spanning_text_floor = true;
+            }
             if (y.limit > y_extent.limit) y_extent.limit = y.limit;
             continue;
         }
@@ -3499,12 +3508,14 @@ static int grid_mixed_column_cells(flow *f, const sb_node *container, size_t cou
             if (y.limit > y_extent.limit) y_extent.limit = y.limit;
             continue;
         }
-        if (grid_auto_unit(s->grid_row_start, s->grid_row_end, s->grid_negative)) {
-            if (!grid_line_range(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2,
+        if (span) {
+            if (span > GRID_MIXED_MINOR ||
+                !grid_line_range(s->grid_column_start, s->grid_column_end, s->grid_negative >> 2,
                                  grid->grid_count, &x) || x.first < 0 ||
                 x.limit != x.first + 1 || x.limit > GRID_MIXED_MAJOR) return 0;
-            *cell = (grid_cell){.line = x.first, .slot = INT_MIN};
+            *cell = (grid_cell){.line = x.first, .slot = INT_MIN, .slot_span = span};
             has_major = true;
+            if (span > 1) has_span = true;
             if (x.limit > x_extent.limit) x_extent.limit = x.limit;
             continue;
         }
@@ -4474,9 +4485,14 @@ static int block(sb_layout *l, const sb_document *doc, size_t node,
     if (measure(l, style->font_size, "", &strut)) return -1;
     f.x = inner_x; f.width = inner_width; f.y = inner_y;
     {
-        int64_t numerator = (int64_t)style->text_indent *
-            (style->text_indent_percent ? inner_width : (l->zoom ? l->zoom : 100));
-        int64_t indent = numerator < 0 ? -((-numerator + 50) / 100) : (numerator + 50) / 100;
+        int64_t indent;
+        if (style->text_indent_calc) {
+            indent = snap_length(signed_length_exact(l, style->text_indent, inner_width), false);
+        } else {
+            int64_t numerator = (int64_t)style->text_indent *
+                (style->text_indent_percent ? inner_width : (l->zoom ? l->zoom : 100));
+            indent = numerator < 0 ? -((-numerator + 50) / 100) : (numerator + 50) / 100;
+        }
         int64_t first_width = (int64_t)inner_width - indent;
         if (signed_coordinate(l, indent, &f.indent) || first_width > INT_MAX)
             return error(l, "text indent overflow");

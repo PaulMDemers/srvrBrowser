@@ -644,9 +644,116 @@ static void column_flow_units_all(int dense) {
     sb_view_destroy(view);
 }
 
+static void locked_auto_spans(int transpose, int dense) {
+    const char *row_items =
+        "<div id=a></div><div id=b style='grid-row:1;grid-column:span 2'></div>"
+        "<div id=c style='grid-row:1;grid-column:2'></div><div id=d style='grid-column:4'></div>"
+        "<div id=e></div><div id=f style='grid-row:2;grid-column:3'></div>"
+        "<div id=g2 style='grid-column:1'></div><div id=h></div>";
+    const char *column_items =
+        "<div id=a></div><div id=b style='grid-column:1;grid-row:span 2'></div>"
+        "<div id=c style='grid-column:1;grid-row:2'></div><div id=d style='grid-row:4'></div>"
+        "<div id=e></div><div id=f style='grid-column:2;grid-row:3'></div>"
+        "<div id=g2 style='grid-row:1'></div><div id=h></div>";
+    char html[1800];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-%s:10px 10px 10px;grid-auto-columns:10px;grid-auto-rows:10px;"
+        "column-gap:%dpx;row-gap:%dpx;background:red}#g>div{background:blue}</style><div id=g>%s</div>",
+        transpose ? (dense ? "column dense" : "column") : (dense ? "row dense" : "row"),
+        transpose ? "rows" : "columns", transpose ? 3 : 2, transpose ? 2 : 3,
+        transpose ? column_items : row_items);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int xs[] = {0,24,12,36,0,24,0,12}, sparse[] = {0,0,0,13,26,13,39,39};
+    const int packed[] = {0,0,0,13,13,13,26,13};
+    const char *ids[] = {"a","b","c","d","e","f","g2","h"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 8; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int minor = xs[j], major = dense ? packed[j] : sparse[j];
+            int x = transpose ? major : minor, y = transpose ? minor : major;
+            int w = !transpose && j == 1 ? 22 : 10, h = transpose && j == 1 ? 22 : 10;
+            if (box->x != x*z || box->y != y*z || box->w != w*z || box->h != h*z)
+                fprintf(stderr,"locked span %s t%d dense%d z%d: %d,%d %dx%d expected %d,%d %dx%d\n",
+                        ids[j],transpose,dense,z,box->x,box->y,box->w,box->h,x*z,y*z,w*z,h*z);
+            assert(box->x == x*z && box->y == y*z && box->w == w*z && box->h == h*z);
+        }
+        assert(fill(view,"g")->w == (transpose ? (dense ? 36 : 49) : 46)*z);
+        assert(fill(view,"g")->h == (transpose ? 46 : (dense ? 36 : 49))*z);
+    }
+    sb_view_destroy(view);
+}
+
+/* A locked span leaves a hole before the sparse cursor. Dense placement
+ * fills the hole; sparse grows another implicit minor track. */
+static void locked_span_hole(int transpose, int dense) {
+    const char *row_items = "<div id=a style='grid-row:1;grid-column:span 2'></div>"
+        "<div id=b style='grid-row:1;grid-column:2'></div><div id=c style='grid-row:1'></div><div id=d></div>";
+    const char *column_items = "<div id=a style='grid-column:1;grid-row:span 2'></div>"
+        "<div id=b style='grid-column:1;grid-row:2'></div><div id=c style='grid-column:1'></div><div id=d></div>";
+    char html[1200];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-%s:10px 10px 10px;grid-auto-columns:10px;grid-auto-rows:10px;"
+        "column-gap:%dpx;row-gap:%dpx;background:red}#g>div{background:blue}</style><div id=g>%s</div>",
+        transpose ? (dense ? "column dense" : "column") : (dense ? "row dense" : "row"),
+        transpose ? "rows" : "columns", transpose ? 3 : 2, transpose ? 2 : 3,
+        transpose ? column_items : row_items);
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    const int minor[] = {24,12,0,0}, sparse_minor[] = {24,12,48,0};
+    const int dense_major[] = {0,0,0,13}, sparse_major[] = {0,0,0,0};
+    const char *ids[] = {"a","b","c","d"};
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        for (int j = 0; j < 4; ++j) {
+            const sb_command *box = fill(view, ids[j]);
+            int m = dense ? minor[j] : sparse_minor[j], M = dense ? dense_major[j] : sparse_major[j];
+            int x = transpose ? M : m, y = transpose ? m : M;
+            int w = !transpose && j == 0 ? 22 : 10, h = transpose && j == 0 ? 22 : 10;
+            assert(box->x == x*z && box->y == y*z && box->w == w*z && box->h == h*z);
+        }
+        assert(fill(view,"g")->w == (transpose ? (dense ? 23 : 10) : (dense ? 46 : 58))*z);
+        assert(fill(view,"g")->h == (transpose ? (dense ? 46 : 58) : (dense ? 23 : 10))*z);
+    }
+    sb_view_destroy(view);
+}
+
+static void locked_span_eight(int transpose) {
+    char html[1200];
+    int n = snprintf(html, sizeof html,
+        "<style>body{margin:0}#g{display:grid;width:max-content;grid-auto-flow:%s;"
+        "grid-template-%s:repeat(8,10px);grid-auto-columns:10px;grid-auto-rows:10px;"
+        "column-gap:%dpx;row-gap:%dpx;background:red}#g>div{background:blue}</style><div id=g>"
+        "<div id=a style='%s'></div><div id=b></div></div>",
+        transpose ? "column" : "row", transpose ? "rows" : "columns", transpose ? 3 : 2, transpose ? 2 : 3,
+        transpose ? "grid-column:1;grid-row:span 8" : "grid-row:1;grid-column:span 8");
+    assert(n > 0 && (size_t)n < sizeof html);
+    sb_view *view = sb_view_create(measure, NULL, NULL);
+    assert(view && !sb_view_load_html(view, html, (size_t)n) && !sb_view_layout(view, 320));
+    for (int z = 1; z <= 2; ++z) {
+        assert(!sb_view_set_zoom(view,z * 100));
+        assert(fill(view,"g")->w == (transpose ? 23 : 94)*z && fill(view,"g")->h == (transpose ? 94 : 23)*z);
+        assert(fill(view,"a")->w == (transpose ? 10 : 94)*z && fill(view,"a")->h == (transpose ? 94 : 10)*z);
+        assert(fill(view,"b")->x == (transpose ? 13 : 0)*z && fill(view,"b")->y == (transpose ? 0 : 13)*z);
+    }
+    sb_view_destroy(view);
+}
+
 int main(void) {
     for (int reverse = 0; reverse < 2; ++reverse)
         for (int dense = 0; dense < 2; ++dense) check(reverse, dense);
+    locked_span_eight(0);
+    locked_span_eight(1);
+    for (int transpose = 0; transpose < 2; ++transpose)
+        for (int dense = 0; dense < 2; ++dense) {
+            locked_auto_spans(transpose, dense);
+            locked_span_hole(transpose, dense);
+        }
     column_flow_units_all(0);
     column_flow_units_all(1);
     for (int reverse = 0; reverse < 2; ++reverse)
