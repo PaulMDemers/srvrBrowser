@@ -848,13 +848,16 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
     if (callee.receiver < 2 || callee.receiver - 2 >= document(p)->count)
         return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
     if (!argc) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "missing attribute name");
-    if (args[0].kind != SB_SCRIPT_STRING)
-        return js_fail(&p->s, SB_SCRIPT_TYPE, offset, "expected a string attribute name");
     size_t index = callee.receiver - 2;
     const sb_node *node = &document(p)->nodes[index];
     if (!node->tag) return js_raise(&p->s, SB_SCRIPT_TYPE, offset, "invalid element receiver");
+    js_value name;
+    if (!js_property_key(p, args[0], offset, &name)) return false;
     bool is_class;
-    if (!attribute_name(p, "class", args[0].string, node->xml_attributes, offset, &is_class)) return false;
+    if (!attribute_name(p, "class", name.string, node->xml_attributes, offset, &is_class)) {
+        js_release(p, name);
+        return false;
+    }
     dom_change *change = find_change(binding_for(p), index);
     const char *value = NULL;
     bool absent = is_class && ((change && change->classes_removed) ||
@@ -865,10 +868,14 @@ static bool attribute_method(program *p, js_value callee, const js_value *args, 
         else for (const sb_attr *a = node->attributes; a; a = a->next) {
             bool matches;
             if (!js_step(&p->s, offset) ||
-                !attribute_name(p, a->name, args[0].string, node->xml_attributes, offset, &matches)) return false;
+                !attribute_name(p, a->name, name.string, node->xml_attributes, offset, &matches)) {
+                js_release(p, name);
+                return false;
+            }
             if (matches) { value = a->value; break; }
         }
     }
+    js_release(p, name);
     if (callee.method == DOM_HAS_ATTRIBUTE) {
         *out = (js_value){.kind = SB_SCRIPT_BOOLEAN, .number = value != NULL};
         return true;

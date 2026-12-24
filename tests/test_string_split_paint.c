@@ -11,10 +11,10 @@
     "width:84px;height:10px;background:#eeeeee}.item{display:block;width:20px;"                                        \
     "height:10px;background:#cc0000}.item.wide{width:40px;background:#008800}"                                         \
     ".item a{display:block;width:100%;height:10px;background:inherit}</style>"
-static const char initial[] = STYLE "<div class=grid><div id=a class='item initial'><a href=first></a></div>"
-                                    "<div id=b class='item initial'><a href=second></a></div></div>";
-static const char updated[] = STYLE "<div class=grid><div id=a class='item wide'><a href=first></a></div>"
-                                    "<div id=b class='item wide'><a href=second></a></div></div>";
+static const char initial[] = STYLE "<div class=grid><div id=a class='item initial' true=wide false=initial><a href=first></a></div>"
+                                    "<div id=b class='item initial' true=wide false=initial><a href=second></a></div></div>";
+static const char updated[] = STYLE "<div class=grid><div id=a class='item wide' true=wide false=initial><a href=first></a></div>"
+                                    "<div id=b class='item wide' true=wide false=initial><a href=second></a></div></div>";
 static const char script_template[] =
     "let saved=document.querySelectorAll('.initial');"
     "function initial(){return saved.length===2 && saved[0]===document.getElementById('a') && "
@@ -134,5 +134,9 @@ int main(void) {
                         "saved[0].className=n;saved[1].className=n;",
         "let s='initial';let n='item '+s[0]+s.slice(1,s['length']);"
         "saved[0].className=n;saved[1].className=n;");
+    run("attribute coercion", "saved[0].className='item '+saved[0].getAttribute(true);"
+                              "saved[1].className='item '+saved[1].getAttribute(true);",
+        "saved[0].className='item '+saved[0].getAttribute(false);"
+        "saved[1].className='item '+saved[1].getAttribute(false);");
     return 0;
 }

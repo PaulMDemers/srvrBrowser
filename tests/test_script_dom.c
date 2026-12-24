@@ -88,7 +88,7 @@ static void attributes(void) {
         "function change(){e.className='new'; return e.getAttribute('class')==='new';}"
         "function newClass(){return e.hasAttribute('class') && e.getAttribute('class')==='new';}"
         "function sourceValue(){return input.getAttribute('value')==='source' && input.value==='edited';}"
-        "function bad(){return e.getAttribute(3);}"
+        "function primitiveName(){return e.getAttribute(3)===null && !e.hasAttribute(3);}"
         "function noarg(){try {e.hasAttribute();} catch(x){return x.name==='TypeError';} return false;}"
         "function detached(){let f=e.getAttribute; try {f('id');} catch(x){return x.name==='TypeError';} return false;}";
     sb_view *view = sb_view_create(measure, NULL, NULL);
@@ -100,7 +100,7 @@ static void attributes(void) {
     check_bool(realm, "raw");
     check_bool(realm, "detached");
     check_bool(realm, "noarg");
-    check_status(realm, "bad", SB_SCRIPT_TYPE);
+    check_bool(realm, "primitiveName");
     check_bool(realm, "stage");
     assert(sb_script_dom_flush(realm) == SB_SCRIPT_OK);
     check_bool(realm, "emptyClass");
