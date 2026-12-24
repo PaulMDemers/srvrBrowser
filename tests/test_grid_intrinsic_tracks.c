@@ -131,6 +131,31 @@ static void measured_height(sb_view *v) {
     }
 }
 
+/* A 15px longest word and a 30px line give distinct limits. A
+ * max-content floor wins over a smaller min-content cap. */
+static void content_range(sb_view *v) {
+    const char html[] =
+        "<style>#g{display:grid;width:60px;height:65px;grid-template-columns:"
+        "minmax(min-content,max-content) minmax(max-content,min-content) 1fr;"
+        "grid-template-rows:minmax(min-content,max-content) 1fr}"
+        "#g.wide{width:100px}#g.narrow{width:15px}#g.mid{width:50px}"
+        "#g>div{background:green}</style>"
+        "<div id=g><div id=a>aaa bb</div><div id=b>aaa bb</div><div></div><div id=c></div></div>";
+    assert(!sb_view_load_html(v, html, strlen(html)) && !sb_view_layout(v, 160));
+    const char *classes[] = {"", "narrow", "mid", "wide", ""};
+    const int widths[] = {30, 15, 20, 30, 30};
+    for (int pass = 0; pass < 5; ++pass) {
+        if (pass) assert(!sb_document_update(v, named(v, "g"), classes[pass], NULL));
+        for (int z = 1; z <= 2; ++z) {
+            assert(!sb_view_set_zoom(v, z * 100));
+            const sb_command *a = fill(v, "a"), *b = fill(v, "b"), *c = fill(v, "c");
+            assert(a->w == widths[pass] * z && b->x == a->w && b->w == 30 * z);
+            assert(c->y == a->h && a->h == b->h && c->y + c->h == 65 * z);
+            assert(a->h == (widths[pass] < 30 ? 32 : 16) * z);
+        }
+    }
+}
+
 int main(void) {
     sb_view *v = sb_view_create(measure, NULL, NULL);
     assert(v);
@@ -139,6 +164,7 @@ int main(void) {
     minmax(v);
     intrinsic_caps(v);
     measured_height(v);
+    content_range(v);
     sb_view_destroy(v);
     puts("intrinsic column and row tracks passed");
     return 0;

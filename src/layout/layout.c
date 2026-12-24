@@ -3171,7 +3171,12 @@ static int grid_tracks(sb_layout *l, grid_axis *axis, const int32_t *tracks, con
             continue;
         }
         if (grid_content_track(tracks[i])) {
-            int content = measured ? measured[i] : axis->contributions[axis->leading + i].min;
+            int content;
+            if (measured) content = measured[i];
+            else {
+                bounds c = axis->contributions[axis->leading + i];
+                content = tracks[i] == SB_GRID_MAX_CONTENT ? c.max : c.min;
+            }
             sizes[i] = (int64_t)content * GRID_UNITS;
         } else sizes[i] = grid_length(l, tracks[i], basis);
         if (minima[i]) {
@@ -4923,10 +4928,12 @@ static int grid_column_bases(flow *f, const sb_node *container, size_t rows, gri
         }
         bounds *c = &axis->contributions[col];
         if (col < SB_GRID_COLUMNS) has_item[col] = true;
-        if (track_min == SB_GRID_MAX_CONTENT || track_max == SB_GRID_MAX_CONTENT) minimum = maximum;
+        /* A min-content floor and max-content cap need both contributions.
+         * A maximum below its minimum is floored in grid_tracks. */
+        bool range = track_min == SB_GRID_MIN_CONTENT && track_max == SB_GRID_MAX_CONTENT;
+        if (track_min == SB_GRID_MAX_CONTENT || (!range && track_max == SB_GRID_MAX_CONTENT)) minimum = maximum;
         if (minimum > c->min) c->min = minimum;
-        /* Intrinsic contributions are used directly by the track sizing pass. */
-        if (!content_track && maximum > c->max) c->max = maximum;
+        if ((!content_track || range) && maximum > c->max) c->max = maximum;
         if (c->max < c->min) c->max = c->min;
     }
     return has_spans ? grid_auto_spans(f->layout, axis, has_item, automatic, fixed,

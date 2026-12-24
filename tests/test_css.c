@@ -2234,7 +2234,7 @@ int main(void) {
             "grid-template-rows:repeat(2,minmax(min-content,1fr) minmax(MIN-CONTENT,.25fr)) minmax(min-content,0fr);"
             "grid-template-columns:8px;grid-template-columns:minmax(min-content,10%);"
             "grid-template-rows:minmax(min-content,10%);grid-template-rows:minmax(min-content,20%);"
-            "grid-template-rows:minmax(min-content,auto);grid-template-rows:minmax(min-content,min-content);"
+            "grid-template-rows:minmax(min-content,auto);grid-template-rows:minmax(min-content,min-contentX);"
             "grid-template-rows:minmax(min-content,1fr) bogus;grid-template-rows:minmax(min-content,-1fr);";
         nodes[2].inline_css = "grid-template-rows:inherit";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
@@ -2243,6 +2243,18 @@ int main(void) {
                nodes[1].style.grid_row_min[1] == SB_GRID_MIN_CONTENT && nodes[1].style.grid_rows[4] == 0 &&
                nodes[1].style.grid_row_min[4] == SB_GRID_MIN_CONTENT && nodes[1].style.grid_count == 1 &&
                nodes[1].style.grid_columns[0] == -8 && nodes[2].style.grid_row_min[3] == SB_GRID_MIN_CONTENT);
+        nodes[1].inline_css =
+            "grid-template-rows:minmax(min-content,min-content) minmax(max-content,min-content);"
+            "grid-template-columns:minmax(MIN-CONTENT,MAX-content) minmax(max-content,max-content)";
+        assert(sb_style_for_viewport(&grid, 800, 100) == 0);
+        assert(nodes[1].style.grid_row_count == 2 && nodes[1].style.grid_count == 2);
+        for (int j = 0; j < 2; ++j) {
+            int min = j == 0 ? SB_GRID_MIN_CONTENT : SB_GRID_MAX_CONTENT;
+            assert(nodes[1].style.grid_rows[j] == SB_GRID_MIN_CONTENT &&
+                   nodes[2].style.grid_row_min[j] == min &&
+                   nodes[1].style.grid_columns[j] == SB_GRID_MAX_CONTENT &&
+                   nodes[1].style.grid_column_min[j] == min);
+        }
         nodes[1].inline_css = "grid-template-rows:minmax(min-content,2fr) !important;grid-template-rows:1fr";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);
         assert(nodes[1].style.grid_rows[0] == 2 * SB_FLEX_ONE &&
@@ -2267,7 +2279,7 @@ int main(void) {
         nodes[1].inline_css =
             "grid-template-columns:repeat(2,minmax(min-content,1fr) minmax(MIN-CONTENT,.25fr)) minmax(min-content,0fr);"
             "grid-template-columns:minmax(min-content,10%);grid-template-columns:minmax(min-content,20%);"
-            "grid-template-columns:minmax(min-content,auto);grid-template-columns:minmax(min-content,min-content);"
+            "grid-template-columns:minmax(min-content,auto);grid-template-columns:minmax(min-content,min-contentX);"
             "grid-template-columns:minmax(min-content,1fr) bogus;grid-template-columns:minmax(min-content,-1fr);";
         nodes[2].inline_css = "grid-template-columns:inherit";
         assert(sb_style_for_viewport(&grid, 800, 100) == 0);

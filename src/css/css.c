@@ -2785,8 +2785,7 @@ static int grid_track(const char **cursor, int32_t *out, int32_t *minimum) {
             *out = factor;
             p = end;
         } else if ((min_content = css_word(&p, "min-content")) || css_word(&p, "max-content")) {
-            if (!*minimum || *minimum >= SB_GRID_PERCENT || *minimum == SB_GRID_MIN_CONTENT ||
-                *minimum == SB_GRID_MAX_CONTENT) return 0;
+            if (!*minimum || *minimum >= SB_GRID_PERCENT) return 0;
             *out = min_content ? SB_GRID_MIN_CONTENT : SB_GRID_MAX_CONTENT;
         } else {
             /* Percentage minima and maxima are not supported with fixed maxima. */
